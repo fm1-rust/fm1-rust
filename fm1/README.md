@@ -3,6 +3,7 @@
 [![crates.io][crate-badge]][crate]
 [![docs.rs][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 A `no_std`, allocation-free board support package for the M-VAVE FM-1.
 Pass a function of type `fn(fm1::Board) -> !` to `fm1::entry!`. Startup sets
@@ -737,6 +738,8 @@ intentionally submit to this crate under the [MIT License][mit].
 [docs]: https://docs.rs/fm1/
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/df6wwm5Kfd
 [fm1-rticx]: https://docs.rs/fm1-rticx/
 [usb-log-reader]: https://github.com/fm1-rust/fm1-rust/tree/main/fm1-cli
 [waveform-example]: https://github.com/fm1-rust/fm1-rust/blob/862c16498a68b92a2d174140edf0e73e021aaf22/fm1-rticx/examples/rticx-waveform.rs
