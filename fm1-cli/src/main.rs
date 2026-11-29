@@ -1,9 +1,10 @@
-//! Read FM-1 diagnostics from the host.
+//! Package FM-1 firmware and read device diagnostics.
 #![forbid(unsafe_code)]
 
 mod dma_probe;
 mod dma_stress;
 mod dma_window;
+mod package;
 
 use clap::{Parser, Subcommand};
 use core::time::Duration;
@@ -14,7 +15,11 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(name = "fm1", version, about = "Read FM-1 diagnostics over USB")]
+#[command(
+    name = "fm1",
+    version,
+    about = "Package FM-1 firmware and read device diagnostics"
+)]
 struct Args {
     /// Match a unique substring in both MIDI port names.
     #[arg(long, global = true)]
@@ -30,6 +35,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Package a linked firmware ELF containing a .fm1_assets section.
+    Package { elf: std::path::PathBuf },
     /// Read the probe's trial history or the firmware's USB-MIDI log.
     Log,
     /// Read the 25-page rticx-timing report after the LCD shows DONE.
@@ -87,6 +94,7 @@ fn find_device() -> io::Result<Device> {
 
 fn run(args: Args) -> io::Result<ExitCode> {
     let text = match args.command {
+        Command::Package { elf } => return package::run(&elf).map(|()| ExitCode::SUCCESS),
         Command::DmaWindow(opts) => {
             return dma_window::run(&opts, args.timeout).map(|passed| {
                 if passed {

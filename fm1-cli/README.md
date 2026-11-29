@@ -5,7 +5,7 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-Read the M-VAVE FM-1's USB log or the hardware timing diagnostic from a host
+Package M-VAVE FM-1 firmware and read USB logs and timing reports from a host
 terminal. Install the `fm1` command from crates.io with a standard Rust toolchain.
 
 ```sh
@@ -15,7 +15,15 @@ fm1 timing
 ```
 
 To build from a checkout, run `cargo install --locked --path fm1-cli` from
-the workspace root.
+the workspace root. To package a firmware ELF linked with `fm1-assets.ld`, use
+the CLI from this checkout:
+
+```sh
+fm1 package path/to/firmware
+```
+
+This writes `firmware.bin` for the emulator and `firmware.fwsc` for M-Flasher
+beside the ELF. Packaging runs offline and needs no connected FM-1.
 
 `log` prints the USB-MIDI log, or the on-board trial history on a DMA
 diagnostic image. With `rticx-timing` loaded, wait for

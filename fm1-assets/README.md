@@ -31,11 +31,11 @@ that limit for app.bin when used with this script. Assets can still extend to
 the combined ceiling. Increasing app.bin beyond the stock limit requires the
 BSP script with support for `__fm1_assets_xip_end`.
 
-Package the linked ELF using the Python tool distributed with this crate
-and the same pi32v2-isa checkout used for the firmware toolchain:
+From the BSP workspace root, install the host CLI and package the linked ELF:
 
 ```sh
-PYTHONPATH="$PI32V2_ISA/tools/hwtest" python3 path/to/fm1-assets/tools/package.py path/to/firmware
+cargo install --locked --path fm1-cli
+fm1 package path/to/firmware
 ```
 
 It produces the raw emulator `.bin` and M-Flasher `.fwsc` next to the ELF.
