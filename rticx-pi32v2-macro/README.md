@@ -3,6 +3,7 @@
 [![crates.io][crate-badge]][crate]
 [![docs.rs][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 This crate provides the RTICX application macros for CPU0 of the JieLi AC791N.
 Use `#[rticx_pi32v2::app]` through the [pi32v2 runtime][runtime] or
@@ -23,6 +24,8 @@ intentionally submit to this crate under the [MIT License][mit].
 [docs]: https://docs.rs/rticx-pi32v2-macro/
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/rticx-pi32v2.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/rticx-pi32v2.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/df6wwm5Kfd
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/rticx-pi32v2-macro/LICENSE
 [runtime]: https://docs.rs/rticx-pi32v2/
 [board]: https://docs.rs/fm1-rticx/

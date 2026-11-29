@@ -1,6 +1,7 @@
 # FM-1 Rust
 
 [![Workspace build status][workspace-build]][workspace-ci]
+[![Project Chat][chat-image]][chat-link]
 
 The [`fm1` crate](fm1/) is a bare-metal Rust board support package for the
 M-VAVE FM-1 synthesizer. It runs on CPU0 of the JieLi AC791N, uses
@@ -76,6 +77,8 @@ for the upstream sources and credits.
 
 [workspace-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/workspace.yml/badge.svg?branch=main&event=push
 [workspace-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/workspace.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/df6wwm5Kfd
 [fm1-version]: https://img.shields.io/crates/v/fm1?logo=rust
 [fm1-crate]: https://crates.io/crates/fm1
 [fm1-docs-badge]: https://docs.rs/fm1/badge.svg

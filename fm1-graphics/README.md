@@ -3,6 +3,7 @@
 [![crates.io][crate-badge]][crate]
 [![docs.rs][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 Extended high-performance graphics support for the M-VAVE FM-1.
 
@@ -89,5 +90,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [docs]: https://docs.rs/fm1-graphics/
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-graphics.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-graphics.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/df6wwm5Kfd
 [bsp-graphics]: https://docs.rs/fm1/latest/fm1/#drawing-with-embedded-graphics
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-graphics/LICENSE

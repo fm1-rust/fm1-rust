@@ -3,6 +3,7 @@
 [![crates.io][crate-badge]][crate]
 [![CLI guide on docs.rs][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 Read the M-VAVE FM-1's USB log or the hardware timing diagnostic from a host
 terminal. Install the `fm1` command from crates.io with a standard Rust toolchain.
@@ -171,4 +172,6 @@ intentionally submit to this crate under the [MIT License][mit].
 [docs]: https://docs.rs/crate/fm1-cli/latest
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-cli.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-cli.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/df6wwm5Kfd
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-cli/LICENSE

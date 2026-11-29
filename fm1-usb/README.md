@@ -3,6 +3,7 @@
 [![crates.io][crate-badge]][crate]
 [![docs.rs][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 A host-side Rust library for the M-VAVE FM-1. It enumerates USB devices with
 `nusb` and uses the system MIDI driver through `midir`. The firmware can keep
@@ -77,4 +78,6 @@ intentionally submit to this crate under the [MIT License][mit].
 [docs]: https://docs.rs/fm1-usb/
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-usb.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-usb.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/df6wwm5Kfd
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-usb/LICENSE

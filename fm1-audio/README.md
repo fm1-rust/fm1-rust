@@ -3,6 +3,7 @@
 [![crates.io][crate-badge]][crate]
 [![docs.rs][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
 
 Extended audio functionality for the M-VAVE FM-1.
 
@@ -118,6 +119,8 @@ intentionally submit to this crate under the [MIT License][mit].
 [docs]: https://docs.rs/fm1-audio/
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-audio.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-audio.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/df6wwm5Kfd
 [teardown]: https://note.com/kurogedelix/n/n225a8e2374cd?hl=en
 [specs]: https://www.cuvave.com/product?id=fm-1
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-audio/LICENSE
