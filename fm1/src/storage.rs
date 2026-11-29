@@ -1,7 +1,7 @@
-//! Small, independently replaceable byte records on the FM-1's SPI NOR.
+//! Independently replaceable byte records on the FM-1's SPI NOR.
 //! Link `fm1-storage.x` alongside the application script. Each slot owns two
-//! 4 KiB sectors. Reads validate both copies and saves commit to the older
-//! copy. Run these blocking operations with transport stopped on CPU0.
+//! copies of one or more 4 KiB sectors. Reads validate both copies and saves
+//! commit to the older copy. Run these blocking operations on CPU0 with transport stopped.
 //! With a live CPU1, each raw transfer can wait up to 5 ms with CPU0
 //! interrupts masked. Even a probe or read can miss a 2.90 ms audio refill
 //! deadline and return [`Error::Busy`] before issuing a flash command.
@@ -17,10 +17,9 @@ mod tests;
 
 const PAGE: usize = 256;
 const SECTOR: usize = 4096;
-const COMMIT: usize = SECTOR - PAGE;
-/// Number of independent records in the reserved 16 KiB partition.
+/// Number of independent records with the default linker layout.
 pub const SLOT_COUNT: u8 = 2;
-/// Largest encoded record. The first and last pages hold ownership and commit metadata.
+/// Largest record with the default one-sector copy. Two pages hold metadata.
 pub const MAX_LEN: usize = SECTOR - 2 * PAGE;
 
 /// A storage operation failed.
@@ -81,7 +80,7 @@ impl StoragePort {
     /// the probe returns [`Error::Busy`] without issuing a flash command.
     ///
     /// # Safety
-    /// The firmware integration must reserve the four sectors mapped by
+    /// The firmware integration must reserve the entire partition defined by
     /// `fm1-storage.x` exclusively for this store and copy the BSP's RAM
     /// routines at startup. Initialize the BSP's shared RAM before releasing
     /// a managed CPU1. During this call and every operation on the
@@ -102,8 +101,12 @@ impl StoragePort {
     pub unsafe fn open(&mut self, owner: [u8; 4]) -> Result<Store<'_>, Error> {
         // SAFETY: the caller supplies the system-wide exclusion and layout
         // contract for this probe and all subsequent uses of the borrowed store.
-        unsafe { self.probe()? };
-        Ok(Store { flash: self, owner })
+        let layout = unsafe { self.probe()? };
+        Ok(Store {
+            flash: self,
+            owner,
+            layout,
+        })
     }
 }
 
@@ -113,11 +116,24 @@ trait Nor: core::fmt::Debug {
     fn erase(&mut self, offset: usize) -> Result<(), Error>;
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    slots: u8,
+    copy_sectors: u8,
+}
+
+impl Layout {
+    fn copy_bytes(self) -> usize {
+        usize::from(self.copy_sectors) * SECTOR
+    }
+}
+
 /// A borrowed application store. Calls finish synchronously and retain no data buffers.
 #[derive(Debug)]
 pub struct Store<'a> {
     flash: &'a mut dyn Nor,
     owner: [u8; 4],
+    layout: Layout,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,24 +180,37 @@ fn crc32(mut state: u32, bytes: &[u8]) -> u32 {
 
 #[allow(
     clippy::arithmetic_side_effects,
-    reason = "Validated slot < 2, bank < 2 and record length <= 14 pages bound all partition offsets."
+    reason = "Validated linker geometry bounds all copy, page and sector offsets inside the 1 MiB flash."
 )]
 impl Store<'_> {
-    fn pair(&self, slot: u8) -> Result<([usize; 2], [u8; 12]), Error> {
-        if slot >= SLOT_COUNT {
-            return Err(Error::OutOfRange);
-        }
-        let start = usize::from(slot) * 2 * SECTOR;
-        let mut tag = [0; 12];
-        tag[..4].copy_from_slice(b"F1S1");
-        tag[4..8].copy_from_slice(&self.owner);
-        tag[8..12].copy_from_slice(&u32::from(slot).to_le_bytes());
-        Ok(([start, start + SECTOR], tag))
+    /// Number of independently replaceable records in this firmware's reservation.
+    #[must_use]
+    pub fn slot_count(&self) -> u8 {
+        self.layout.slots
     }
 
-    fn blank(&mut self, base: usize) -> Result<bool, Error> {
+    /// Largest payload in bytes that one slot can store atomically.
+    #[must_use]
+    pub fn max_len(&self) -> usize {
+        self.layout.copy_bytes() - 2 * PAGE
+    }
+
+    fn pair(&self, slot: u8) -> Result<([usize; 2], [u8; 12]), Error> {
+        if slot >= self.slot_count() {
+            return Err(Error::OutOfRange);
+        }
+        let copy = self.layout.copy_bytes();
+        let start = usize::from(slot) * 2 * copy;
+        let mut tag = [0; 12];
+        tag[..4].copy_from_slice(b"F1S2");
+        tag[4..8].copy_from_slice(&self.owner);
+        tag[8..12].copy_from_slice(&[slot, self.layout.slots, self.layout.copy_sectors, 0]);
+        Ok(([start, start + copy], tag))
+    }
+
+    fn blank(&mut self, base: usize, len: usize) -> Result<bool, Error> {
         let mut page = [0; PAGE];
-        for offset in (0..SECTOR).step_by(PAGE) {
+        for offset in (0..len).step_by(PAGE) {
             self.flash.read(base + offset, &mut page)?;
             if page != [0xff; PAGE] {
                 return Ok(false);
@@ -194,20 +223,20 @@ impl Store<'_> {
         let mut found = [0; 12];
         self.flash.read(base, &mut found)?;
         if found != *tag {
-            return Ok(if found == [0xff; 12] && self.blank(base)? {
-                Bank::Blank
-            } else {
-                Bank::Occupied
-            });
+            let blank = found == [0xff; 12] && self.blank(base, self.layout.copy_bytes())?;
+            return Ok(if blank { Bank::Blank } else { Bank::Occupied });
         }
 
         let mut header = [[0; 4]; 4];
-        self.flash.read(base + COMMIT, header.as_flattened_mut())?;
+        self.flash.read(
+            base + self.layout.copy_bytes() - PAGE,
+            header.as_flattened_mut(),
+        )?;
         let [magic, generation, len, expected] = header;
         let Ok(len) = usize::try_from(u32::from_le_bytes(len)) else {
             return Ok(Bank::Incomplete);
         };
-        if &magic != b"DONE" || len > MAX_LEN {
+        if &magic != b"DONE" || len > self.max_len() {
             return Ok(Bank::Incomplete);
         }
         let mut payload_crc = u32::MAX;
@@ -285,12 +314,15 @@ impl Store<'_> {
     }
 
     fn erase_verified(&mut self, base: usize) -> Result<(), Error> {
-        self.flash.erase(base)?;
-        if self.blank(base)? {
-            Ok(())
-        } else {
-            Err(Error::Io)
+        // Keep the ownership tag until the other sectors are erased. A power
+        // cut in a later sector then leaves a recognizable, incomplete copy.
+        for offset in (0..self.layout.copy_bytes()).step_by(SECTOR).rev() {
+            self.flash.erase(base + offset)?;
+            if !self.blank(base + offset, SECTOR)? {
+                return Err(Error::Io);
+            }
         }
+        Ok(())
     }
 
     /// Replace one record. An identical save performs no erase or program.
@@ -300,7 +332,7 @@ impl Store<'_> {
     /// Rejects an invalid slot, oversized record, or an unrecognized destination.
     /// On an I/O error during the final commit, load the slot to resolve the outcome.
     pub fn save(&mut self, slot: u8, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() > MAX_LEN {
+        if bytes.len() > self.max_len() {
             return Err(Error::OutOfRange);
         }
         let len = u32::try_from(bytes.len()).map_err(|_| Error::OutOfRange)?;
@@ -334,10 +366,13 @@ impl Store<'_> {
         let payload_crc = crc32(u32::MAX, bytes);
         let checksum = !crc32(crc32(payload_crc, &tag), header[..3].as_flattened());
         header[3] = checksum.to_le_bytes();
-        self.write_verified(base + COMMIT, header.as_flattened())
+        self.write_verified(
+            base + self.layout.copy_bytes() - PAGE,
+            header.as_flattened(),
+        )
     }
 
-    /// Explicitly erase unrecognized sectors in this slot. This destroys any
+    /// Explicitly erase unrecognized copies in this slot. This destroys any
     /// foreign contents there. It preserves every valid record for this owner.
     /// Use after an intentional firmware change or a torn ownership tag/erase.
     ///

@@ -25,8 +25,9 @@ enum { PROBE, READ, PROGRAM, ERASE, CHECK_PEER };
 /* Private dry-run ABI. These values are distinct from all storage statuses. */
 enum { PEER_INACTIVE = 16, PEER_PARKED, PEER_STALE_ACK, PEER_NO_ACK };
 enum { IDLE = 0, REQUEST = 0x5041524b, ACK = 0x41434b31 };
-enum { PAGE = 256, SECTOR = 4096, STORE_BYTES = 4 * SECTOR };
-extern const unsigned char __fm1_storage_start[]; /* absolute linker symbol */
+enum { PAGE = 256, SECTOR = 4096, STORE_END = 0xdc000 };
+/* Absolute symbols from fm1-storage.x, never dereferenced. */
+extern const unsigned char __fm1_storage_start[], __fm1_storage_slots[], __fm1_storage_copy_sectors[];
 
 INLINE void sync_bus(void) { __asm__ volatile("csync" ::: "memory"); }
 
@@ -242,7 +243,16 @@ unmask:
  * for their contents. No DMA, deferred pointer, or write-protection override. */
 static int run(unsigned op, unsigned off, const uint8_t *src, uint8_t *dst, unsigned n) {
     uintptr_t base = (uintptr_t)__fm1_storage_start;
-    if (base != 0xd8000u || off >= STORE_BYTES || n > STORE_BYTES - off || n > PAGE)
+    unsigned slots = (uintptr_t)__fm1_storage_slots;
+    unsigned sectors = (uintptr_t)__fm1_storage_copy_sectors;
+    /* Also reject malformed custom linker scripts before issuing a command.
+     * The bounded product fits in 32 bits. Leave boot and at least one app sector. */
+    if (!slots || slots > 255 || !sectors || sectors > 255 ||
+        base < 0x5000u || base >= STORE_END ||
+        STORE_END - base != 2u * slots * sectors * SECTOR)
+        return RANGE;
+    unsigned capacity = STORE_END - base;
+    if (off >= capacity || n > capacity - off || n > PAGE)
         return RANGE;
     if (op == ERASE && (off & (SECTOR - 1))) return RANGE;
     if (op == PROGRAM && n > PAGE - (off & (PAGE - 1))) return RANGE;
@@ -263,7 +273,7 @@ static int run(unsigned op, unsigned off, const uint8_t *src, uint8_t *dst, unsi
 __attribute__((section(".text.fm1_storage_check_peer")))
 unsigned fm1_storage_check_peer(void) { return (unsigned)run(CHECK_PEER, 0, 0, 0, 0); }
 
-int fm1_storage_probe(void) {
+int fm1_storage_probe(uint8_t geometry[2]) {
     int rc = run(PROBE, 0, 0, 0, 0);
     if (rc) return rc;
     /* The installed app_area_head describes the CRC-covered image, including
@@ -275,6 +285,8 @@ int fm1_storage_probe(void) {
         REG(xip + 24) != 0x6165685fu || (REG(xip + 28) & 0xffffu) != 'd' ||
         size <= 0x120 || size > (uintptr_t)__fm1_storage_start - 0x4000u)
         return UNSUPPORTED;
+    geometry[0] = (uint8_t)(uintptr_t)__fm1_storage_slots;
+    geometry[1] = (uint8_t)(uintptr_t)__fm1_storage_copy_sectors;
     return OK;
 }
 int fm1_storage_read(unsigned off, uint8_t *dst, unsigned n) { return run(READ, off, 0, dst, n); }

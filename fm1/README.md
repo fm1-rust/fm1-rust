@@ -41,7 +41,7 @@ entry path.
 | `board.headphones` | Read the raw PB5 jack switch with `is_inserted()` or `InputPin`. |
 | `board.take_power()` | Read the 5 V detector, charger and boot reset flags. Arm or feed the watchdog and reboot the instrument. For battery level, enable PB1 sampling on either panel scanner. |
 | `board.take_trs_midi()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
-| `board.take_storage()` | With `flash-storage`, save and restore two independent byte records of up to 3,584 bytes each. |
+| `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
 | `board.take_usb()` | Acquire the idle port. Use `try_into_midi(identity)` when USB is optional or `into_midi(identity)` when startup failure should panic. |
 | `board.audio.start()` | With the `audio` feature, stream signed Q23 stereo samples to the DAC through ALNK0. Use `into_stream()` to move ownership into an interrupt task. Dropping the stream stops DMA. |
 
@@ -200,12 +200,27 @@ the reset flags. PLAY returns to download mode. The test starts only on REC.
 ### Flash storage
 
 Enable `fm1/flash-storage` and add `-C link-arg=-Tfm1-storage.x` alongside
-`-Tfm1.ld` or `-Tfm1-assets.ld`. The linker reserves physical
-`0xD8000..0xDC000` for two A/B slot pairs. Code, initialized RAM and factory
-assets must end by `0xD8000`. The reservation adds no bytes to the install
-image. The driver also checks the installed app-area extent and the bootloader's
-XIP base before opening the store. A firmware upgrade that keeps this layout
-and the same application ID can restore the previous records.
+`-Tfm1.ld` or `-Tfm1-assets.ld`. The default layout reserves physical
+`0xD8000..0xDC000` for two independent 3,584-byte records. An application
+can choose the number of slots and the number of 4 KiB sectors per copy.
+The linker reserves two copies of each slot, growing the partition down from
+`0xDC000`. The complete application, including initialized RAM and aligned
+assets, must fit below it. The driver checks the installed image extent and
+the flash mapping at boot. The reservation adds no bytes to the install image.
+
+| Linker settings | Partition | Payload per slot |
+| --- | --- | ---: |
+| Defaults (2 slots, 1 sector per copy) | `0xD8000..0xDC000` (16 KiB) | 3,584 bytes |
+| 1 slot, 4 sectors per copy | `0xD4000..0xDC000` (32 KiB) | 15,872 bytes |
+| 3 slots, 2 sectors per copy | `0xD0000..0xDC000` (48 KiB) | 7,680 bytes |
+
+For the single-bank layout, pass
+`-C link-arg=--defsym=__fm1_storage_slots=1` and
+`-C link-arg=--defsym=__fm1_storage_copy_sectors=4` with the linker scripts.
+`store.slot_count()` and `store.max_len()` report the linked capacities.
+For a sequencer, several clips can share one serialized bank and one atomic
+SAVE. Grouping clips into separate slots makes those groups independently
+replaceable. The application chooses the encoding and when to save.
 
 ```rust,no_run
 # #[cfg(feature = "flash-storage")]
@@ -225,19 +240,26 @@ assert_eq!(&restored[..patch.len()], &patch);
 ```
 
 Use a stable four-byte owner ID and encode the application's own version.
-`load` returns `None` for two blank sectors and `Some(0)` for a saved empty
-record. Each 4 KiB sector has an owner tag in its first page, up to fourteen
-256-byte payload pages, and a final commit page. A save verifies the payload
+`load` returns `None` for two blank copies and `Some(0)` for a saved empty
+record. Each copy uses its first 256-byte page for the
+owner, format, slot and geometry, and its last page for the commit. All
+intervening pages carry payload. A save verifies the payload
 before writing the commit. CRC-32/ISO-HDLC covers the payload, the 12-byte
 owner tag and the first 12 bytes of the commit, in that order. A load
-validates both banks and checks the actual bytes copied to the caller. An unchanged save
-performs zero writes. Each slot commits independently. This format is intended
-for explicit user saves and has two-sector wear distribution per slot.
+validates both copies and checks the actual bytes copied to the caller. An
+unchanged save performs zero writes. Each slot commits independently. This format is intended
+for explicit user saves and alternates writes between the two copies.
+
+The journal format is `F1S2`. Records from `F1S1` (fm1 0.2.1) or a different
+geometry are unrecognized. Applications can call `reclaim` and seed defaults
+when intentionally switching layouts. Reflashing just the application leaves
+a valid bank in place. A factory-reset installer must explicitly replace its
+reserved sectors.
 
 Other firmwares may already use these addresses, including for samples.
-Ordinary saves require blank or recognized sectors. A usable copy can still
-be read if the other sector is foreign. `reclaim(slot)` explicitly erases
-unrecognized sectors in that pair and preserves valid copies for this owner.
+Ordinary saves require blank or recognized copies. A usable copy can still
+be read if the other copy is foreign. `reclaim(slot)` explicitly erases
+unrecognized copies in that pair and preserves valid copies for this owner.
 A power cut during erase or the ownership tag can also require reclamation
 before the next save. With a previously committed record, loading it needs
 no cleanup.

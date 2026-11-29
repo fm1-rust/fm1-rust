@@ -1,12 +1,14 @@
 use super::*;
 extern crate alloc;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 const OWNER: [u8; 4] = *b"TEST";
+const COMMIT: usize = SECTOR - PAGE;
 
 #[derive(Clone, Debug)]
 struct Model {
-    bytes: [u8; 4 * SECTOR],
+    bytes: Vec<u8>,
+    layout: Layout,
     // Cut the nth mutation after k bytes, including k=0 and k=length.
     cut: Option<(usize, usize)>,
     ops: Vec<usize>,
@@ -17,8 +19,23 @@ struct Model {
 
 impl Default for Model {
     fn default() -> Self {
+        Self::with_layout(SLOT_COUNT, 1)
+    }
+}
+
+impl Model {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Tests use at most four slots and four sectors per copy."
+    )]
+    fn with_layout(slots: u8, copy_sectors: u8) -> Self {
+        let layout = Layout {
+            slots,
+            copy_sectors,
+        };
         Self {
-            bytes: [0xff; 4 * SECTOR],
+            layout,
+            bytes: vec![0xff; usize::from(slots) * 2 * layout.copy_bytes()],
             cut: None,
             ops: Vec::new(),
             fail_read: None,
@@ -26,11 +43,10 @@ impl Default for Model {
             distort_second_read: None,
         }
     }
-}
 
-impl Model {
     fn store(&mut self) -> Store<'_> {
         Store {
+            layout: self.layout,
             flash: self,
             owner: OWNER,
         }
@@ -138,9 +154,10 @@ fn foreign_bytes_even_after_a_blank_header_require_explicit_reclamation() {
     m.store().save(0, b"patch").expect("seed");
     m.store().save(1, b"phrase").expect("seed neighbor");
     m.bytes[2 * SECTOR - 1] = 0x11;
-    let before = m.bytes;
+    let before = m.bytes.clone();
     assert_eq!(m.store().save(0, b"new patch"), Err(Error::Occupied));
     let mut foreign = Store {
+        layout: m.layout,
         flash: &mut m,
         owner: *b"UPDT",
     };
@@ -258,4 +275,107 @@ fn power_cut_at_every_changed_byte() {
             }
         }
     }
+}
+
+#[test]
+fn large_banks_commit_reboot_and_retry_without_touching_other_slots() {
+    let mut chip = Model::with_layout(3, 4);
+    let copy = 4 * SECTOR;
+    let size = copy - 2 * PAGE;
+    assert_eq!(chip.store().slot_count(), 3);
+    assert_eq!(chip.store().max_len(), size);
+    let first = vec![0x31; size];
+    let previous = vec![0x42; size - PAGE];
+    let next = vec![0x53; size];
+    let mut restored = vec![0; size];
+    chip.store().save(0, b"left").expect("previous slot");
+    chip.store().save(2, b"right").expect("next slot");
+    assert_eq!(chip.store().save(3, &first), Err(Error::OutOfRange));
+    assert_eq!(
+        chip.store().save(1, &vec![0; size + 1]),
+        Err(Error::OutOfRange)
+    );
+    chip.store().save(1, &first).expect("first copy");
+    chip.store().save(1, &previous).expect("second copy");
+    assert_eq!(
+        chip.store().load(1, &mut []),
+        Err(Error::BufferTooSmall(previous.len()))
+    );
+    chip.ops.clear();
+    let mut success = chip.clone();
+    success.store().save(1, &next).expect("replace full bank");
+    let operations = success.ops.clone();
+    assert_eq!(operations.iter().filter(|&&len| len == SECTOR).count(), 4);
+    assert_eq!(success.store().load(1, &mut restored), Ok(Some(size)));
+    assert_eq!(restored, next);
+    success.store().save(1, &next).expect("unchanged bank");
+    assert_eq!(success.ops, operations);
+    // Corrupt the last data page of the new copy. The entire previous bank wins.
+    success.bytes[3 * copy - PAGE - 1] ^= 1;
+    assert_eq!(
+        success.store().load(1, &mut restored),
+        Ok(Some(previous.len()))
+    );
+    assert_eq!(&restored[..previous.len()], &previous);
+    // Cut every erase, data program and commit, including sector boundaries.
+    for (op, &length) in operations.iter().enumerate() {
+        for prefix in [0, length / 2, length] {
+            let mut cut = chip.clone();
+            cut.cut = Some((op, prefix));
+            assert_eq!(cut.store().save(1, &next), Err(Error::Io));
+            cut.cut = None;
+            let len = cut
+                .store()
+                .load(1, &mut restored)
+                .expect("read after reboot")
+                .expect("committed bank");
+            assert!(restored[..len] == previous || restored[..len] == next);
+            cut.store()
+                .reclaim(1)
+                .expect("recover any torn ownership tag");
+            cut.store().save(1, &next).expect("retry");
+            assert_eq!(cut.store().load(1, &mut restored), Ok(Some(size)));
+            assert_eq!(restored, next);
+            assert_eq!(&cut.bytes[..2 * copy], &chip.bytes[..2 * copy]);
+            assert_eq!(&cut.bytes[4 * copy..], &chip.bytes[4 * copy..]);
+        }
+    }
+}
+
+#[test]
+fn legacy_records_require_explicit_reclamation() {
+    let mut chip = Model::default();
+    // fm1 0.2.1 used a four-byte LE slot index after the owner.
+    chip.bytes[..12].copy_from_slice(b"F1S1TEST\0\0\0\0");
+    chip.bytes[PAGE..PAGE + 3].copy_from_slice(b"old");
+    chip.bytes[COMMIT..COMMIT + 16].copy_from_slice(b"DONE\0\0\0\0\x03\0\0\0\x10\x60\xa9\x18");
+    chip.store().save(1, b"neighbor").expect("other slot");
+    let before = chip.bytes.clone();
+    assert_eq!(chip.store().load(0, &mut []), Err(Error::Occupied));
+    assert_eq!(chip.store().save(0, b"new"), Err(Error::Occupied));
+    assert_eq!(chip.bytes, before);
+    chip.store().reclaim(0).expect("explicit reclaim");
+    assert_eq!(chip.store().load(0, &mut []), Ok(None));
+    chip.store().save(0, b"new").expect("replace legacy record");
+    assert_eq!(&chip.bytes[2 * SECTOR..], &before[2 * SECTOR..]);
+}
+
+#[test]
+fn later_sectors_and_other_geometries_require_explicit_reclamation() {
+    let mut chip = Model::with_layout(2, 2);
+    chip.bytes[2 * SECTOR - 1] = 7;
+    assert_eq!(chip.store().load(0, &mut []), Err(Error::Occupied));
+    assert_eq!(chip.store().save(0, b"bank"), Err(Error::Occupied));
+    assert!(chip.ops.is_empty());
+    chip.store().reclaim(0).expect("claim both sectors");
+    chip.store().save(0, b"new bank").expect("first save");
+    chip.layout = Layout {
+        slots: 4,
+        copy_sectors: 1,
+    };
+    assert_eq!(chip.store().load(0, &mut []), Err(Error::Occupied));
+    assert_eq!(
+        chip.store().save(0, b"wrong geometry"),
+        Err(Error::Occupied)
+    );
 }
