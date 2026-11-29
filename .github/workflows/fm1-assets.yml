@@ -4,6 +4,10 @@ on:
   pull_request:
     paths: &fm1-assets-paths
       - 'fm1-assets/**'
+      - 'fm1-cli/src/package/**'
+      - fm1-cli/src/package.rs
+      - fm1/runtime/fm1-storage.x
+      - .github/scripts/test-assets-layout.sh
       - fm1/runtime/fm1.ld
       - Cargo.toml
       - Cargo.lock
@@ -37,4 +41,4 @@ jobs:
   assets-layout:
     uses: ./.github/workflows/pi32v2-build.yml
     with:
-      script: fm1-assets/tests/flash_layout.py
+      script: .github/scripts/test-assets-layout.sh
