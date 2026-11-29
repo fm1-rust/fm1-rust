@@ -1,11 +1,11 @@
-use super::{Error, Nor, StoragePort};
+use super::{Error, Layout, Nor, StoragePort};
 
 #[cfg(fm1)]
 unsafe extern "C" {
     // The native entry checks the calling core, owns its SRAM handshake
     // words and restores the caller's interrupt mask before returning.
     safe fn fm1_storage_cpu1_checkpoint();
-    fn fm1_storage_probe() -> i32;
+    fn fm1_storage_probe(geometry: *mut u8) -> i32;
     fn fm1_storage_read(off: usize, dst: *mut u8, len: usize) -> i32;
     fn fm1_storage_program(off: usize, src: *const u8, len: usize) -> i32;
     fn fm1_storage_erase(off: usize) -> i32;
@@ -32,12 +32,19 @@ fn status(value: i32) -> Result<(), Error> {
 impl StoragePort {
     /// # Safety
     /// Requires the system-wide exclusion and linker contract of StoragePort::open.
-    pub(super) unsafe fn probe(&mut self) -> Result<(), Error> {
+    pub(super) unsafe fn probe(&mut self) -> Result<Layout, Error> {
+        let mut geometry = [0; 2];
         // SAFETY: the caller establishes the image layout and excludes external XIP
         // and bus users. Board::take_storage claims one core-affine token. The routine
         // checks CPU0, the peer and the XIP mapping with CPU0 IRQs masked. Its
         // SPI command and stack execute entirely from startup-initialized SRAM.
-        status(unsafe { fm1_storage_probe() })
+        // On success the shim writes exactly two validated geometry bytes.
+        status(unsafe { fm1_storage_probe(geometry.as_mut_ptr()) })?;
+        let [slots, copy_sectors] = geometry;
+        Ok(Layout {
+            slots,
+            copy_sectors,
+        })
     }
 }
 
@@ -59,7 +66,7 @@ impl Nor for StoragePort {
 
     fn erase(&mut self, off: usize) -> Result<(), Error> {
         // SAFETY: the exclusive port serializes operations. The linked reservation
-        // contains four whole data sectors. The shim checks range and alignment
+        // contains whole data sectors. The shim checks range and alignment
         // before issuing a single 4 KiB erase with the same CPU/XIP gate as read.
         status(unsafe { fm1_storage_erase(off) })
     }
@@ -69,7 +76,7 @@ impl Nor for StoragePort {
 impl StoragePort {
     /// # Safety
     /// Mirrors the target probe contract. Host builds never access a device.
-    pub(super) unsafe fn probe(&mut self) -> Result<(), Error> {
+    pub(super) unsafe fn probe(&mut self) -> Result<Layout, Error> {
         Err(Error::Unsupported)
     }
 }

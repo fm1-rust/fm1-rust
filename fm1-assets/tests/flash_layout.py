@@ -16,7 +16,8 @@ from package import load_regions
 tools = Path(os.environ["PI32V2_BIN"])
 
 
-def link(directory, text, initialized, assets, script="fm1-assets.ld", should_fit=True, storage=False):
+def link(directory, text, initialized, assets, script="fm1-assets.ld", should_fit=True,
+         storage=False, geometry=(), error=None):
     directory = Path(directory)
     assembly = directory / "test.s"
     obj = directory / "test.o"
@@ -35,11 +36,17 @@ def link(directory, text, initialized, assets, script="fm1-assets.ld", should_fi
     """)
     subprocess.run([tools / "clang", "--target=pi32v2", "-c", assembly, "-o", obj],
                    check=True)
+    scripts = ["-T", script]
+    if storage:
+        scripts.extend(["-T", "fm1-storage.x"])
     result = subprocess.run([tools / "ld.lld", "-L", crate, "-L", crate.parent / "fm1/runtime",
-                             "-T", script, *(["-T", "fm1-storage.x"] if storage else []), obj, "-o", image], capture_output=True, text=True)
+                             *geometry, *scripts, obj, "-o", image], capture_output=True, text=True)
     if should_fit:
         assert result.returncode == 0, result.stderr
         return load_regions(image)
+    if error is not None:
+        assert result.returncode != 0 and error in result.stderr, result.stderr
+        return
     assert result.returncode != 0 and any(s in result.stderr for s in ("overflow", "exceed")), result.stderr
     if storage:
         assert "storage boundary" in result.stderr, result.stderr
@@ -68,3 +75,17 @@ with TemporaryDirectory() as directory:
     link(directory, 0x90000, 4, last, storage=True)
     link(directory, 0x90000, 4, last + 1, storage=True, should_fit=False)
     link(directory, 0xc8000, 0xd000, 1, storage=True, should_fit=False)
+
+    # A single atomic 15,872-byte pattern bank has two 16 KiB copies.
+    geometry = ("--defsym=__fm1_storage_slots=1", "--defsym=__fm1_storage_copy_sectors=4")
+    last = 0xd0000 - address  # physical 0xd4000, exclusive
+    link(directory, 0x90000, 4, last, storage=True, geometry=geometry)
+    link(directory, 0x90000, 4, last + 1, storage=True, geometry=geometry, should_fit=False)
+    for option, error in [
+        ("__fm1_storage_slots=0", "invalid FM-1 storage geometry"),
+        ("__fm1_storage_copy_sectors=0", "invalid FM-1 storage geometry"),
+        ("__fm1_storage_slots=0x100000001", "invalid FM-1 storage geometry"),
+        ("__fm1_storage_copy_sectors=255", "storage exceeds application flash"),
+    ]:
+        link(directory, 64, 4, 1, storage=True, geometry=("--defsym=" + option,),
+             should_fit=False, error=error)
