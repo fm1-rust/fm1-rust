@@ -89,8 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Add `usb_midi::UsbLog` behind the `usb-log` feature. It keeps complete ASCII
-  lines in a 44-byte buffer. Read a snapshot over USB-MIDI SysEx with
-  `scripts/read-usb-log.py`.
+  lines in a 44-byte buffer. The accompanying host tool reads a snapshot over USB-MIDI SysEx.
 
 ### Fixed
 - Drop the unused waker outside the critical section when USB0 has already

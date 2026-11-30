@@ -12,8 +12,6 @@ on:
       - Cargo.toml
       - Cargo.lock
       - '.cargo/**'
-      - .github/scripts/build-llvm.sh
-      - .github/scripts/build-rustc.sh
       - .github/workflows/fm1-assets.yml
       - .github/workflows/pi32v2-build.yml
   push:

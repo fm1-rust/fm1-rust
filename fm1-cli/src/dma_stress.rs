@@ -144,7 +144,7 @@ fn transfer_complete(c: Case, lengths: &[usize], completion: &Value) -> bool {
         })
 }
 
-fn crc16_usb(payload: &[u8]) -> u16 {
+pub(crate) fn crc16_usb(payload: &[u8]) -> u16 {
     let mut crc = u16::MAX;
     for &b in payload {
         crc ^= u16::from(b);

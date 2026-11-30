@@ -130,61 +130,19 @@ and repeat with the other fill. Two sentinels expose many otherwise invisible
 writes. Bytes equal to the original fill, overwritten intermediate values and
 writes to an unrelated address can escape this method.
 
-## Optional raw USB transmitter for the FM-1
+## Replay a saved Feather capture
 
-Use an **Adafruit Feather RP2040 USB Host** with its onboard USB-A port. Flash
-`fm1_raw_host.uf2` **on the Feather** by copying it to RPI-RP2 in BOOTSEL mode.
-Leave the RXS1 image on the FM-1. Connect Mac → Feather native USB-C,
-Feather USB-A → FM-1. The fixture enables USB-A power on GPIO18 and uses
-GPIO16/17 for D+/D−. Wait for the FM-1 to finish enumeration. Pick the
-Feather's native CDC device from `ls /dev/cu.usbmodem*`.
-[Feather pinout](https://learn.adafruit.com/adafruit-feather-rp2040-with-usb-type-a-host/pinouts)
+The Feather transmitter is retired. To reconstruct an existing serial capture,
+run the host CLI with a fresh output directory.
 
 ```sh
-python3 feather/capture.py --port /dev/cu.usbmodemXXXX \
-  --board-revision "black FM-1" --out raw-results
+fm1 feather-replay raw-results/serial.log --board-revision "black FM-1" --out replayed
 ```
 
-In a source checkout the script is `tools/usb-dma-probe/feather/capture.py`.
-It asserts DTR, starts a run, retains a serial transcript, reconstructs every
-snapshot, and independently checks the 90-trial schedule, high watermark,
-guard and exact payload prefix. Interrupted output remains in the results
-directory. Replay with `--replay raw-results/serial.log` in place of `--port`
-and a fresh output directory. The fixture also reports results directly over
-CDC. All nonstandard traffic is confined to EP1 after a matching RXS1/8192/2048
-handshake with device 1209:0001. Use a direct connection to this bench image.
-
-The fixture sends one OUT token and one contiguous DATA0 packet per arm.
-The valid-CRC suite covers 64, 69, 1023, 2047, 2048, 2049, 3072 and 4096
-bytes. It repeats 2049 and 4096 with inverted CRC. A 2047-byte payload is
-already large enough for its CRC to reach offset 2048 if accepted in full.
-Generated PIO symbols include synchronization, bit stuffing, CRC and a
-single EOP. Each vector is decoded and compared at build time. SOFs are
-paused while the deliberately overlong transaction is on the wire. Reading
-the results and submitting control requests uses the ordinary TinyUSB host
-stack. Normal bulk recovery uses a single raw DATA0 packet after a fresh
-alternate selection. Every setting gets quiet and 64-byte controls. Both
-fills at `ff` must reproduce the old 69-byte positive before the longer
-stimuli are interpreted.
-
-The CPU verifies the generated symbol stream. For an independent measurement
-of an actual long transaction, capture D+/D− with an analyzer that preserves
-malformed packets and check the number of bit times before EOP. A correctly
-captured prefix establishes that EP1 saw the stimulus. It does not by itself
-measure where the transmitter ended the physical packet. A failed calibration
-or an all-sentinel result without a delivery witness remains inconclusive.
-
-To rebuild the Feather image, set `PICO_SDK_PATH` to Raspberry Pi Pico SDK
-2.2.0 (`a1438dff1d38bd9c65dbd693f0e5db4b9ae91779`, including its TinyUSB
-submodule) and `PIO_USB_PATH` to Pico-PIO-USB
-`b186e36bea0f3bcc2ee94ca1fa81e7f71281443a`. Use the Arm GNU embedded
-toolchain and Pico SDK's normal picotool/UF2 output.
-
-```sh
-cmake -S tools/usb-dma-probe/feather -B build/feather -G Ninja \
-  -DPICO_BOARD=adafruit_feather_rp2040_usb_host
-cmake --build build/feather
-```
+Replay verifies the indexed pages for each 8192-byte snapshot, the footprint,
+expected prefix, verdict and 90-trial schedule. It saves the transcript,
+completed snapshots and `report.json`, including partial results if the log
+ends early. A partial run or a recorded failure returns a nonzero exit status.
 
 ## Prior investigations and the missing guarantee
 

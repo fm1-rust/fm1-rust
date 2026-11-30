@@ -1,4 +1,4 @@
-//! Package the layout produced by fm1-assets.ld for M-Flasher and the emulator.
+//! Package linked FM-1 firmware for M-Flasher and the emulator.
 
 #[cfg(test)]
 mod flash_layout;
@@ -20,6 +20,7 @@ const APP_AT: usize = APP_OFFSET as usize;
 const ENTRY: u32 = FLASH_WINDOW + APP_OFFSET;
 const SECTOR: usize = 0x1000;
 const AREA_LIMIT: usize = 0xe0000 - BOOT_AREA;
+const STOCK_LIMIT: usize = 0x93000 - BOOT_AREA;
 
 fn invalid(message: impl core::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
@@ -49,8 +50,7 @@ fn asset_section(elf: &ElfBytes<'_, LittleEndian>) -> io::Result<SectionHeader> 
 
 struct Regions<'a> {
     app: Vec<u8>,
-    assets_at: usize,
-    assets: &'a [u8],
+    assets: Option<(usize, &'a [u8])>,
 }
 
 // Translate ELF load addresses to byte ranges before using them as indices.
@@ -65,7 +65,7 @@ fn flash_range(address: u64, size: u64) -> io::Result<Range<usize>> {
     Ok(usize::try_from(start).map_err(invalid)?..usize::try_from(end).map_err(invalid)?)
 }
 
-fn load_regions(bytes: &[u8]) -> io::Result<Regions<'_>> {
+fn load_regions(bytes: &[u8], app_only: bool) -> io::Result<Regions<'_>> {
     let elf = ElfBytes::<LittleEndian>::minimal_parse(bytes).map_err(invalid)?;
     // The pi32v2 toolchain uses ELF machine number 0xf1.
     if elf.ehdr.class != Class::ELF32
@@ -77,13 +77,29 @@ fn load_regions(bytes: &[u8]) -> io::Result<Regions<'_>> {
             "expected a pi32v2 executable with entry 0x02000120",
         ));
     }
-    let section = asset_section(&elf)?;
-    let assets_at = flash_range(section.sh_addr, section.sh_size)?.start;
-    if assets_at <= APP_AT || !assets_at.is_multiple_of(SECTOR) {
-        return Err(invalid(
-            "asset section is unaligned or outside application flash",
-        ));
-    }
+    let section = if app_only {
+        if elf
+            .section_header_by_name(".fm1_assets")
+            .map_err(invalid)?
+            .is_some()
+        {
+            return Err(invalid("ELF contains XIP assets; omit --app-only"));
+        }
+        None
+    } else {
+        Some(asset_section(&elf)?)
+    };
+    let app_limit = if let Some(s) = section {
+        let at = flash_range(s.sh_addr, s.sh_size)?.start;
+        if at <= APP_AT || !at.is_multiple_of(SECTOR) {
+            return Err(invalid(
+                "asset section is unaligned or outside application flash",
+            ));
+        }
+        at
+    } else {
+        STOCK_LIMIT
+    };
     let mut loads: Vec<_> = elf
         .segments()
         .into_iter()
@@ -95,7 +111,7 @@ fn load_regions(bytes: &[u8]) -> io::Result<Regions<'_>> {
     let mut assets = None;
     for p in loads {
         let payload = elf.segment_data(&p).map_err(invalid)?;
-        if p.p_paddr == section.sh_addr {
+        if let Some(section) = section.filter(|s| p.p_paddr == s.sh_addr) {
             if assets.is_some()
                 || p.p_vaddr != p.p_paddr
                 || p.p_flags & 7 != abi::PF_R
@@ -105,7 +121,7 @@ fn load_regions(bytes: &[u8]) -> io::Result<Regions<'_>> {
             {
                 return Err(invalid("expected a dedicated read-only asset segment"));
             }
-            assets = Some(payload);
+            assets = Some((app_limit, payload));
         } else {
             // Initialized RAM and RAM-resident code have flash load addresses.
             let range = flash_range(p.p_paddr, p.p_filesz)?;
@@ -113,7 +129,7 @@ fn load_regions(bytes: &[u8]) -> io::Result<Regions<'_>> {
                 .start
                 .checked_sub(APP_AT)
                 .ok_or_else(|| invalid("flash load precedes the application"))?;
-            if at < app.len() || range.end > assets_at || p.p_filesz > p.p_memsz {
+            if at < app.len() || range.end > app_limit || p.p_filesz > p.p_memsz {
                 return Err(invalid(format!(
                     "invalid flash load segment at {:#x}",
                     p.p_paddr
@@ -133,16 +149,15 @@ fn load_regions(bytes: &[u8]) -> io::Result<Regions<'_>> {
     let next_sector = APP_AT
         .checked_add(app.len())
         .and_then(|end| end.checked_next_multiple_of(SECTOR));
-    if app.is_empty() || next_sector != Some(assets_at) {
+    if app.is_empty() {
+        return Err(invalid("missing application load segment"));
+    }
+    if section.is_some() && (assets.is_none() || next_sector != Some(app_limit)) {
         return Err(invalid(
             "assets must follow the last application load byte at the next sector",
         ));
     }
-    Ok(Regions {
-        app,
-        assets_at,
-        assets: assets.ok_or_else(|| invalid("missing asset load segment"))?,
-    })
+    Ok(Regions { app, assets })
 }
 
 fn stage(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
@@ -155,7 +170,7 @@ fn stage(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     clippy::arithmetic_side_effects,
     reason = "load_regions bounds the installation to AREA_LIMIT, a whole number of sectors"
 )]
-pub(super) fn run(elf: &Path) -> io::Result<()> {
+pub(super) fn run(elf: &Path, app_only: bool) -> io::Result<()> {
     let bin = elf.with_extension("bin");
     let fwsc = elf.with_extension("fwsc");
     if elf
@@ -167,20 +182,34 @@ pub(super) fn run(elf: &Path) -> io::Result<()> {
         ));
     }
     let bytes = fs::read(elf)?;
-    let regions = load_regions(&bytes)?;
+    let regions = load_regions(&bytes, app_only)?;
     let (raw, package) = fwsc::build(&regions);
     let raw_file = stage(&bin, &raw)?;
     let package_file = stage(&fwsc, &package)?;
     raw_file.persist(bin)?;
     package_file.persist(fwsc)?;
-    let end = (regions.assets_at + regions.assets.len()).next_multiple_of(SECTOR);
-    println!(
-        "app.bin {} bytes, assets.bin {} bytes at physical {:#x}, installation ends at {:#x}, {} whole-sector bytes free",
-        regions.app.len(),
-        regions.assets.len(),
-        BOOT_AREA + regions.assets_at,
-        BOOT_AREA + end,
-        AREA_LIMIT - end
-    );
+    if let Some((at, assets)) = regions.assets {
+        let end = (at + assets.len()).next_multiple_of(SECTOR);
+        println!(
+            "app.bin {} bytes, assets.bin {} bytes at physical {:#x}, installation ends at {:#x}, {} whole-sector bytes free",
+            regions.app.len(),
+            assets.len(),
+            BOOT_AREA + at,
+            BOOT_AREA + end,
+            AREA_LIMIT - end
+        );
+    } else {
+        println!("app.bin {} bytes, entry {ENTRY:#x}", regions.app.len());
+    }
+    Ok(())
+}
+
+pub(super) fn unpack(package: &Path, output: &Path) -> io::Result<()> {
+    if output.try_exists()? && fs::canonicalize(package)? == fs::canonicalize(output)? {
+        return Err(invalid("the raw output must differ from the input package"));
+    }
+    let app = fwsc::application(&fs::read(package)?)?;
+    stage(output, &app)?.persist(output)?;
+    println!("{}: {} application bytes", package.display(), app.len());
     Ok(())
 }

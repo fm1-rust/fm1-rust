@@ -14,7 +14,16 @@ timing image. Use the firmware toolchain environment for both builds.
 src="$PWD"
 work=$(mktemp -d)
 git worktree add --detach "$work/base" 2462b9817678ea9ed5d0763f00024c2d1bd739f8
-(cd "$work/base" && ./fm1/scripts/build-example.sh rticx-timing)
+(
+    cd "$work/base" || exit 1
+    export RUSTC_BOOTSTRAP=1 CARGO_TARGET_PI32V2_NONE_LINKER="$PI32V2_BIN/ld.lld"
+    export RUSTFLAGS="-C link-arg=-Tfm1.ld"
+    cargo build --locked -p fm1-rticx --example rticx-timing --features audio,async-usb,usb-log \
+        --profile firmware --target fm1/targets/pi32v2-none.json --target-dir "$work/stock-target" \
+        -Zjson-target-spec -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
+)
+ref="$work/stock-target/pi32v2-none/firmware/examples/rticx-timing"
+"$src/fm1/scripts/host-tool.sh" fm1 package --app-only "$ref"
 ./fm1/scripts/build-example.sh rticx-timing
 ```
 
@@ -23,9 +32,8 @@ the raw linker output. The extractor verifies the FM-1 identity, app entry
 and package, flash, app-area and app CRCs.
 
 ```sh
-extract="$src/tools/usb-dma-probe/emulator/unpack.py"
-ref="$work/base/target/firmware/rticx-timing"
-python3 "$extract" "$ref.fwsc" "$work/stock.bin"
+host="$src/fm1/scripts/host-tool.sh"
+"$host" fm1 unpack "$ref.fwsc" "$work/stock.bin"
 cmp "$work/stock.bin" "$ref.bin"
 for profile in normal midi bulk iso; do
     case "$profile" in
@@ -33,7 +41,7 @@ for profile in normal midi bulk iso; do
         *) name="rticx-dma-$profile" ;;
     esac
     image="$src/target/firmware/$name"
-    python3 "$extract" "$image.fwsc" "$work/$profile.bin" || exit 1
+    "$host" fm1 unpack "$image.fwsc" "$work/$profile.bin" || exit 1
     cmp "$work/$profile.bin" "$image.bin" || exit 1
 done
 ```

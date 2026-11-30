@@ -24,6 +24,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     env:
+      RUST_TAG: pi32v2-1.100.0-1
+      RUST_TOOLS_SHA256: efc89e3cd13b38a22d6698b3d965c0a754bda31c0299afc9b4d73f0a73595690
       LLVM_TAG: pi32v2-23.1.5-5
       LLVM_TOOLS_SHA256: a20e257b840eb6b212761bfa93a7f3804502940d0035d62790da3d42fefa31e3
       PI32V2_ISA: ${{ github.workspace }}/.ci/pi32v2-isa
@@ -37,65 +39,47 @@ jobs:
           path: fm1-rust
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - name: Check out the Rust patch and firmware packager
+      - name: Check out the ISA reference for downstream builds
+        if: github.repository != job.workflow_repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
         with:
           repository: jvitkauskas/pi32v2-isa
           ref: 701a76faf103d1889d9bdf67987b872899c27257
           path: .ci/pi32v2-isa
           persist-credentials: false
-      - name: Restore the patched compiler
-        id: rustc
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/pi32v2-rustc
-          key: pi32v2-rustc-ubuntu-24.04-${{ runner.arch }}-${{ env.LLVM_TAG }}-${{ hashFiles('fm1-rust/.github/scripts/build-llvm.sh', 'fm1-rust/.github/scripts/build-rustc.sh', '.ci/pi32v2-isa/examples/fm1-blink-rust/rustc/*.patch') }}
-      - name: Restore host LLVM
-        if: steps.rustc.outputs.cache-hit != 'true'
-        id: host-llvm
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/pi32v2-host-llvm
-          key: pi32v2-host-llvm-ubuntu-24.04-${{ runner.arch }}-${{ env.LLVM_TAG }}-${{ hashFiles('fm1-rust/.github/scripts/build-llvm.sh') }}
-      - name: Build host LLVM
-        if: steps.rustc.outputs.cache-hit != 'true' && steps.host-llvm.outputs.cache-hit != 'true'
-        id: build-llvm
-        run: fm1-rust/.github/scripts/build-llvm.sh "$RUNNER_TEMP/pi32v2-host-llvm"
-      - name: Save host LLVM
-        if: steps.build-llvm.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/pi32v2-host-llvm
-          key: ${{ steps.host-llvm.outputs.cache-primary-key }}
-      - name: Build the patched compiler
-        if: steps.rustc.outputs.cache-hit != 'true'
-        run: fm1-rust/.github/scripts/build-rustc.sh "$RUNNER_TEMP/pi32v2-rustc" "$RUNNER_TEMP/pi32v2-host-llvm"
-      - name: Check the patched compiler
-        run: |
-          "$RUNNER_TEMP/pi32v2-rustc/bin/rustc" -vV
-      - name: Save the patched compiler
-        if: steps.rustc.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/pi32v2-rustc
-          key: ${{ steps.rustc.outputs.cache-primary-key }}
-      - name: Cache the pi32v2 LLVM tools archive
+      - name: Cache the pi32v2 release archives
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/pi32v2-llvm.tar.xz
-          key: pi32v2-llvm-${{ env.LLVM_TOOLS_SHA256 }}
-      - name: Install the pi32v2 assembler, linker and runtime
+          path: |
+            ${{ runner.temp }}/pi32v2-rust.tar.xz
+            ${{ runner.temp }}/pi32v2-llvm.tar.xz
+          key: pi32v2-linux-x64-${{ env.RUST_TOOLS_SHA256 }}-${{ env.LLVM_TOOLS_SHA256 }}
+      - name: Install the patched Rust compiler and LLVM tools
         working-directory: ${{ runner.temp }}
         run: |
+          if [[ ! -f pi32v2-rust.tar.xz ]]; then
+            asset="pi32v2-rust-${RUST_TAG#pi32v2-}-linux-x64.tar.xz"
+            curl -fsSL --retry 3 -o pi32v2-rust.tar.xz \
+              "https://github.com/jvitkauskas/pi32v2-rust/releases/download/$RUST_TAG/$asset"
+          fi
           if [[ ! -f pi32v2-llvm.tar.xz ]]; then
             asset="pi32v2-llvm-${LLVM_TAG#pi32v2-}-linux-x64.tar.xz"
             curl -fsSL --retry 3 -o pi32v2-llvm.tar.xz \
               "https://github.com/jvitkauskas/pi32v2-llvm/releases/download/$LLVM_TAG/$asset"
           fi
+          echo "$RUST_TOOLS_SHA256  pi32v2-rust.tar.xz" | sha256sum --check
           echo "$LLVM_TOOLS_SHA256  pi32v2-llvm.tar.xz" | sha256sum --check
-          mkdir -p pi32v2-llvm
+          mkdir -p pi32v2-rustc pi32v2-llvm
+          tar -xf pi32v2-rust.tar.xz --strip-components=1 -C pi32v2-rustc
           tar -xf pi32v2-llvm.tar.xz --strip-components=1 -C pi32v2-llvm
+          pi32v2-rustc/bin/rustc -vV
           echo "$RUNNER_TEMP/pi32v2-llvm/bin" >> "$GITHUB_PATH"
+      - name: Install the firmware packager for downstream builds
+        if: github.repository != job.workflow_repository
+        working-directory: fm1-rust
+        run: |
+          cargo build --locked -p fm1-cli --no-default-features --target-dir "$RUNNER_TEMP/fm1-host"
+          echo "$RUNNER_TEMP/fm1-host/debug" >> "$GITHUB_PATH"
       - name: Check out the caller's project
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
         with:

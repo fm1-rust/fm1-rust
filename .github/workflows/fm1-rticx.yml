@@ -5,8 +5,9 @@ on:
     paths: &fm1-rticx-paths
       - 'fm1-rticx/**'
       - 'fm1/**'
+      - 'fm1-cli/**'
+      - 'tools/firmware-checks/**'
       - 'fm1-audio/**'
-      - 'tools/audio-mix/**'
       - 'fm1-controls/**'
       - 'fm1-graphics/**'
       - 'rticx-pi32v2/**'
@@ -15,8 +16,6 @@ on:
       - Cargo.lock
       - '.cargo/**'
       - .github/scripts/build-firmware.sh
-      - .github/scripts/build-llvm.sh
-      - .github/scripts/build-rustc.sh
       - .github/workflows/fm1-rticx.yml
       - .github/workflows/pi32v2-build.yml
       - .github/workflows/pi32v2-firmware.yml

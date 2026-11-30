@@ -273,7 +273,7 @@ impl UsbPort {
     /// On the qualified board, a gate and retarget must stop writes to the
     /// old EP1 destination within the three-millisecond drain used for capture
     /// and reuse. RXD3 uses one isochronous packet per transfer. RXS1's
-    /// host and raw fixture submit at most 4096 payload bytes per acquisition.
+    /// host submits at most 4096 payload bytes per acquisition.
     /// This stimulus limit bounds the experiment, subject to the board's
     /// behavior with retries, trailers and writes already in progress.
     ///

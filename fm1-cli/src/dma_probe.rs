@@ -1,5 +1,6 @@
 //! Physical trial runner. All control/status/paging traffic uses EP0. The only
 //! EP1 OUT traffic inside the observation window is the selected stimulus.
+pub(crate) mod replay;
 use core::time::Duration;
 use fm1_usb::{
     Device, MidiConnection,

@@ -1,6 +1,7 @@
-//! M-Flasher format from pi32v2-isa/tools/hwtest/fm1app.py (Julius Vitkauskas, MIT-0).
+//! M-Flasher format from Julius Vitkauskas's pi32v2-isa FM-1 packager (MIT-0).
 
-use super::{APP_AT, APP_OFFSET, BOOT_AREA, ENTRY, Regions, SECTOR};
+use super::{APP_AT, APP_OFFSET, BOOT_AREA, ENTRY, Regions, SECTOR, invalid};
+use std::io;
 
 fn step(state: u16) -> u16 {
     (state << 1) ^ if state & 0x8000 != 0 { 0x1021 } else { 0 }
@@ -33,6 +34,14 @@ fn area_crypt(area: &mut [u8]) {
     }
 }
 
+fn identity_markers() -> impl Iterator<Item = u8> {
+    b"FM-1_901"
+        .iter()
+        .zip(1u8..)
+        .map(|(&c, n)| c.wrapping_add(n))
+        .chain(core::iter::repeat(0x7d))
+}
+
 fn record(name: &[u8], address: u32, len: usize, attribute: u8, data_crc: u16) -> [u8; 32] {
     let mut record = [0; 32];
     record[2..4].copy_from_slice(&data_crc.to_le_bytes());
@@ -53,30 +62,127 @@ fn record(name: &[u8], address: u32, len: usize, attribute: u8, data_crc: u16) -
 )]
 pub(super) fn build(regions: &Regions<'_>) -> (Vec<u8>, Vec<u8>) {
     let app = &regions.app;
-    let assets_at = regions.assets_at;
-    let assets = regions.assets;
-    let end = assets_at + assets.len();
+    let end = regions
+        .assets
+        .map_or(APP_AT + app.len(), |(at, data)| at + data.len());
     let mut flash = vec![0xff; BOOT_AREA + end.next_multiple_of(SECTOR)];
     let area = &mut flash[BOOT_AREA..];
-    // Start from decoded erased flash so sector slack stays physically erased.
-    area_crypt(area);
+    if let Some((at, assets)) = regions.assets {
+        // XIP assets leave sector slack physically erased. The stock single-file
+        // format encrypts the erased padding along with the rest of the area.
+        area_crypt(area);
+        area[at..end].copy_from_slice(assets);
+    }
     area[..APP_AT].fill(0xff);
     area[APP_AT..][..app.len()].copy_from_slice(app);
-    area[assets_at..end].copy_from_slice(assets);
     area[32..64].copy_from_slice(&record(b"app.bin", APP_OFFSET, app.len(), 0x82, crc16(app)));
-    area[64..96].copy_from_slice(&record(
-        b"assets.bin",
-        u32::try_from(assets_at).expect("assets start within application flash"),
-        assets.len(),
-        0x82,
-        crc16(assets),
-    ));
+    if let Some((at, assets)) = regions.assets {
+        area[64..96].copy_from_slice(&record(
+            b"assets.bin",
+            u32::try_from(at).expect("assets fit in flash"),
+            assets.len(),
+            0x82,
+            crc16(assets),
+        ));
+    }
     let head = record(b"app_area_head", ENTRY, end, 0x83, crc16(&area[32..end]));
     area[..32].copy_from_slice(&head);
 
     let raw = area[APP_AT..end].to_vec();
     area_crypt(area);
     (raw, wrap(&flash))
+}
+
+// Validate each enclosing record before trusting an inner length or emitting bytes.
+pub(super) fn application(package: &[u8]) -> io::Result<Vec<u8>> {
+    let (blocks, rest) = package
+        .split_at_checked(20 * 48)
+        .ok_or_else(|| invalid("short FWSC"))?;
+    let mut image = Vec::with_capacity(package.len());
+    for (block, marker) in blocks.as_chunks::<48>().0.iter().zip(identity_markers()) {
+        if block[47] != marker {
+            return Err(invalid("unexpected package identity"));
+        }
+        image.extend_from_slice(&block[..47]);
+    }
+    image.extend_from_slice(rest);
+    let image_size = image.len();
+    let (head, body) = image.split_at_mut(64);
+    let files = &mut body[..80];
+    enc(head, 0xffff);
+    if &head[16..22] != b"AC791N"
+        || word(head, 0) != crc16(&head[2..])
+        || word(head, 2) != crc16(files)
+        || address(head, 4) != image_size
+    {
+        return Err(invalid("bad package header"));
+    }
+    enc(files, 0xffff);
+    let start = address(files, 8);
+    let size = address(files, 12);
+    let crc = word(files, 4);
+    if &files[64..73] != b"flash.bin" || size != address(files, 16) || start < 144 {
+        return Err(invalid("bad flash record"));
+    }
+    let flash = image
+        .get_mut(start..)
+        .and_then(|b| b.get_mut(..size))
+        .ok_or_else(|| invalid("short flash payload"))?;
+    if crc16(flash) != crc {
+        return Err(invalid("bad flash payload"));
+    }
+    let (boot, area) = flash
+        .split_at_mut_checked(BOOT_AREA)
+        .ok_or_else(|| invalid("short boot area"))?;
+    if !boot.iter().all(|&b| b == 0xff) {
+        return Err(invalid("unexpected boot-area contents"));
+    }
+    area_crypt(area);
+    let records = area.get(..64).ok_or_else(|| invalid("short app records"))?;
+    let (head, file) = records.split_at(32);
+    let area = area
+        .get(..address(head, 8))
+        .filter(|b| b.len() >= APP_AT)
+        .ok_or_else(|| invalid("bad app area length"))?;
+    if !valid_record(head, b"app_area_head")
+        || address(head, 4) != ENTRY as usize
+        || crc16(&area[32..]) != word(head, 2)
+    {
+        return Err(invalid("bad app area"));
+    }
+    if !valid_record(file, b"app.bin") || address(file, 4) != APP_AT {
+        return Err(invalid("bad app record"));
+    }
+    let app = area[APP_AT..]
+        .get(..address(file, 8))
+        .ok_or_else(|| invalid("short application"))?;
+    if crc16(app) != word(file, 2) {
+        return Err(invalid("bad application CRC"));
+    }
+    Ok(app.to_vec())
+}
+
+fn valid_record(record: &[u8], name: &[u8]) -> bool {
+    word(record, 0) == crc16(&record[2..])
+        && record[16..]
+            .strip_prefix(name)
+            .is_some_and(|pad| pad.iter().all(|&b| b == 0))
+}
+
+fn word(record: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes(
+        record[offset..][..2]
+            .try_into()
+            .expect("complete fixed-length record"),
+    )
+}
+
+fn address(record: &[u8], offset: usize) -> usize {
+    u32::from_le_bytes(
+        record[offset..][..4]
+            .try_into()
+            .expect("complete fixed-length record"),
+    ) as usize
 }
 
 fn wrap(flash: &[u8]) -> Vec<u8> {
@@ -109,15 +215,11 @@ fn wrap(flash: &[u8]) -> Vec<u8> {
     prefix[0x40..0x90].copy_from_slice(&file);
     // Interleave the twenty model-identity markers with the first 940 bytes.
     let mut result = Vec::with_capacity(flash.len().saturating_add(FLASH_OFFSET as usize + 20));
-    let identity = b"FM-1_901"
-        .iter()
-        .zip(1u8..)
-        .map(|(&c, position)| c.wrapping_add(position));
     for (chunk, marker) in prefix[..20 * 47]
         .as_chunks::<47>()
         .0
         .iter()
-        .zip(identity.chain(core::iter::repeat(0x7d)))
+        .zip(identity_markers())
     {
         result.extend_from_slice(chunk);
         result.push(marker);

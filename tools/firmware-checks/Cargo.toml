@@ -1,0 +1,12 @@
+[package]
+name = "fm1-firmware-checks"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Keep the host CPU interpreter out of firmware builds and published crates.
+[workspace]
+
+[dependencies]
+elf = { version = "0.8", default-features = false }
+fm1-core = { git = "https://github.com/joakimeriksson/fm1-emu", rev = "3e94cf0170479ca49b8d6a2228c84d41cfb4cf0f" }
