@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.1 (2026-11-30)
 
 ### Added
 
@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Seed writable BSP storage slots from linked ELF sections with `fm1 package --storage-seed OWNER:SECTION`.
 - Support ordinary BSP firmware with `fm1 package --app-only` and extract verified
   application bytes with `fm1 unpack`.
+- Install with `--no-default-features` to use the packaging commands without
+  USB or MIDI system libraries.
 - Replay RXD3 reports with `fm1 dma-probe --replay` and saved Feather serial
   transcripts with `fm1 feather-replay`.
 

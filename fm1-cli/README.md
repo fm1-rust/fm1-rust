@@ -15,8 +15,8 @@ fm1 timing
 ```
 
 To build from a checkout, run `cargo install --locked --path fm1-cli` from
-the workspace root. To package a firmware ELF linked with `fm1-assets.ld`, use
-the CLI from this checkout:
+the workspace root. For firmware linked with `fm1-assets.ld`, pass the ELF
+to `fm1 package`.
 
 ```sh
 fm1 package path/to/firmware
@@ -27,9 +27,9 @@ beside the ELF. Packaging runs offline and needs no connected FM-1.
 
 For ordinary BSP examples linked with `fm1.ld`, use
 `fm1 package --app-only path/to/firmware`. To verify either package format and extract its `app.bin`
-record, use `fm1 unpack firmware.fwsc app.bin`. A packaging-only installation
-(`cargo install --locked --path fm1-cli --no-default-features`) needs no MIDI
-or USB system libraries.
+record, use `fm1 unpack firmware.fwsc app.bin`. Install with
+`cargo install --locked --no-default-features fm1-cli` for a packaging-only
+build with no MIDI or USB system libraries.
 
 `log` prints the USB-MIDI log, or the on-board trial history on a DMA
 diagnostic image. With `rticx-timing` loaded, wait for
@@ -45,7 +45,8 @@ for a MIDI pair that answers the log request, including ports with a name
 cached by macOS. To restrict discovery or change the per-request timeout,
 use `fm1 log --port 'FM-1 MIDI Piano' --timeout 2.5`.
 
-On Debian or Ubuntu, install `pkg-config` and `libasound2-dev` before building.
+For USB commands on Debian or Ubuntu, install `pkg-config` and
+`libasound2-dev` before building.
 macOS uses the system CoreMIDI framework.
 
 ## Seed writable storage with factory defaults
