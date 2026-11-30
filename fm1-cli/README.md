@@ -48,6 +48,34 @@ use `fm1 log --port 'FM-1 MIDI Piano' --timeout 2.5`.
 On Debian or Ubuntu, install `pkg-config` and `libasound2-dev` before building.
 macOS uses the system CoreMIDI framework.
 
+## Seed writable storage with factory defaults
+
+Link the firmware with `fm1-storage.x` and put the factory bytes in a file-only
+ELF section. This linker fragment keeps a `.presets` input section available
+to the packager.
+
+```ld
+SECTIONS {
+    .factory_presets 0 (INFO) : { KEEP(*(.presets)) }
+}
+```
+
+```sh
+fm1 package --storage-seed SYN1:.factory_presets path/to/firmware
+```
+
+Use the same four printable ASCII bytes as the owner passed to
+`StoragePort::open`. Each `--storage-seed OWNER:SECTION` supplies one
+record, in slot order starting at zero. The packager reads the slot count,
+sectors per copy and physical start from the linked ELF. Each copy has two
+256-byte metadata pages. The rest is available for the record.
+
+Installing the package replaces both copies of each seeded slot. Copy A
+contains a committed generation-zero record and copy B is erased. The
+image ends after the last seeded slot, so later slots retain their contents.
+The raw emulator image includes the same records. Omit `--storage-seed` to
+package the application without installing any storage records.
+
 ## USB peripheral write-range test
 
 Flash the `usb-window` image and close M-Flasher. R4 shows `WND3 R4` on the LCD. The board resets between shots. The runner works with R3 and R4 and can also replay earlier WND1 captures.

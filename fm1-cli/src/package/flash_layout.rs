@@ -35,8 +35,12 @@ impl Linker {
             .space {text}, 0x22
             .data
             .space {data}, 0x55
+            .if {assets}
             .section .fm1_assets,"a"
             .space {assets}, 0x77
+            .endif
+            .section .seed,"",@progbits
+            .byte 0x33
         "#
             ),
         )?;
@@ -69,7 +73,7 @@ impl Linker {
         }
         assert!(linked.status.success(), "{diagnostic}");
         let bytes = fs::read(dir.join("test.elf"))?;
-        load_regions(&bytes, scripts.contains(&"-Tfm1.ld"))?;
+        load_regions(&bytes, scripts.contains(&"-Tfm1.ld"), &[])?;
         Ok(bytes)
     }
 }
@@ -94,14 +98,14 @@ fn flash_boundaries() -> io::Result<()> {
 
     // RAM initialization bytes cross a sector boundary before the assets.
     let image = linker.link(64, 4096, 11, &assets, None)?;
-    let regions = load_regions(&image, false)?;
+    let regions = load_regions(&image, false, &[])?;
     assert!(regions.app.ends_with(&[0x55; 4096]));
     assert_eq!(regions.assets, Some((0x2000, [0x77; 11].as_slice())));
 
     // Only the opt-in script permits an application beyond the stock ceiling.
     linker.link(0x90000, 4, 1, &["-Tfm1.ld"], Some("overflow"))?;
     let image = linker.link(0x90000, 4, 1, &assets, None)?;
-    let regions = load_regions(&image, false)?;
+    let regions = load_regions(&image, false, &[])?;
     assert!(regions.app.len() > 0x8eee0);
     assert_eq!(regions.assets, Some((0x91000, [0x77].as_slice())));
 
@@ -121,6 +125,44 @@ fn flash_boundaries() -> io::Result<()> {
         )?;
     }
     linker.link(0xc8000, 0xd000, 1, &storage, Some("storage boundary"))?;
+
+    // The stock app-only layout can also install a storage record.
+    let seeds = ["SYN1:.seed".parse().map_err(super::invalid)?];
+    let stock = linker.link(64, 4, 0, &["-Tfm1.ld", "-Tfm1-storage.x"], None)?;
+    let regions = load_regions(&stock, true, &seeds)?;
+    assert!(
+        regions
+            .storage
+            .is_some_and(|s| s.start == 0xd8000 && s.bytes[256] == 0x33)
+    );
+
+    // A custom script can bypass the BSP's linker assertions. The packager
+    // must still reject a reservation past calibration or overlapping the app.
+    for (start, sectors, diagnostic) in [
+        (
+            "--defsym=__fm1_storage_start=0xdc000",
+            "--defsym=__fm1_storage_copy_sectors=1",
+            "inconsistent",
+        ),
+        (
+            "--defsym=__fm1_storage_start=0x4000",
+            "--defsym=__fm1_storage_copy_sectors=108",
+            "overlaps",
+        ),
+    ] {
+        let image = linker.link(
+            64,
+            4,
+            0,
+            &["-Tfm1.ld", "--defsym=__fm1_storage_slots=1", start, sectors],
+            None,
+        )?;
+        assert!(
+            load_regions(&image, true, &seeds)
+                .err()
+                .is_some_and(|e| e.to_string().contains(diagnostic))
+        );
+    }
     for (option, error) in [
         (
             "--defsym=__fm1_storage_slots=0",

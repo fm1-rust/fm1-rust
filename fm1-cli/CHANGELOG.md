@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Add `fm1 package <ELF>` to build emulator and M-Flasher images for firmware with XIP assets.
+- Seed writable BSP storage slots from linked ELF sections with `fm1 package --storage-seed OWNER:SECTION`.
 - Support ordinary BSP firmware with `fm1 package --app-only` and extract verified
   application bytes with `fm1 unpack`.
 - Replay RXD3 reports with `fm1 dma-probe --replay` and saved Feather serial

@@ -3,6 +3,9 @@
 #[cfg(test)]
 mod flash_layout;
 mod fwsc;
+mod storage;
+
+pub(super) use storage::StorageSeed;
 
 use core::ops::Range;
 use elf::{ElfBytes, abi, endian::LittleEndian, file::Class, section::SectionHeader};
@@ -26,19 +29,23 @@ fn invalid(message: impl core::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
-fn asset_section(elf: &ElfBytes<'_, LittleEndian>) -> io::Result<SectionHeader> {
+fn named_section(elf: &ElfBytes<'_, LittleEndian>, name: &str) -> io::Result<SectionHeader> {
     let (sections, names) = elf.section_headers_with_strtab().map_err(invalid)?;
     let names = names.ok_or_else(|| invalid("missing ELF section names"))?;
-    let mut assets = None;
+    let mut found = None;
     for section in sections.into_iter().flatten() {
-        if names.get_raw(section.sh_name as usize).map_err(invalid)? != b".fm1_assets" {
+        if names.get_raw(section.sh_name as usize).map_err(invalid)? != name.as_bytes() {
             continue;
         }
-        if assets.replace(section).is_some() {
-            return Err(invalid("duplicate .fm1_assets section"));
+        if found.replace(section).is_some() {
+            return Err(invalid(format!("duplicate {name} section")));
         }
     }
-    let assets = assets.ok_or_else(|| invalid("missing .fm1_assets section"))?;
+    found.ok_or_else(|| invalid(format!("missing {name} section")))
+}
+
+fn asset_section(elf: &ElfBytes<'_, LittleEndian>) -> io::Result<SectionHeader> {
+    let assets = named_section(elf, ".fm1_assets")?;
     if assets.sh_type != abi::SHT_PROGBITS
         || assets.sh_size == 0
         || assets.sh_flags & 7 != u64::from(abi::SHF_ALLOC)
@@ -51,6 +58,22 @@ fn asset_section(elf: &ElfBytes<'_, LittleEndian>) -> io::Result<SectionHeader> 
 struct Regions<'a> {
     app: Vec<u8>,
     assets: Option<(usize, &'a [u8])>,
+    storage: Option<storage::StorageImage>,
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "load_regions bounds each region to AREA_LIMIT"
+)]
+impl Regions<'_> {
+    fn app_area_len(&self) -> usize {
+        self.assets
+            .map_or(APP_AT + self.app.len(), |(at, data)| at + data.len())
+    }
+
+    fn app_flash_end(&self) -> usize {
+        BOOT_AREA + self.app_area_len().next_multiple_of(SECTOR)
+    }
 }
 
 // Translate ELF load addresses to byte ranges before using them as indices.
@@ -65,7 +88,11 @@ fn flash_range(address: u64, size: u64) -> io::Result<Range<usize>> {
     Ok(usize::try_from(start).map_err(invalid)?..usize::try_from(end).map_err(invalid)?)
 }
 
-fn load_regions(bytes: &[u8], app_only: bool) -> io::Result<Regions<'_>> {
+fn load_regions<'a>(
+    bytes: &'a [u8],
+    app_only: bool,
+    seeds: &[StorageSeed],
+) -> io::Result<Regions<'a>> {
     let elf = ElfBytes::<LittleEndian>::minimal_parse(bytes).map_err(invalid)?;
     // The pi32v2 toolchain uses ELF machine number 0xf1.
     if elf.ehdr.class != Class::ELF32
@@ -157,7 +184,19 @@ fn load_regions(bytes: &[u8], app_only: bool) -> io::Result<Regions<'_>> {
             "assets must follow the last application load byte at the next sector",
         ));
     }
-    Ok(Regions { app, assets })
+    let mut regions = Regions {
+        app,
+        assets,
+        storage: None,
+    };
+    if !seeds.is_empty() {
+        regions.storage = Some(storage::StorageImage::from_elf(
+            &elf,
+            seeds,
+            regions.app_flash_end(),
+        )?);
+    }
+    Ok(regions)
 }
 
 fn stage(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
@@ -170,7 +209,7 @@ fn stage(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     clippy::arithmetic_side_effects,
     reason = "load_regions bounds the installation to AREA_LIMIT, a whole number of sectors"
 )]
-pub(super) fn run(elf: &Path, app_only: bool) -> io::Result<()> {
+pub(super) fn run(elf: &Path, app_only: bool, seeds: &[StorageSeed]) -> io::Result<()> {
     let bin = elf.with_extension("bin");
     let fwsc = elf.with_extension("fwsc");
     if elf
@@ -182,24 +221,37 @@ pub(super) fn run(elf: &Path, app_only: bool) -> io::Result<()> {
         ));
     }
     let bytes = fs::read(elf)?;
-    let regions = load_regions(&bytes, app_only)?;
+    let regions = load_regions(&bytes, app_only, seeds)?;
     let (raw, package) = fwsc::build(&regions);
     let raw_file = stage(&bin, &raw)?;
     let package_file = stage(&fwsc, &package)?;
     raw_file.persist(bin)?;
     package_file.persist(fwsc)?;
     if let Some((at, assets)) = regions.assets {
-        let end = (at + assets.len()).next_multiple_of(SECTOR);
+        let end = regions.app_flash_end();
+        let (limit, installed) = regions
+            .storage
+            .as_ref()
+            .map_or((BOOT_AREA + AREA_LIMIT, end), |s| {
+                (s.start, s.start + s.bytes.len())
+            });
         println!(
-            "app.bin {} bytes, assets.bin {} bytes at physical {:#x}, installation ends at {:#x}, {} whole-sector bytes free",
+            "app.bin {} bytes, assets.bin {} bytes at physical {:#x}, installation ends at {installed:#x}, {} whole-sector bytes free",
             regions.app.len(),
             assets.len(),
             BOOT_AREA + at,
-            BOOT_AREA + end,
-            AREA_LIMIT - end
+            limit - end
         );
     } else {
         println!("app.bin {} bytes, entry {ENTRY:#x}", regions.app.len());
+    }
+    if let Some(s) = &regions.storage {
+        println!(
+            "{} factory slot(s) at physical {:#x}..{:#x}",
+            seeds.len(),
+            s.start,
+            s.start + s.bytes.len()
+        );
     }
     Ok(())
 }

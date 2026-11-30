@@ -62,9 +62,7 @@ fn record(name: &[u8], address: u32, len: usize, attribute: u8, data_crc: u16) -
 )]
 pub(super) fn build(regions: &Regions<'_>) -> (Vec<u8>, Vec<u8>) {
     let app = &regions.app;
-    let end = regions
-        .assets
-        .map_or(APP_AT + app.len(), |(at, data)| at + data.len());
+    let end = regions.app_area_len();
     let mut flash = vec![0xff; BOOT_AREA + end.next_multiple_of(SECTOR)];
     let area = &mut flash[BOOT_AREA..];
     if let Some((at, assets)) = regions.assets {
@@ -88,8 +86,16 @@ pub(super) fn build(regions: &Regions<'_>) -> (Vec<u8>, Vec<u8>) {
     let head = record(b"app_area_head", ENTRY, end, 0x83, crc16(&area[32..end]));
     area[..32].copy_from_slice(&head);
 
-    let raw = area[APP_AT..end].to_vec();
+    let mut raw = area[APP_AT..end].to_vec();
     area_crypt(area);
+    if let Some(storage) = &regions.storage {
+        // Writes to the BSP store are physical SPI NOR writes. Append their
+        // plaintext after encrypting the application and sealing its directory.
+        flash.resize(storage.start, 0xff);
+        raw.resize(storage.start - BOOT_AREA - APP_AT, 0xff);
+        flash.extend_from_slice(&storage.bytes);
+        raw.extend_from_slice(&storage.bytes);
+    }
     (raw, wrap(&flash))
 }
 

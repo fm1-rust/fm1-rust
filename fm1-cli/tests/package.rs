@@ -9,12 +9,129 @@ use std::{
 
 // ELF32 with out-of-order PT_LOADs for code, initialized RAM, BSS and XIP assets.
 const ELF: &[u8] = include_bytes!("fixtures/assets.elf");
+// A linked BSP image with three two-sector slots. Source and rebuild command in storage.s.
+const STORAGE_ELF: &[u8] = include_bytes!("fixtures/storage.elf");
 
 fn fm1(dir: &Path, args: &[&str]) -> io::Result<Output> {
     Command::new(env!("CARGO_BIN_EXE_fm1"))
         .current_dir(dir)
         .args(args)
         .output()
+}
+
+#[test]
+fn installs_only_the_seeded_storage_prefix() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    fs::write(dir.join("firmware"), STORAGE_ELF)?;
+    assert!(fm1(dir, &["package", "firmware"])?.status.success());
+    let original_raw = fs::read(dir.join("firmware.bin"))?;
+    let original_pkg = fs::read(dir.join("firmware.fwsc"))?;
+
+    let result = fm1(
+        dir,
+        &[
+            "package",
+            "--storage-seed",
+            "TEST:.preset",
+            "--storage-seed",
+            "MIDI:.empty",
+            "firmware",
+        ],
+    )?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    const START: usize = 0xd0000;
+    const COPY: usize = 2 * 4096;
+    const END: usize = START + 4 * COPY; // Leave the third slot on the device alone.
+    const RAW_START: usize = 0x4120;
+    let raw = fs::read(dir.join("firmware.bin"))?;
+    assert_eq!(raw.len(), END - RAW_START);
+    assert_eq!(&raw[..original_raw.len()], original_raw);
+    assert!(
+        raw[original_raw.len()..START - RAW_START]
+            .iter()
+            .all(|&b| b == 0xff)
+    );
+
+    let mut expected = vec![0xff; 4 * COPY];
+    expected[..12].copy_from_slice(b"F1S2TEST\0\x03\x02\0");
+    expected[256..262].copy_from_slice(b"preset");
+    // Independent CRC-32/ISO-HDLC vectors for payload || tag || commit header.
+    expected[COPY - 256..COPY - 240].copy_from_slice(b"DONE\0\0\0\0\x06\0\0\0\xdb\x28\x51\x9c");
+    expected[2 * COPY..2 * COPY + 12].copy_from_slice(b"F1S2MIDI\x01\x03\x02\0");
+    expected[3 * COPY - 256..3 * COPY - 240]
+        .copy_from_slice(b"DONE\0\0\0\0\0\0\0\0\xf3\x4e\x02\x6e");
+    assert_eq!(&raw[START - RAW_START..], expected);
+
+    // Only the outer FWSC header changes. The encrypted application directory,
+    // both file CRCs and physically erased padding survive intact.
+    let package = fs::read(dir.join("firmware.fwsc"))?;
+    const PREFIX: usize = 0x400 + 20;
+    assert_eq!(package.len(), PREFIX + END);
+    assert_eq!(
+        &package[PREFIX..original_pkg.len()],
+        &original_pkg[PREFIX..]
+    );
+    assert!(
+        package[original_pkg.len()..PREFIX + START]
+            .iter()
+            .all(|&b| b == 0xff)
+    );
+    assert_eq!(&package[PREFIX + START..], expected);
+    assert!(
+        fm1(dir, &["unpack", "firmware.fwsc", "app.bin"])?
+            .status
+            .success()
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_storage_seeds_preserve_both_outputs() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    fs::write(dir.join("firmware"), STORAGE_ELF)?;
+    fs::write(dir.join("no-symbols"), ELF)?;
+    fs::write(dir.join("firmware.bin"), b"old raw")?;
+    fs::write(dir.join("firmware.fwsc"), b"old package")?;
+    for (image, seeds, diagnostic) in [
+        (
+            "firmware",
+            &["TEST:.missing"][..],
+            "missing .missing section",
+        ),
+        ("firmware", &["TEST:.fm1_assets"], "non-allocated PROGBITS"),
+        (
+            "firmware",
+            &["TEST:.too_big"],
+            "exceeds slot 0 capacity 7680",
+        ),
+        ("firmware", &["XYZ:.preset"], "expected OWNER:SECTION"),
+        (
+            "firmware",
+            &["TEST:.empty"; 4],
+            "4 seeds exceed 3 storage slots",
+        ),
+        ("no-symbols", &["TEST:.preset"], "linker symbols"),
+    ] {
+        let mut args = vec!["package", image];
+        for seed in seeds {
+            args.extend(["--storage-seed", seed]);
+        }
+        let result = fm1(dir, &args)?;
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(diagnostic),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert_eq!(fs::read(dir.join("firmware.bin"))?, b"old raw");
+    assert_eq!(fs::read(dir.join("firmware.fwsc"))?, b"old package");
+    Ok(())
 }
 
 #[test]
