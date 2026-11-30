@@ -34,6 +34,9 @@ enum Command {
         /// Use the stock application-only layout from fm1.ld.
         #[arg(long)]
         app_only: bool,
+        /// Seed consecutive writable slots, starting at slot 0, from file-only ELF sections.
+        #[arg(long, value_name = "OWNER:SECTION")]
+        storage_seed: Vec<package::StorageSeed>,
     },
     /// Verify an FM-1 package and extract its app.bin record.
     Unpack { package: PathBuf, output: PathBuf },
@@ -44,7 +47,11 @@ enum Command {
 
 fn run(args: Args) -> io::Result<ExitCode> {
     match args.command {
-        Command::Package { elf, app_only } => package::run(&elf, app_only)?,
+        Command::Package {
+            elf,
+            app_only,
+            storage_seed,
+        } => package::run(&elf, app_only, &storage_seed)?,
         Command::Unpack { package, output } => package::unpack(&package, &output)?,
         #[cfg(feature = "usb")]
         Command::Usb(command) => return usb::run(command, &args.connection),

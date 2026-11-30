@@ -18,6 +18,7 @@ usb = ["dep:fm1-usb", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
+crc32fast = "1"
 elf = { version = "0.8", default-features = false }
 fm1-usb = { workspace = true, features = ["dma-probe"], optional = true }
 getrandom = { version = "0.4", optional = true }
