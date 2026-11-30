@@ -41,7 +41,6 @@ case "$example" in
 esac
 : "${RUSTC:?set RUSTC to the patched pi32v2 rustc}"
 : "${PI32V2_BIN:?set PI32V2_BIN to the pi32v2 LLVM bin directory}"
-: "${PI32V2_ISA:?set PI32V2_ISA to the pi32v2-isa checkout}"
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 target="$root/../target"
 out=${FM1_OUT:-"$target/firmware"}
@@ -51,8 +50,6 @@ if [ "$image" != "$example" ]; then target="$target/$image"; fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 PI32V2_BIN=$(cd "$PI32V2_BIN" && pwd)
-packager=$(cd "$PI32V2_ISA" && pwd)/tools/hwtest/fm1app.py
-test -f "$packager" || { echo "Cannot find $packager" >&2; exit 1; }
 export PI32V2_BIN RUSTC_BOOTSTRAP=1
 export CARGO_TARGET_PI32V2_NONE_LINKER="$PI32V2_BIN/ld.lld"
 export RUSTFLAGS="-C link-arg=-Tfm1.ld"
@@ -66,7 +63,7 @@ cargo build --locked -p "$package" --manifest-path "$root/../Cargo.toml" --profi
     --target "$root/targets/pi32v2-none.json" --target-dir "$target" \
     -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec "$@"
 elf="$target/pi32v2-none/firmware/examples/$example"
-case "$example" in flash-store*) python3 "$root/tests/storage_image.py" "$elf" ;; esac
-if [ "$example" = flash-store-cpu1 ]; then python3 "$root/tests/storage_checkpoint.py" "$elf"; fi
-python3 "$packager" "$out/$image.fwsc" --from-elf "$elf"
+case "$example" in flash-store*) "$root/scripts/host-tool.sh" checks storage "$elf" ;; esac
+if [ "$example" = flash-store-cpu1 ]; then "$root/scripts/host-tool.sh" checks checkpoint "$elf"; fi
 cp "$elf" "$out/$image.elf"
+"$root/scripts/host-tool.sh" fm1 package --app-only "$out/$image.elf"

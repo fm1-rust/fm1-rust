@@ -4,12 +4,12 @@ on:
   pull_request:
     paths: &fm1-paths
       - 'fm1/**'
+      - 'fm1-cli/**'
+      - 'tools/firmware-checks/**'
       - Cargo.toml
       - Cargo.lock
       - '.cargo/**'
       - .github/scripts/build-firmware.sh
-      - .github/scripts/build-llvm.sh
-      - .github/scripts/build-rustc.sh
       - .github/workflows/fm1.yml
       - .github/workflows/pi32v2-build.yml
       - .github/workflows/pi32v2-firmware.yml

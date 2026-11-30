@@ -1,0 +1,37 @@
+//! Checks on the linked pi32v2 instructions and flash-off relocations.
+#![forbid(unsafe_code)]
+
+mod machine;
+mod mixer;
+mod storage;
+
+use elf::{ElfBytes, endian::LittleEndian};
+use std::{env, error::Error, fs};
+
+type Elf<'a> = ElfBytes<'a, LittleEndian>;
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn symbol(elf: &Elf<'_>, name: &str) -> Result<u32> {
+    let (symbols, names) = elf.symbol_table()?.ok_or("missing ELF symbols")?;
+    for sym in symbols {
+        if names.get(sym.st_name as usize)? == name {
+            return Ok(sym.st_value.try_into()?);
+        }
+    }
+    Err(format!("missing symbol {name}").into())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let [check, path] = args.as_slice() else {
+        return Err("usage: fm1-firmware-checks storage|checkpoint|mixer ELF".into());
+    };
+    let bytes = fs::read(path)?;
+    let elf = Elf::minimal_parse(&bytes)?;
+    match check.to_str() {
+        Some("storage") => storage::image(&elf),
+        Some("checkpoint") => storage::checkpoint(&elf),
+        Some("mixer") => mixer::check(&elf),
+        _ => Err("unknown firmware check".into()),
+    }
+}

@@ -69,7 +69,7 @@ impl Linker {
         }
         assert!(linked.status.success(), "{diagnostic}");
         let bytes = fs::read(dir.join("test.elf"))?;
-        load_regions(&bytes)?;
+        load_regions(&bytes, scripts.contains(&"-Tfm1.ld"))?;
         Ok(bytes)
     }
 }
@@ -94,17 +94,16 @@ fn flash_boundaries() -> io::Result<()> {
 
     // RAM initialization bytes cross a sector boundary before the assets.
     let image = linker.link(64, 4096, 11, &assets, None)?;
-    let regions = load_regions(&image)?;
+    let regions = load_regions(&image, false)?;
     assert!(regions.app.ends_with(&[0x55; 4096]));
-    assert_eq!(regions.assets_at, 0x2000);
-    assert_eq!(regions.assets, [0x77; 11]);
+    assert_eq!(regions.assets, Some((0x2000, [0x77; 11].as_slice())));
 
     // Only the opt-in script permits an application beyond the stock ceiling.
     linker.link(0x90000, 4, 1, &["-Tfm1.ld"], Some("overflow"))?;
     let image = linker.link(0x90000, 4, 1, &assets, None)?;
-    let regions = load_regions(&image)?;
+    let regions = load_regions(&image, false)?;
     assert!(regions.app.len() > 0x8eee0);
-    assert_eq!(regions.assets_at, 0x91000);
+    assert_eq!(regions.assets, Some((0x91000, [0x77].as_slice())));
 
     // Exact fits and one-byte overflows for assets, default storage and a 15,872-byte bank.
     for (scripts, remaining, error) in [

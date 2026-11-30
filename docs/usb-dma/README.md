@@ -317,8 +317,7 @@ handshakes are both 12 bytes.
    "$host" log > iso-results/usb-log.txt
    ```
 
-4. Inspect offsets independently on the Mac. The Python 3.8+ script runs
-   offline with the standard library. It recomputes the first guard change
+4. Inspect offsets independently on the Mac. Offline replay recomputes the first guard change
    and highest change from each binary, checks them against the JSON, then
    prints the observed tail and the expected wire CRC side by side. Paired
    trials use the second packet. An incomplete capture or a mismatch between
@@ -326,7 +325,7 @@ handshakes are both 12 bytes.
    recorded ISO run were 020 and 031 at `0xff`.
 
    ```sh
-   python3 tools/usb-dma-probe/inspect.py midi-results bulk-results iso-results
+   "$host" dma-probe --replay midi-results bulk-results iso-results
    xxd -g 1 -s 68 -l 4 iso-results/trial-020.bin
    xxd -g 1 -s 68 -l 4 iso-results/trial-031.bin
    ```

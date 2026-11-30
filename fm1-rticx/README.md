@@ -485,7 +485,7 @@ and vectors. Use `#[post_init]` to spawn the first software tasks. The
 can serve as your `src/main.rs`.
 
 Copy the [pi32v2 target specification][target-spec] to your application root.
-Then use the `cargo build` and `fm1app.py` commands in the
+Then use the `cargo build` and `fm1 package --app-only` commands in the
 [BSP's standalone build instructions][standalone].
 
 Bind hardware tasks with `#[task(binds = ALNK0, priority = 3)]`. For

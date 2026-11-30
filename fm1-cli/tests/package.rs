@@ -1,4 +1,4 @@
-//! CLI compatibility tests for firmware built with fm1-assets.ld.
+//! Compatibility tests for both FM-1 package layouts.
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,10 +10,10 @@ use std::{
 // ELF32 with out-of-order PT_LOADs for code, initialized RAM, BSS and XIP assets.
 const ELF: &[u8] = include_bytes!("fixtures/assets.elf");
 
-fn package(dir: &Path) -> io::Result<Output> {
+fn fm1(dir: &Path, args: &[&str]) -> io::Result<Output> {
     Command::new(env!("CARGO_BIN_EXE_fm1"))
         .current_dir(dir)
-        .args(["package", "firmware"])
+        .args(args)
         .output()
 }
 
@@ -22,14 +22,14 @@ fn matches_reference_packager() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let dir = dir.path();
     fs::write(dir.join("firmware"), ELF)?;
-    let result = package(dir)?;
+    let result = fm1(dir, &["package", "firmware"])?;
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
 
-    // Both hashes come from fm1-assets/tools/package.py at 951376a6.
+    // Both hashes come from the fm1-assets packager at 951376a6.
     for (file, expected) in [
         (
             "firmware.bin",
@@ -43,6 +43,52 @@ fn matches_reference_packager() -> io::Result<()> {
         let digest = Sha256::digest(fs::read(dir.join(file))?);
         let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(hex, expected, "{file}");
+    }
+    assert!(
+        fm1(dir, &["unpack", "firmware.fwsc", "app.bin"])?
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read(dir.join("app.bin"))?,
+        fs::read(dir.join("firmware.bin"))?[..10]
+    );
+    assert!(
+        !fm1(dir, &["package", "--app-only", "firmware"])?
+            .status
+            .success()
+    );
+    Ok(())
+}
+
+#[test]
+fn stock_package_matches_archived_blink() -> io::Result<()> {
+    // The 820-byte app.bin from the 2e34e006 BSP reference, wrapped in an ELF PT_LOAD.
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    fs::write(dir.join("blink.elf"), include_bytes!("fixtures/blink.elf"))?;
+    assert!(
+        fm1(dir, &["package", "--app-only", "blink.elf"])?
+            .status
+            .success()
+    );
+    let container = fs::read(dir.join("blink.fwsc"))?;
+    let digest = Sha256::digest(&container);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        hex,
+        "d4e1312de1d10d948a511e5aff87d08fa8eb39bd0224738a8c0d360c78f70fcf"
+    );
+    let unpack = ["unpack", "blink.fwsc", "app.bin"];
+    assert!(fm1(dir, &unpack)?.status.success());
+    let app = fs::read(dir.join("blink.bin"))?;
+    assert_eq!(fs::read(dir.join("app.bin"))?, app);
+    for index in [47, 0, 72, 0x4500] {
+        let mut damaged = container.clone();
+        damaged[index] ^= 1;
+        fs::write(dir.join("blink.fwsc"), damaged)?;
+        assert!(!fm1(dir, &unpack)?.status.success());
+        assert_eq!(fs::read(dir.join("app.bin"))?, app);
     }
     Ok(())
 }
@@ -70,7 +116,7 @@ fn invalid_layout_preserves_existing_outputs() -> io::Result<()> {
         input[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         fs::write(dir.join("firmware"), input)?;
         assert!(
-            !package(dir)?.status.success(),
+            !fm1(dir, &["package", "firmware"])?.status.success(),
             "accepted change at offset {offset}"
         );
     }

@@ -514,27 +514,22 @@ reserved for lighting, so indicators can look dimmer in this mode.
 
 The [`fm1` workflow][ci] runs host tests and builds every firmware example
 when the crate or its build inputs change. Download the `fm1-firmware` artifact
-from a successful run for the flashable `.fwsc` packages. CI builds the
-patched compiler on a cache miss and uses the upstream pi32v2 LLVM release
-for the assembler, linker and runtime.
+from a successful run for the flashable `.fwsc` packages. CI verifies the
+upstream compiler and LLVM archives against their pinned SHA-256 digests.
 
-Firmware builds have been tested on x86-64 Linux with Cargo 1.100.0, Python
-3.11+ and the following toolchain. Host tests use stable Rust.
+Firmware builds use Cargo 1.100.0 and the following toolchain on x86-64 Linux.
+Host tests use stable Rust.
 
 | Tool | Tested revision |
 | --- | --- |
-| [Patched Rust compiler][rust-fork] with Rust library sources | Rust 1.100.0, `3ee95ae` |
+| [Patched Rust compiler][rust-fork] with Rust library sources | `pi32v2-1.100.0-1` |
 | [pi32v2 LLVM tools][llvm-tools], including compiler-rt | `pi32v2-23.1.5-5` |
-| [pi32v2-isa][isa], which supplies the FM-1 packager | `701a76f` |
 
-Follow [the upstream compiler build instructions][compiler-build] to build
-Rust against LLVM with the host and PI32V2 backends. Set these paths for your
-installation.
+Extract the two releases and set these paths for your installation.
 
 ```sh
-export RUSTC=/path/to/pi32v2-rust/build/host/stage1/bin/rustc
+export RUSTC=/path/to/pi32v2-rust/bin/rustc
 export PI32V2_BIN=/path/to/pi32v2-llvm/bin
-export PI32V2_ISA=/path/to/pi32v2-isa
 ```
 
 From the `fm1-rust` workspace root, `./fm1/scripts/build-example.sh blink`
@@ -632,23 +627,26 @@ curl -fsSLo src/main.rs "$release/examples/blink.rs"
 ```
 
 You can type-check the example on the host with `cargo check`. To build
-firmware, set `RUSTC`, `PI32V2_BIN` and `PI32V2_ISA` as shown in
+firmware, install the host packager and set `RUSTC` and `PI32V2_BIN` as shown in
 [Build and flash](#build-and-flash). The `fm1` build script supplies the
 startup code and linker script.
 
 ```sh
+(
+  unset RUSTC RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
+  cargo install --locked --git https://github.com/fm1-rust/fm1-rust --no-default-features fm1-cli
+)
 export RUSTC_BOOTSTRAP=1
 export CARGO_TARGET_PI32V2_NONE_LINKER="$PI32V2_BIN/ld.lld"
 export RUSTFLAGS="-C link-arg=-Tfm1.ld"
 cargo build --release --target ./pi32v2-none.json \
   -Zjson-target-spec -Zbuild-std=core,compiler_builtins \
   -Zbuild-std-features=compiler-builtins-mem
-python3 "$PI32V2_ISA/tools/hwtest/fm1app.py" my-app.fwsc \
-  --from-elf target/pi32v2-none/release/my-app
+fm1 package --app-only target/pi32v2-none/release/my-app
 ```
 
 For a different binary name, replace `my-app` in the packaging command.
-Select the resulting `.fwsc` file in [M-Flasher][flasher].
+Select `target/pi32v2-none/release/my-app.fwsc` in [M-Flasher][flasher].
 
 ### GitHub Actions CI
 
@@ -672,9 +670,7 @@ jobs:
 ```
 
 For reproducible CI, replace `main` with the full commit SHA of the workflow
-you tested. The first run with empty caches builds host LLVM and patched
-rustc. Later runs restore rustc directly from your repository's Actions
-cache. If only rustc needs rebuilding, the workflow reuses cached host LLVM.
+you tested. The workflow caches the two verified release archives.
 
 For a workspace member such as `wavegraph-fm1`, add the following `with`
 block to the `firmware` job. This example uses a committed `Cargo.lock` and
@@ -696,9 +692,11 @@ feature. Library crates can omit both artifact inputs.
 For a custom build or a flashable `.fwsc`, set `script` to a checked-in
 executable, for example `ci/firmware.sh`. It runs from your checkout root
 with `args` as positional arguments. The workflow sets `RUSTC`,
-`RUSTC_BOOTSTRAP`, `PI32V2_BIN`, `PI32V2_TARGET`, `PI32V2_ISA` and the
+`RUSTC_BOOTSTRAP`, `PI32V2_BIN`, `PI32V2_TARGET` and the
 target linker and linker flags. Use `"$PI32V2_TARGET"` in the Cargo command
-above and `"$PI32V2_ISA/tools/hwtest/fm1app.py"` to package the ELF. Set
+above. Downstream workflows have `fm1` on the host PATH. Run
+`fm1 package --app-only <ELF>` for `fm1.ld` or `fm1 package <ELF>` for
+`fm1-assets.ld`. Set
 `artifact-path` to the resulting file or a single glob relative to your
 checkout.
 
@@ -749,10 +747,8 @@ intentionally submit to this crate under the [MIT License][mit].
 [blink-origin]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink-rust
 [c-blink]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink
 [blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.2.1/fm1/examples/blink.rs
-[compiler-build]: https://github.com/jvitkauskas/pi32v2-isa/blob/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink-rust/README.md#the-patched-rustc
-[rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/tree/3ee95ae1dfc454a3eca42af41db34e356d8ff658
+[rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.0-1
 [llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.5-5
-[isa]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257
 [flasher]: https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md
 [felucca]: https://github.com/hugelton/felucca-bsp/tree/2a5af3dfc8bccb92e37d48a3e7e0bf9a5827e51f/boards/fm1
 [play-green]: https://github.com/Wulgaren/Araminta/blob/62911ec19b1010b16d2ab508e91eed08775386e6/firmware/src/ui_input.c#L29-L30

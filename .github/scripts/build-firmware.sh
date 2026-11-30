@@ -16,7 +16,6 @@ for example in "$package"/examples/*.rs; do
 done
 
 if [[ $package == fm1 ]]; then
-    python3 fm1/tests/storage_park.py
     # Cargo features unify. Enabling the probe dependency must leave an
     # ordinary image's reset path and SRAM layout intact.
     probe_check=$(mktemp -d)
@@ -24,15 +23,15 @@ if [[ $package == fm1 ]]; then
     cargo build --locked -p fm1 --example blink --features cpu1-probe \
         --profile firmware --target "$PI32V2_TARGET" --target-dir target \
         -Zjson-target-spec -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
-    python3 "$PI32V2_ISA/tools/hwtest/fm1app.py" "$probe_check/blink.fwsc" \
-        --from-elf target/pi32v2-none/firmware/examples/blink
+    cp target/pi32v2-none/firmware/examples/blink "$probe_check/blink.elf"
+    ./fm1/scripts/host-tool.sh fm1 package --app-only "$probe_check/blink.elf"
     cmp "${FM1_OUT:-target/firmware}/blink.bin" "$probe_check/blink.bin"
 fi
 
 if [[ $package == fm1-rticx ]]; then
     # Exercise the native mixer from a downstream firmware binary.
     ./fm1/scripts/build-example.sh mix-bench
-    python3 tools/audio-mix/check_kernels.py "${FM1_OUT:-target/firmware}/mix-bench.elf"
+    ./fm1/scripts/host-tool.sh checks mixer "${FM1_OUT:-target/firmware}/mix-bench.elf"
     for profile in midi bulk iso stress; do
         ./fm1/scripts/build-example.sh "rticx-dma-$profile"
     done

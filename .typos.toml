@@ -5,5 +5,6 @@ extend-exclude = [
 ]
 
 [default.extend-words]
+"RELA" = "RELA" # ELF relocation with an explicit addend
 "SIE" = "SIE"   # USB Serial Interface Engine
 "VAVE" = "VAVE" # M-VAVE

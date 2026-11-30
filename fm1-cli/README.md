@@ -25,6 +25,12 @@ fm1 package path/to/firmware
 This writes `firmware.bin` for the emulator and `firmware.fwsc` for M-Flasher
 beside the ELF. Packaging runs offline and needs no connected FM-1.
 
+For ordinary BSP examples linked with `fm1.ld`, use
+`fm1 package --app-only path/to/firmware`. To verify either package format and extract its `app.bin`
+record, use `fm1 unpack firmware.fwsc app.bin`. A packaging-only installation
+(`cargo install --locked --path fm1-cli --no-default-features`) needs no MIDI
+or USB system libraries.
+
 `log` prints the USB-MIDI log, or the on-board trial history on a DMA
 diagnostic image. With `rticx-timing` loaded, wait for
 **DONE - USB REPORT** on the LCD, then use `timing` to read all 25 pages.

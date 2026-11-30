@@ -12,15 +12,22 @@ categories = ["command-line-utilities"]
 name = "fm1"
 path = "src/main.rs"
 
+[features]
+default = ["usb"]
+usb = ["dep:fm1-usb", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2"]
+
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 elf = { version = "0.8", default-features = false }
-fm1-usb = { workspace = true, features = ["dma-probe"] }
-getrandom = "0.4"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11"
+fm1-usb = { workspace = true, features = ["dma-probe"], optional = true }
+getrandom = { version = "0.4", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+sha2 = { version = "0.11", optional = true }
 tempfile = "3"
+
+[dev-dependencies]
+sha2 = "0.11"
 
 [lints]
 workspace = true
