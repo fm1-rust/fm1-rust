@@ -1,6 +1,6 @@
 [package]
 name = "fm1-cli"
-version.workspace = true
+version = "0.2.1"
 edition = "2024"
 description = "Package M-VAVE FM-1 firmware and read device diagnostics"
 license = "MIT"
