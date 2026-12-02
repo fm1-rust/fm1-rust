@@ -34,13 +34,22 @@ jobs:
           # R1–R3 include setup failures. R4 includes eight crossings. Invalid evidence exits 1.
           test "$status" -eq 2
 
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo build --locked --workspace --all-features
+      - run: cargo build --locked --manifest-path tools/firmware-checks/Cargo.toml
+
   clippy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100
           components: clippy
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo clippy --locked --workspace --all-features --all-targets -- -Dwarnings
