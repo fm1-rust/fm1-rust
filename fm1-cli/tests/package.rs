@@ -179,6 +179,78 @@ fn matches_reference_packager() -> io::Result<()> {
 }
 
 #[test]
+fn custom_product_ids_change_only_the_fwsc_markers() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    fs::write(dir.join("firmware"), ELF)?;
+    assert!(fm1(dir, &["package", "firmware"])?.status.success());
+    let raw = fs::read(dir.join("firmware.bin"))?;
+    let original = fs::read(dir.join("firmware.fwsc"))?;
+
+    // Independent wire vectors include a leading zero and the longest supported ID.
+    for (id, markers) in [
+        ("FM-1_123", &b"GO05d79;"[..]),
+        ("FM-1_00012345", &b"GO05d678:<>@B"[..]),
+    ] {
+        assert!(
+            fm1(dir, &["package", "--product-id", id, "firmware"])?
+                .status
+                .success()
+        );
+        let mut expected = original.clone();
+        for (block, marker) in expected[..20 * 48]
+            .as_chunks_mut::<48>()
+            .0
+            .iter_mut()
+            .zip(markers.iter().copied().chain(core::iter::repeat(0x7d)))
+        {
+            block[47] = marker;
+        }
+        assert_eq!(fs::read(dir.join("firmware.fwsc"))?, expected);
+        assert_eq!(fs::read(dir.join("firmware.bin"))?, raw);
+        let unpack = fm1(dir, &["unpack", "firmware.fwsc", "app.bin"])?;
+        assert!(unpack.status.success());
+        assert!(String::from_utf8_lossy(&unpack.stdout).contains(id));
+        assert_eq!(fs::read(dir.join("app.bin"))?, raw[..10]);
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_product_ids_preserve_outputs() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    fs::write(dir.join("firmware"), ELF)?;
+    fs::write(dir.join("firmware.bin"), b"old raw")?;
+    fs::write(dir.join("firmware.fwsc"), b"old package")?;
+    for id in [
+        "123",
+        "FM-1_12",
+        "FM-1_123456789",
+        "FM-1_12A",
+        "FM-1_１２３",
+    ] {
+        let result = fm1(dir, &["package", "--product-id", id, "firmware"])?;
+        assert!(!result.status.success(), "{id}");
+    }
+    assert_eq!(fs::read(dir.join("firmware.bin"))?, b"old raw");
+    assert_eq!(fs::read(dir.join("firmware.fwsc"))?, b"old package");
+
+    assert!(fm1(dir, &["package", "firmware"])?.status.success());
+    let mut damaged = fs::read(dir.join("firmware.fwsc"))?;
+    damaged[7 * 48 - 1] = 0x7d; // Padding between the first and last ID digits.
+    fs::write(dir.join("firmware.fwsc"), damaged)?;
+    fs::write(dir.join("app.bin"), b"old app")?;
+    assert!(
+        !fm1(dir, &["unpack", "firmware.fwsc", "app.bin"])?
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(dir.join("app.bin"))?, b"old app");
+    Ok(())
+}
+
+#[test]
 fn stock_package_matches_archived_blink() -> io::Result<()> {
     // The 820-byte app.bin from the 2e34e006 BSP reference, wrapped in an ELF PT_LOAD.
     let dir = tempfile::tempdir()?;

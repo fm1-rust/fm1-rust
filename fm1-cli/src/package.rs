@@ -209,7 +209,13 @@ fn stage(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
     clippy::arithmetic_side_effects,
     reason = "load_regions bounds the installation to AREA_LIMIT, a whole number of sectors"
 )]
-pub(super) fn run(elf: &Path, app_only: bool, seeds: &[StorageSeed]) -> io::Result<()> {
+pub(super) fn run(
+    elf: &Path,
+    product_id: &str,
+    app_only: bool,
+    seeds: &[StorageSeed],
+) -> io::Result<()> {
+    fwsc::validate_product_id(product_id)?;
     let bin = elf.with_extension("bin");
     let fwsc = elf.with_extension("fwsc");
     if elf
@@ -222,7 +228,7 @@ pub(super) fn run(elf: &Path, app_only: bool, seeds: &[StorageSeed]) -> io::Resu
     }
     let bytes = fs::read(elf)?;
     let regions = load_regions(&bytes, app_only, seeds)?;
-    let (raw, package) = fwsc::build(&regions);
+    let (raw, package) = fwsc::build(&regions, product_id);
     let raw_file = stage(&bin, &raw)?;
     let package_file = stage(&fwsc, &package)?;
     raw_file.persist(bin)?;
@@ -260,8 +266,12 @@ pub(super) fn unpack(package: &Path, output: &Path) -> io::Result<()> {
     if output.try_exists()? && fs::canonicalize(package)? == fs::canonicalize(output)? {
         return Err(invalid("the raw output must differ from the input package"));
     }
-    let app = fwsc::application(&fs::read(package)?)?;
+    let (product_id, app) = fwsc::application(&fs::read(package)?)?;
     stage(output, &app)?.persist(output)?;
-    println!("{}: {} application bytes", package.display(), app.len());
+    println!(
+        "{}: {} application bytes ({product_id})",
+        package.display(),
+        app.len()
+    );
     Ok(())
 }

@@ -25,6 +25,13 @@ fm1 package path/to/firmware
 This writes `firmware.bin` for the emulator and `firmware.fwsc` for M-Flasher
 beside the ELF. Packaging runs offline and needs no connected FM-1.
 
+Set the firmware's package identity with `--product-id`, for example
+`fm1 package --product-id FM-1_123 path/to/firmware`.
+Use `FM-1_` followed by 3 to 8 decimal digits. The default is `FM-1_901`
+for compatibility with earlier BSP builds. This sets the ID in the package
+header only. Firmware implementing the updater's USB-MIDI handshake should
+report the same ID. `fm1 unpack` prints the ID it read from the package.
+
 For ordinary BSP examples linked with `fm1.ld`, use
 `fm1 package --app-only path/to/firmware`. To verify either package format and extract its `app.bin`
 record, use `fm1 unpack firmware.fwsc app.bin`. Install with
