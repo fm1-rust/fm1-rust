@@ -4,6 +4,16 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    versioning-strategy: "increase-if-necessary"
+    allow:
+      - dependency-type: "direct"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # The macro crate pins its upstream RTICX dependencies exactly.
+      - dependency-name: "rticx-*"
+        dependency-type: "direct"
+    groups:
+      cargo-minor:
+        update-types: ["minor"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
