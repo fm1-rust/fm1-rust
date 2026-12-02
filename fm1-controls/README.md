@@ -49,7 +49,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-controls.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-controls.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
-[chat-link]: https://discord.gg/df6wwm5Kfd
+[chat-link]: https://discord.gg/2yUMXqcHpk
 [example]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-rticx/examples/rticx-controls.rs
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-controls/LICENSE
 [bsp-license]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/README.md#license
