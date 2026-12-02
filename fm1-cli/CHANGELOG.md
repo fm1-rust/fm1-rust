@@ -2,20 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.3 (2026-12-01)
 
 ### Added
 
 - Select a firmware package identity with `fm1 package --product-id`.
-  `fm1 unpack` reads and reports the identity from the package.
+  The CLI accepts `FM-1_` followed by 3 to 8 decimal digits and rejects an
+  override that conflicts with the firmware's embedded `FM1_PRODUCT_ID`.
+  `fm1 unpack` reports the ID stored in the package.
+- Build a two-stage Firmware Hub package with `fm1 package --firmware-hub <FELUCCA_BSP>`.
+  The CLI uses the ID embedded in the linked ELF and builds the Felucca loader
+  to fit the application, including XIP assets and any seeded storage.
+  `fm1 unpack` verifies both package members and extracts the application.
 
 ### Changed
 
 - Move `fm1 dma-probe`, `fm1 dma-stress`, and `fm1 dma-window` to
   `fm1 dma probe`, `fm1 dma stress`, and `fm1 dma window`.
+- Set the minimum supported Rust version to 1.95.
+- Update the crate's license metadata to cover the bundled Apache-2.0 boot
+  area and MPL-2.0 loader changes. The CLI source is MIT-licensed.
 
 ## 0.2.1 (2026-11-30)
 
