@@ -21,6 +21,8 @@ pub use capture::{CaptureBuffer, CaptureWriter};
 #[cfg(feature = "usb-midi-copy")]
 mod copied;
 mod status;
+#[cfg(feature = "firmware-update")]
+pub mod update;
 #[cfg(feature = "usb-window-probe")]
 mod window;
 pub use status::{ControlStall, EnumerationStage, RegisterTimeout, UsbStatus};

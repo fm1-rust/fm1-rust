@@ -7,6 +7,10 @@ image=$example
 unset FM1_DMA_PROFILE
 case "$example" in
     blink|display) set -- ;;
+    firmware-update)
+        export FM1_PRODUCT_ID="${FM1_PRODUCT_ID:-FM-1_00000002}"
+        : "${FM1_FELUCCA_BSP:?set FM1_FELUCCA_BSP to the local felucca-bsp checkout}"
+        set -- --features firmware-update,usb-midi-copy,embedded-graphics ;;
     flash-store) set -- --features flash-storage,embedded-graphics ;;
     flash-store-cpu1) set -- --features flash-storage,embedded-graphics,cpu1-probe ;;
     watchdog) set -- --features embedded-graphics,cpu1-probe ;;
@@ -37,7 +41,7 @@ case "$example" in
         package=fm1-rticx
         set -- --features audio,async-usb,usb-log,usb-dma-probe ;;
     rticx-timing) package=fm1-rticx; set -- --features audio,async-usb,usb-log ;;
-    *) echo "usage: $0 [blink|cpu1-probe|display|graphics|flash-store[-cpu1]|tone|mix-bench|usb-audio|usb-window|usb-log|rticx-battery|rticx-blink|rticx-controls|rticx-cpu1-audio[-portable]|rticx-piano|rticx-tone|rticx-trs-midi|rticx-waveform|rticx-timing|rticx-dma-{midi,bulk,iso,stress}]" >&2; exit 2 ;;
+    *) echo "usage: $0 [blink|cpu1-probe|display|graphics|firmware-update|flash-store[-cpu1]|tone|mix-bench|usb-audio|usb-window|usb-log|rticx-battery|rticx-blink|rticx-controls|rticx-cpu1-audio[-portable]|rticx-piano|rticx-tone|rticx-trs-midi|rticx-waveform|rticx-timing|rticx-dma-{midi,bulk,iso,stress}]" >&2; exit 2 ;;
 esac
 : "${RUSTC:?set RUSTC to the patched pi32v2 rustc}"
 : "${PI32V2_BIN:?set PI32V2_BIN to the pi32v2 LLVM bin directory}"
@@ -54,7 +58,7 @@ export PI32V2_BIN RUSTC_BOOTSTRAP=1
 export CARGO_TARGET_PI32V2_NONE_LINKER="$PI32V2_BIN/ld.lld"
 export RUSTFLAGS="-C link-arg=-Tfm1.ld"
 case "$example" in
-    flash-store*) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tfm1-storage.x -C link-arg=--emit-relocs" ;;
+    firmware-update|flash-store*) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tfm1-storage.x -C link-arg=--emit-relocs" ;;
 esac
 case "$example" in
     flash-store-cpu1|watchdog) RUSTFLAGS="$RUSTFLAGS -C llvm-args=-pi32v2-large-program=true" ;;
@@ -66,4 +70,14 @@ elf="$target/pi32v2-none/firmware/examples/$example"
 case "$example" in flash-store*) "$root/scripts/host-tool.sh" checks storage "$elf" ;; esac
 if [ "$example" = flash-store-cpu1 ]; then "$root/scripts/host-tool.sh" checks checkpoint "$elf"; fi
 cp "$elf" "$out/$image.elf"
-"$root/scripts/host-tool.sh" fm1 package --app-only "$out/$image.elf"
+set -- --app-only
+if [ "$example" = firmware-update ]; then
+    set -- "$@" --firmware-hub "$FM1_FELUCCA_BSP"
+fi
+"$root/scripts/host-tool.sh" fm1 package "$@" "$out/$image.elf"
+if [ "$example" = firmware-update ]; then
+    checked=$(mktemp)
+    "$root/scripts/host-tool.sh" fm1 unpack "$out/$image.fwsc" "$checked"
+    cmp "$out/$image.bin" "$checked"
+    rm -f "$checked"
+fi

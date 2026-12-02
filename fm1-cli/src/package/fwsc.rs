@@ -7,7 +7,7 @@ fn step(state: u16) -> u16 {
     (state << 1) ^ if state & 0x8000 != 0 { 0x1021 } else { 0 }
 }
 
-fn crc16(bytes: &[u8]) -> u16 {
+pub(super) fn crc16(bytes: &[u8]) -> u16 {
     let mut crc = 0;
     for &byte in bytes {
         crc ^= u16::from(byte) << 8;
@@ -73,10 +73,17 @@ fn record(name: &[u8], address: u32, len: usize, attribute: u8, data_crc: u16) -
     clippy::arithmetic_side_effects,
     reason = "load_regions bounds both regions to the sector-aligned application flash limit"
 )]
-pub(super) fn build(regions: &Regions<'_>, product_id: &str) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn flash(regions: &Regions<'_>, hub: bool) -> (Vec<u8>, Vec<u8>) {
     let app = &regions.app;
     let end = regions.app_area_len();
     let mut flash = vec![0xff; BOOT_AREA + end.next_multiple_of(SECTOR)];
+    if hub {
+        flash[..BOOT_AREA].copy_from_slice(super::hub::BOOT);
+    }
+    let installed_end = regions
+        .storage
+        .as_ref()
+        .map_or(flash.len(), |s| s.start + s.bytes.len());
     let area = &mut flash[BOOT_AREA..];
     if let Some((at, assets)) = regions.assets {
         // XIP assets leave sector slack physically erased. The stock single-file
@@ -96,6 +103,24 @@ pub(super) fn build(regions: &Regions<'_>, product_id: &str) -> (Vec<u8>, Vec<u8
             crc16(assets),
         ));
     }
+    if hub {
+        // Stock firmware consults VM in the incoming directory to stage ota.bin.
+        // End VM at V15's BTIF boundary, above the last installable byte.
+        let start = installed_end.max(0x93000);
+        let mut vm = record(
+            b"VM\0\xff\xff\xff\xff\xff\xff\xff\xff\xff\0\x80\0\0",
+            u32::try_from(start).expect("flash offset"),
+            0xe9000 - start,
+            0x12,
+            0xffff,
+        );
+        vm[13] = 0x80;
+        vm[14] = 1; // last directory entry
+        let crc = crc16(&vm[2..]);
+        vm[..2].copy_from_slice(&crc.to_le_bytes());
+        let at = if regions.assets.is_some() { 96 } else { 64 };
+        area[at..at + 32].copy_from_slice(&vm);
+    }
     let head = record(b"app_area_head", ENTRY, end, 0x83, crc16(&area[32..end]));
     area[..32].copy_from_slice(&head);
 
@@ -109,7 +134,7 @@ pub(super) fn build(regions: &Regions<'_>, product_id: &str) -> (Vec<u8>, Vec<u8
         flash.extend_from_slice(&storage.bytes);
         raw.extend_from_slice(&storage.bytes);
     }
-    (raw, wrap(&flash, product_id))
+    (raw, flash)
 }
 
 // Validate each enclosing record before trusting an inner length or emitting bytes.
@@ -135,8 +160,12 @@ pub(super) fn application(package: &[u8]) -> io::Result<(String, Vec<u8>)> {
     image.extend_from_slice(rest);
     let image_size = image.len();
     let (head, body) = image.split_at_mut(64);
-    let files = &mut body[..80];
     enc(head, 0xffff);
+    let count = usize::from(word(head, 8));
+    if !(1..=2).contains(&count) {
+        return Err(invalid("expected a flash package with at most one updater"));
+    }
+    let files = &mut body[..count * 80];
     if &head[16..22] != b"AC791N"
         || word(head, 0) != crc16(&head[2..])
         || word(head, 2) != crc16(files)
@@ -144,24 +173,67 @@ pub(super) fn application(package: &[u8]) -> io::Result<(String, Vec<u8>)> {
     {
         return Err(invalid("bad package header"));
     }
-    enc(files, 0xffff);
-    let start = address(files, 8);
-    let size = address(files, 12);
-    let crc = word(files, 4);
-    if &files[64..73] != b"flash.bin" || size != address(files, 16) || start < 144 {
-        return Err(invalid("bad flash record"));
+    let mut end = 0x400usize;
+    let mut flash_range = 0..0;
+    for (i, file) in files.as_chunks_mut::<80>().0.iter_mut().enumerate() {
+        enc(file, 0xffff);
+        let start = address(file, 8);
+        let size = address(file, 12);
+        let (kind, name): (u16, &[u8]) = if i == 0 {
+            (0, b"flash.bin")
+        } else {
+            (100, b"ota.bin")
+        };
+        let valid = if count == 1 {
+            // Legacy single-member containers can place flash.bin anywhere
+            // after the directory and may carry trailing padding.
+            file[64..].starts_with(name) && start >= 144 && size == address(file, 16)
+        } else {
+            word(file, 0) == kind
+                && usize::from(word(file, 2)) == i
+                && file[64..]
+                    .strip_prefix(name)
+                    .is_some_and(|p| p.iter().all(|&b| b == 0))
+                && start == end
+                && size != 0
+                && size.checked_next_multiple_of(32) == Some(address(file, 16))
+        };
+        if !valid {
+            return Err(invalid("bad package member"));
+        }
+        end = start
+            .checked_add(size)
+            .filter(|&e| e <= image_size)
+            .ok_or_else(|| invalid("short package payload"))?;
+        if i == 0 {
+            flash_range = start..end;
+        }
     }
-    let flash = image
-        .get_mut(start..)
-        .and_then(|b| b.get_mut(..size))
-        .ok_or_else(|| invalid("short flash payload"))?;
-    if crc16(flash) != crc {
-        return Err(invalid("bad flash payload"));
+    if count == 2 && end != image_size {
+        return Err(invalid("unexpected package tail"));
     }
+    for (i, file) in image[64..]
+        .as_chunks::<80>()
+        .0
+        .iter()
+        .take(count)
+        .enumerate()
+    {
+        let start = address(file, 8);
+        let member = &image[start..][..address(file, 12)];
+        if crc16(member) != word(file, 4) {
+            return Err(invalid("bad package payload CRC"));
+        }
+        if i == 1 {
+            super::hub::check_loader(member)?;
+        }
+    }
+    let flash = &mut image[flash_range];
     let (boot, area) = flash
         .split_at_mut_checked(BOOT_AREA)
         .ok_or_else(|| invalid("short boot area"))?;
-    if !boot.iter().all(|&b| b == 0xff) {
+    if (count == 1 && !boot.iter().all(|&b| b == 0xff)) || (count == 2 && boot != super::hub::BOOT)
+    {
         return Err(invalid("unexpected boot-area contents"));
     }
     area_crypt(area);
@@ -212,24 +284,37 @@ fn address(record: &[u8], offset: usize) -> usize {
     ) as usize
 }
 
-fn wrap(flash: &[u8], product_id: &str) -> Vec<u8> {
-    const FLASH_OFFSET: u32 = 0x400;
-    let size = u32::try_from(flash.len()).expect("flash fits in the FWSC length field");
+fn member(kind: u16, index: u16, offset: u32, name: &[u8], bytes: &[u8]) -> [u8; 80] {
+    let size = u32::try_from(bytes.len()).expect("member fits in the FWSC length field");
     let mut file = [0; 0x50];
-    file[4..6].copy_from_slice(&crc16(flash).to_le_bytes());
-    file[8..12].copy_from_slice(&FLASH_OFFSET.to_le_bytes());
+    file[..2].copy_from_slice(&kind.to_le_bytes());
+    file[2..4].copy_from_slice(&index.to_le_bytes());
+    file[4..6].copy_from_slice(&crc16(bytes).to_le_bytes());
+    file[8..12].copy_from_slice(&offset.to_le_bytes());
     file[12..16].copy_from_slice(&size.to_le_bytes());
-    file[16..20].copy_from_slice(&size.to_le_bytes());
-    file[0x40..0x49].copy_from_slice(b"flash.bin");
+    file[16..20].copy_from_slice(&size.next_multiple_of(32).to_le_bytes());
+    file[0x40..][..name.len()].copy_from_slice(name);
     enc(&mut file, 0xffff);
+    file
+}
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "At most two members, bounded by the 1 MiB flash and 20 KiB staging area."
+)]
+pub(super) fn wrap(flash: &[u8], product_id: &str, loader: Option<&[u8]>) -> Vec<u8> {
+    const FLASH_OFFSET: u32 = 0x400;
+    let mut files = member(0, 0, FLASH_OFFSET, b"flash.bin", flash).to_vec();
+    let flash_end = FLASH_OFFSET + u32::try_from(flash.len()).expect("sector-aligned flash");
+    if let Some(loader) = loader {
+        files.extend_from_slice(&member(100, 1, flash_end, b"ota.bin", loader));
+    }
     let mut head = [0; 0x40];
-    head[2..4].copy_from_slice(&crc16(&file).to_le_bytes());
-    let image_size = size
-        .checked_add(FLASH_OFFSET)
-        .expect("FM-1 image fits in u32");
+    head[2..4].copy_from_slice(&crc16(&files).to_le_bytes());
+    let image_size = flash_end
+        + u32::try_from(loader.unwrap_or_default().len()).expect("loader fits in staging");
     head[4..8].copy_from_slice(&image_size.to_le_bytes());
-    head[8..10].copy_from_slice(&1u16.to_le_bytes());
+    head[8..10].copy_from_slice(&(1 + u16::from(loader.is_some())).to_le_bytes());
     head[10..12].copy_from_slice(&4u16.to_le_bytes());
     head[12..14].copy_from_slice(&0x0200u16.to_le_bytes());
     head[16..22].copy_from_slice(b"AC791N");
@@ -239,7 +324,7 @@ fn wrap(flash: &[u8], product_id: &str) -> Vec<u8> {
 
     let mut prefix = [0xff; FLASH_OFFSET as usize];
     prefix[..0x40].copy_from_slice(&head);
-    prefix[0x40..0x90].copy_from_slice(&file);
+    prefix[0x40..][..files.len()].copy_from_slice(&files);
     // Interleave the twenty model-identity markers with the first 940 bytes.
     let mut result = Vec::with_capacity(flash.len().saturating_add(FLASH_OFFSET as usize + 20));
     for (chunk, marker) in prefix[..20 * 47]
@@ -253,5 +338,6 @@ fn wrap(flash: &[u8], product_id: &str) -> Vec<u8> {
     }
     result.extend_from_slice(&prefix[20 * 47..]);
     result.extend_from_slice(flash);
+    result.extend_from_slice(loader.unwrap_or_default());
     result
 }

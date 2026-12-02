@@ -241,6 +241,47 @@ unmask:
  * All data I/O uses raw SPI, never the SFC's decrypted/cached view. The
  * reserved sectors contain no XIP objects, hence no cache line is consumed
  * for their contents. No DMA, deferred pointer, or write-protection override. */
+static int page_io(unsigned op, unsigned address, const uint8_t *src, uint8_t *dst, unsigned n) {
+    if (n > PAGE || (op == ERASE && (address & (SECTOR - 1))) ||
+        (op == PROGRAM && n > PAGE - (address & (PAGE - 1)))) return RANGE;
+    uint8_t page[PAGE];
+    if ((uintptr_t)page < 0x01c00000u || (uintptr_t)page > 0x01c80000u - PAGE ||
+        (uintptr_t)transfer < 0x01c00000u || (uintptr_t)transfer >= 0x01c80000u)
+        return UNSUPPORTED;
+    for (unsigned i = 0; src && i < n; ++i) page[i] = src[i];
+    int (*volatile in_ram)(unsigned, unsigned, uint8_t *, unsigned) = transfer;
+    int result = in_ram(op, address, page, n);
+    if (result == OK && dst)
+        for (unsigned i = 0; i < n; ++i) dst[i] = page[i];
+    return result;
+}
+
+/* The updater and store share CPU0's StoragePort. Only the staging sectors
+ * are accessible through these entry points, independent of store geometry. */
+#ifdef FM1_FIRMWARE_UPDATE
+int fm1_update_probe(void) { return page_io(PROBE, 0, 0, 0, 0); }
+static int update_range(unsigned address, unsigned n) {
+    return address >= 0xe0000u && address < 0xe5000u && n <= 0xe5000u - address;
+}
+int fm1_update_erase(unsigned address) {
+    return update_range(address, SECTOR) ? page_io(ERASE, address, 0, 0, 0) : RANGE;
+}
+int fm1_update_io(unsigned address, const uint8_t *src, uint8_t *dst, unsigned n) {
+    if (!update_range(address, n)) return RANGE;
+    while (n) {
+        unsigned take = PAGE - (address & (PAGE - 1));
+        if (take > n) take = n;
+        int rc = page_io(src ? PROGRAM : READ, address, src, dst, take);
+        if (rc) return rc;
+        if (src) src += take;
+        if (dst) dst += take;
+        address += take;
+        n -= take;
+    }
+    return OK;
+}
+
+#endif
 static int run(unsigned op, unsigned off, const uint8_t *src, uint8_t *dst, unsigned n) {
     uintptr_t base = (uintptr_t)__fm1_storage_start;
     unsigned slots = (uintptr_t)__fm1_storage_slots;
@@ -252,20 +293,9 @@ static int run(unsigned op, unsigned off, const uint8_t *src, uint8_t *dst, unsi
         STORE_END - base != 2u * slots * sectors * SECTOR)
         return RANGE;
     unsigned capacity = STORE_END - base;
-    if (off >= capacity || n > capacity - off || n > PAGE)
+    if (off >= capacity || n > capacity - off)
         return RANGE;
-    if (op == ERASE && (off & (SECTOR - 1))) return RANGE;
-    if (op == PROGRAM && n > PAGE - (off & (PAGE - 1))) return RANGE;
-    uint8_t page[PAGE];
-    if ((uintptr_t)page < 0x01c00000u || (uintptr_t)page > 0x01c80000u - PAGE ||
-        (uintptr_t)transfer < 0x01c00000u || (uintptr_t)transfer >= 0x01c80000u)
-        return UNSUPPORTED;
-    for (unsigned i = 0; src && i < n; ++i) page[i] = src[i];
-    int (*volatile in_ram)(unsigned, unsigned, uint8_t *, unsigned) = transfer;
-    int result = in_ram(op, (unsigned)base + off, page, n);
-    if (result == OK && dst)
-        for (unsigned i = 0; i < n; ++i) dst[i] = page[i];
-    return result;
+    return page_io(op, (unsigned)base + off, src, dst, n);
 }
 
 /* For the board diagnostic. Same range checks, IRQ mask and rendezvous as
