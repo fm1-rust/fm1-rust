@@ -2,6 +2,7 @@
 name = "fm1-controls"
 version = "0.2.0"
 edition = "2024"
+rust-version.workspace = true
 description = "Asynchronous front-panel input for the M-VAVE FM-1"
 license = "MIT"
 repository = "https://github.com/fm1-rust/fm1-rust"

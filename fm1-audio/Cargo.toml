@@ -2,6 +2,7 @@
 name = "fm1-audio"
 version = "0.2.1"
 edition = "2024"
+rust-version.workspace = true
 description = "Allocation-free stereo output and mixing for the M-VAVE FM-1"
 license = "MIT"
 repository = "https://github.com/fm1-rust/fm1-rust"

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Raise the minimum supported Rust version from 1.88 to 1.95.
 - Package linked ELFs with `fm1 package <ELF>`. This replaces the bundled asset packager.
 
 ## 0.2.0 (2026-11-24)

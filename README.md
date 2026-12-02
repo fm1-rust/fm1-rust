@@ -60,8 +60,8 @@ hardware and async tasks, shared resources and a 100 Hz clock. Its examples
 schedule the PLAY LED and button independently, and refill audio DMA while
 repainting the LCD.
 
-For development on a host, run `cargo test --workspace --all-features` with a
-standard Rust toolchain. Building firmware uses the community pi32v2 toolchain.
+For development on a host, run `cargo test --workspace --all-features` with
+Rust 1.95 or newer. Building firmware uses the community pi32v2 toolchain.
 Downstream projects can cross-build with the [reusable GitHub Actions workflow](fm1/README.md#github-actions-ci).
 
 The [USB OUT DMA investigation](docs/usb-dma/README.md) records the physical

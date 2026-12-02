@@ -2,6 +2,7 @@
 name = "fm1-cli"
 version = "0.2.1"
 edition = "2024"
+rust-version.workspace = true
 description = "Package M-VAVE FM-1 firmware and read device diagnostics"
 license = "MIT"
 repository = "https://github.com/fm1-rust/fm1-rust"

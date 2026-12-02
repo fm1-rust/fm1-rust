@@ -3,6 +3,7 @@ name = "fm1"
 description = "Board support for the M-VAVE FM-1 using embedded-hal"
 version = "0.2.2"
 edition = "2024"
+rust-version.workspace = true
 license = "MIT"
 repository = "https://github.com/fm1-rust/fm1-rust"
 keywords = ["embedded-hal", "fm1", "pi32v2"]

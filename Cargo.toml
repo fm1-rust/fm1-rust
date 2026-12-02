@@ -25,6 +25,7 @@ default-members = [
 ]
 
 [workspace.package]
+rust-version = "1.95"
 version = "0.2.0"
 
 [workspace.dependencies]
