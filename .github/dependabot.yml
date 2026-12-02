@@ -4,7 +4,6 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    versioning-strategy: "increase-if-necessary"
     allow:
       - dependency-type: "direct"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
