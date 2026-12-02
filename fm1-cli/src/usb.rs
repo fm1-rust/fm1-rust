@@ -5,6 +5,7 @@ use core::time::Duration;
 use fm1_usb::{Device, dma_probe::read_log};
 use std::{
     io::{self, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -25,44 +26,51 @@ pub(super) enum Command {
     Log,
     /// Read the 25-page rticx-timing report after the LCD shows DONE.
     Timing,
-    /// Measure the DMA write boundary on EP0 SETUP and EP1 bulk OUT.
-    DmaWindow(dma_window::Options),
-    /// Exercise the 2 KiB EP1 OUT boundary and verify endpoint recovery on RXS1.
-    DmaStress {
-        /// Board identification to save with the snapshots.
-        #[arg(long, required_unless_present = "replay")]
-        board_revision: Option<String>,
-        /// Re-evaluate an existing results directory offline, including older RXS1 reports.
-        #[arg(long, value_name = "DIR", conflicts_with_all = ["board_revision","out","reconnect"])]
-        replay: Option<std::path::PathBuf>,
-        /// Wait for one physical disconnect/reconnect and verify the first bulk packet.
+    /// Run USB DMA diagnostics and replay saved captures.
+    #[command(subcommand)]
+    Dma(DmaCommand),
+    /// Verify a saved Feather serial transcript and reconstruct the snapshots.
+    FeatherReplay {
+        log: PathBuf,
         #[arg(long)]
-        reconnect: bool,
-        /// New results directory.
+        board_revision: String,
+        /// New directory for the snapshots, transcript and report.
         #[arg(long)]
-        out: Option<std::path::PathBuf>,
+        out: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+pub(super) enum DmaCommand {
     /// Measure EP1 OUT DMA on a board running an rticx-dma image.
-    DmaProbe {
+    Probe {
         /// Board identification to record with the measurements.
         #[arg(long, required_unless_present = "replay")]
         board_revision: Option<String>,
         /// Inspect one or more saved RXD3 capture directories offline.
         #[arg(long, num_args = 1.., value_name = "DIR", conflicts_with_all = ["board_revision", "out"])]
-        replay: Vec<std::path::PathBuf>,
+        replay: Vec<PathBuf>,
         /// New directory for report.json and all 2 KiB snapshots.
         #[arg(long)]
-        out: Option<std::path::PathBuf>,
+        out: Option<PathBuf>,
     },
-    /// Verify a saved Feather serial transcript and reconstruct the snapshots.
-    FeatherReplay {
-        log: std::path::PathBuf,
+    /// Exercise the 2 KiB EP1 OUT boundary and verify endpoint recovery on RXS1.
+    Stress {
+        /// Board identification to save with the snapshots.
+        #[arg(long, required_unless_present = "replay")]
+        board_revision: Option<String>,
+        /// Re-evaluate an existing results directory offline, including older RXS1 reports.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["board_revision", "out", "reconnect"])]
+        replay: Option<PathBuf>,
+        /// Wait for one physical disconnect/reconnect and verify the first bulk packet.
         #[arg(long)]
-        board_revision: String,
-        /// New directory for the snapshots, transcript and report.
+        reconnect: bool,
+        /// New results directory.
         #[arg(long)]
-        out: std::path::PathBuf,
+        out: Option<PathBuf>,
     },
+    /// Measure the DMA write boundary on EP0 SETUP and EP1 bulk OUT.
+    Window(dma_window::Options),
 }
 
 fn parse_timeout(s: &str) -> Result<Duration, &'static str> {
@@ -90,6 +98,7 @@ fn find_device() -> io::Result<Device> {
 
 pub(super) fn run(command: Command, args: &Connection) -> io::Result<ExitCode> {
     let text = match command {
+        Command::Dma(command) => return run_dma(command, args),
         Command::FeatherReplay {
             log,
             board_revision,
@@ -98,21 +107,6 @@ pub(super) fn run(command: Command, args: &Connection) -> io::Result<ExitCode> {
             return crate::feather_replay::run(&log, &out, &board_revision)
                 .map(|()| ExitCode::SUCCESS);
         }
-        Command::DmaProbe { ref replay, .. } if !replay.is_empty() => {
-            return dma_probe::replay::run(replay).map(|()| ExitCode::SUCCESS);
-        }
-        Command::DmaWindow(opts) => {
-            return dma_window::run(&opts, args.timeout).map(|passed| {
-                if passed {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::from(2)
-                }
-            });
-        }
-        Command::DmaStress {
-            replay: Some(dir), ..
-        } => return dma_stress::replay(&dir).map(|()| ExitCode::SUCCESS),
         Command::Log => {
             let device = find_device()?;
             let info = device.info();
@@ -150,7 +144,34 @@ pub(super) fn run(command: Command, args: &Connection) -> io::Result<ExitCode> {
             .0
             .connect(|_, _| {})?
             .read_timing(args.timeout)?,
-        Command::DmaStress {
+    };
+    io::stdout().lock().write_all(text.as_bytes())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_dma(command: DmaCommand, args: &Connection) -> io::Result<ExitCode> {
+    match command {
+        DmaCommand::Probe { replay, .. } if !replay.is_empty() => dma_probe::replay::run(&replay)?,
+        DmaCommand::Probe {
+            board_revision,
+            out,
+            ..
+        } => {
+            let board = board_revision
+                .as_deref()
+                .ok_or_else(|| io::Error::other("missing --board-revision"))?;
+            dma_probe::run(
+                &find_device()?,
+                board,
+                out,
+                args.port.as_deref(),
+                args.timeout,
+            )?;
+        }
+        DmaCommand::Stress {
+            replay: Some(dir), ..
+        } => dma_stress::replay(&dir)?,
+        DmaCommand::Stress {
             board_revision,
             reconnect,
             out,
@@ -161,29 +182,15 @@ pub(super) fn run(command: Command, args: &Connection) -> io::Result<ExitCode> {
                 .ok_or_else(|| io::Error::other("missing --board-revision"))?;
             let dir = out
                 .as_deref()
-                .unwrap_or_else(|| std::path::Path::new("dma-stress-results"));
-            return dma_stress::run(&find_device()?, board, dir, args.timeout, reconnect)
-                .map(|()| ExitCode::SUCCESS);
+                .unwrap_or_else(|| Path::new("dma-stress-results"));
+            dma_stress::run(&find_device()?, board, dir, args.timeout, reconnect)?;
         }
-        Command::DmaProbe {
-            board_revision,
-            out,
-            ..
-        } => {
-            let board = board_revision
-                .as_deref()
-                .ok_or_else(|| io::Error::other("missing --board-revision"))?;
-            return dma_probe::run(
-                &find_device()?,
-                board,
-                out,
-                args.port.as_deref(),
-                args.timeout,
-            )
-            .map(|()| ExitCode::SUCCESS);
+        DmaCommand::Window(opts) => {
+            if !dma_window::run(&opts, args.timeout)? {
+                return Ok(ExitCode::from(2));
+            }
         }
-    };
-    io::stdout().lock().write_all(text.as_bytes())?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -195,12 +202,30 @@ mod tests {
 
     #[test]
     fn offline_stress_replay_needs_no_board() {
-        assert!(Args::try_parse_from(["fm1", "dma-stress", "--replay", "saved"]).is_ok());
-        assert!(Args::try_parse_from(["fm1", "dma-stress"]).is_err());
+        assert!(Args::try_parse_from(["fm1", "dma", "stress", "--replay", "saved"]).is_ok());
+        assert!(Args::try_parse_from(["fm1", "dma", "stress"]).is_err());
         assert!(
-            Args::try_parse_from(["fm1", "dma-stress", "--replay", "saved", "--reconnect"])
+            Args::try_parse_from(["fm1", "dma", "stress", "--replay", "saved", "--reconnect"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn dma_subcommands_inherit_connection_options() {
+        let args = Args::try_parse_from([
+            "fm1",
+            "--port",
+            "Piano",
+            "dma",
+            "probe",
+            "--replay",
+            "saved",
+            "--timeout",
+            "0.25",
+        ])
+        .expect("valid DMA options");
+        assert_eq!(args.connection.port.as_deref(), Some("Piano"));
+        assert_eq!(args.connection.timeout, Duration::from_millis(250));
     }
 
     #[test]

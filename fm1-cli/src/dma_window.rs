@@ -265,7 +265,7 @@ fn readback(row: &Row, timeout: Duration) -> io::Result<Vec<u8>> {
             Ok(record) => return Ok(record),
             Err(e) if start.elapsed() >= Duration::from_secs(15) => {
                 return Err(io::Error::other(format!(
-                    "Window readback failed ({e}). Photograph the LCD before cycling power, then use dma-window --recover."
+                    "Window readback failed ({e}). Photograph the LCD before cycling power, then use fm1 dma window --recover DIR."
                 )));
             }
             Err(_) => thread::sleep(Duration::from_millis(150)),
@@ -472,7 +472,7 @@ fn capture(opts: &Options, timeout: Duration) -> io::Result<bool> {
     report.complete = true;
     report.save(dir)?;
     println!(
-        "Capture saved in {}. Use dma-window --pack DIR to export one JSON file.",
+        "Capture saved in {}. Use fm1 dma window --pack DIR to export one JSON file.",
         dir.display()
     );
     Ok(good)

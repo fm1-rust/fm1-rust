@@ -60,7 +60,7 @@ for the physical and software assumptions behind a controlled setup.
 
 With the `dma-probe` feature, `dma_probe::window::WindowProbe` connects to
 the `usb-window` bench firmware and retrieves the frozen SRAM for each trial
-after a warm reboot. The `fm1 dma-window` command captures and replays these
+after a warm reboot. The `fm1 dma window` command captures and replays these
 records. [EP0 and EP1 experiment](https://github.com/fm1-rust/fm1-rust/blob/main/docs/usb-dma/window.md)
 
 ## License

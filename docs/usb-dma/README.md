@@ -307,13 +307,13 @@ handshakes are both 12 bytes.
    Holding both octave buttons for two seconds re-enters download mode.
 
    ```sh
-   "$host" dma-probe --board-revision "black FM-1" --out midi-results
+   "$host" dma probe --board-revision "black FM-1" --out midi-results
    "$host" log > midi-results/usb-log.txt
 
-   "$host" dma-probe --board-revision "black FM-1" --out bulk-results
+   "$host" dma probe --board-revision "black FM-1" --out bulk-results
    "$host" log > bulk-results/usb-log.txt
 
-   "$host" dma-probe --board-revision "black FM-1" --out iso-results
+   "$host" dma probe --board-revision "black FM-1" --out iso-results
    "$host" log > iso-results/usb-log.txt
    ```
 
@@ -325,7 +325,7 @@ handshakes are both 12 bytes.
    recorded ISO run were 020 and 031 at `0xff`.
 
    ```sh
-   "$host" dma-probe --replay midi-results bulk-results iso-results
+   "$host" dma probe --replay midi-results bulk-results iso-results
    xxd -g 1 -s 68 -l 4 iso-results/trial-020.bin
    xxd -g 1 -s 68 -l 4 iso-results/trial-031.bin
    ```

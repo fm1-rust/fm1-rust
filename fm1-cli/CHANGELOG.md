@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Select a firmware package identity with `fm1 package --product-id`.
   `fm1 unpack` reads and reports the identity from the package.
 
+### Changed
+
+- Move `fm1 dma-probe`, `fm1 dma-stress`, and `fm1 dma-window` to
+  `fm1 dma probe`, `fm1 dma stress`, and `fm1 dma window`.
+
 ## 0.2.1 (2026-11-30)
 
 ### Added

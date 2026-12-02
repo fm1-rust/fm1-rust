@@ -94,7 +94,7 @@ fn run(mut board: Board) -> ! {
             );
         }
     } else {
-        line("Ready: fm1 dma-window", 8, 38);
+        line("Ready: fm1 dma window", 8, 38);
         line("No retained result", 8, 55);
     }
     line("Hold PLAY 2s for flasher", 8, 218);

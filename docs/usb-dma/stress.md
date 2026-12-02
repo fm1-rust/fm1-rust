@@ -56,7 +56,7 @@ original verdicts and files intact.
 
 ```sh
 tar -xzf docs/usb-dma/black-fm1/stress-results.tar.gz
-cargo run --locked -q -p fm1-cli -- dma-stress --replay stress-results
+cargo run --locked -q -p fm1-cli -- dma stress --replay stress-results
 ```
 
 The final line reports `65 captures verified with intact guards, including 18 silent partial writes.`
@@ -85,7 +85,7 @@ firmware response. [Production behavior](README.md#when-the-firmware-stops) ·
    ```sh
    cargo build --locked --release -p fm1-cli
    host="$PWD/target/release/fm1"
-   "$host" dma-stress --board-revision "black FM-1" --out stress-results --reconnect
+   "$host" dma stress --board-revision "black FM-1" --out stress-results --reconnect
    ```
 
 3. Keep `report.json`, all `trial-*.bin` files and `usb-log.txt`. The host
@@ -93,7 +93,7 @@ firmware response. [Production behavior](README.md#when-the-firmware-stops) ·
    before the optional cable cycle. To read the current journal separately,
    run `"$host" log`. A board power cycle clears RAM. For a CoreMIDI end-to-end check after
    stress, build and flash `rticx-dma-midi` and run
-   `"$host" dma-probe --board-revision "black FM-1" --out midi-after-stress`. On loss of USB, photograph
+   `"$host" dma probe --board-revision "black FM-1" --out midi-after-stress`. On loss of USB, photograph
    the LCD before power-cycling. It retains the first guard hit, the last
    trial, maximum and readback, ready counts, IRQ, gate CSR/count, highest
    changed offset and first guard byte. An interrupted acquisition may only

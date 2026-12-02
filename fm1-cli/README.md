@@ -52,6 +52,8 @@ for a MIDI pair that answers the log request, including ports with a name
 cached by macOS. To restrict discovery or change the per-request timeout,
 use `fm1 log --port 'FM-1 MIDI Piano' --timeout 2.5`.
 
+Run `fm1 dma --help` to list the DMA diagnostics.
+
 For USB commands on Debian or Ubuntu, install `pkg-config` and
 `libasound2-dev` before building.
 macOS uses the system CoreMIDI framework.
@@ -126,16 +128,16 @@ package the application without installing any storage records.
 Flash the `usb-window` image and close M-Flasher. R4 shows `WND3 R4` on the LCD. The board resets between shots. The runner works with R3 and R4 and can also replay earlier WND1 captures.
 
 ```sh
-fm1 dma-window --board "black FM-1" --out usb-window-r4-results
+fm1 dma window --board "black FM-1" --out usb-window-r4-results
 ```
 
-The full schedule has 24 EP0 SETUP and EP1 bulk OUT trials across two sentinel fills. The host retrieves the frozen SRAM and registers after each reconnect. A failed control skips its dependent shots. `--endpoint ep1` or `--endpoint ep0` selects 12 trials. Use `fm1 dma-window --recover DIR` to retrieve a pending snapshot and `fm1 dma-window --replay DIR` to verify the saved evidence offline. Exit 2 can indicate a crossing, an inconclusive case or an incomplete run. [Probe protocol and board evidence](../docs/usb-dma/window.md)
+The full schedule has 24 EP0 SETUP and EP1 bulk OUT trials across two sentinel fills. The host retrieves the frozen SRAM and registers after each reconnect. A failed control skips its dependent shots. `--endpoint ep1` or `--endpoint ep0` selects 12 trials. Use `fm1 dma window --recover DIR` to retrieve a pending snapshot and `fm1 dma window --replay DIR` to verify the saved evidence offline. Exit 2 can indicate a crossing, an inconclusive case or an incomplete run. [Probe protocol and board evidence](../docs/usb-dma/window.md)
 
 Export one or more completed capture directories to a single JSON file with `--pack`. The JSON goes to standard output and verification messages go to standard error. Replay accepts the file directly, without a board.
 
 ```sh
-fm1 dma-window --pack usb-window-r4-results > window-r4.json
-fm1 dma-window --replay docs/usb-dma/black-fm1/window-runs.json
+fm1 dma window --pack usb-window-r4-results > window-r4.json
+fm1 dma window --replay docs/usb-dma/black-fm1/window-runs.json
 ```
 
 ## EP1 OUT DMA diagnostic
@@ -160,7 +162,7 @@ Close other programs sending MIDI to the unit during the measurement. Run
 the same diagnostic command after each flash.
 
 ```sh
-cargo run --locked -q -p fm1-cli -- dma-probe --board-revision "black FM-1"
+cargo run --locked -q -p fm1-cli -- dma probe --board-revision "black FM-1"
 cargo run --locked -q -p fm1-cli -- log > dma-log.txt
 ```
 
@@ -223,7 +225,7 @@ again after a USB reconnect. It retains the last 64 completed trials.
 It includes the raw CSR, 16-bit count and time for the first two ready
 observations and the deadline, plus the written/read-back maximum, fill,
 highest change, first guard change and changed guard byte. Host transfer
-completion and full arena snapshots are in the `dma-probe` output directory.
+completion and full arena snapshots are in the output directory printed by `fm1 dma probe`.
 On the MIDI image, a MIDI-only log reader can also read a compact latest
 result after a capture.
 
@@ -235,8 +237,8 @@ crossing if USB drops out. The command saves the detailed USB journal,
 packet counts, per-packet host completions and every captured SRAM image.
 
 ```sh
-fm1 dma-stress --board-revision "black FM-1" --out stress-results --reconnect
-fm1 dma-stress --replay stress-results
+fm1 dma stress --board-revision "black FM-1" --out stress-results --reconnect
+fm1 dma stress --replay stress-results
 ```
 
 Replay also accepts the original black FM-1 capture bundled with the
