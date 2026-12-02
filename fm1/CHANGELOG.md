@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.3 (2026-12-01)
+
+### Added
+
+- Add the opt-in `firmware-update` feature for Firmware Hub updates over
+  USB-MIDI. `FirmwareUpdate` reports the release ID set by `FM1_PRODUCT_ID`
+  and verifies the staged loader before rebooting. The `firmware-update`
+  example shows how to integrate the service.
+
+### Changed
+
+- Declare Rust 1.95 as the minimum supported Rust version.
+- Update the crate license metadata to `MIT AND MPL-2.0` to account for the
+  Felucca code included in the BSP.
+
 ## 0.2.2 (2026-11-29)
 
 ### Changed
