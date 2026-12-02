@@ -229,6 +229,13 @@ fn rejects_stale_damaged_or_interrupted_evidence() {
 
 #[test]
 fn modes_and_board_alias_work() {
+    let parse = |options: &[&str]| {
+        Args::try_parse_from(
+            ["fm1", "dma", "window"]
+                .into_iter()
+                .chain(options.iter().copied()),
+        )
+    };
     for flag in [
         "--board",
         "--board-revision",
@@ -236,18 +243,13 @@ fn modes_and_board_alias_work() {
         "--replay",
         "--pack",
     ] {
-        assert!(Args::try_parse_from(["fm1", "dma-window", flag, "example"]).is_ok());
+        assert!(parse(&[flag, "example"]).is_ok());
     }
-    assert!(Args::try_parse_from(["fm1", "dma-window"]).is_err());
-    assert!(Args::try_parse_from(["fm1", "dma-window", "--pack", "r1", "r2"]).is_ok());
-    assert!(Args::try_parse_from(["fm1", "dma-window", "--pack", "r1", "--out", "dir"]).is_err());
-    assert!(
-        Args::try_parse_from(["fm1", "dma-window", "--replay", "dir", "--board", "black"]).is_err()
-    );
-    assert!(
-        Args::try_parse_from(["fm1", "dma-window", "--recover", "dir", "--endpoint", "ep0"])
-            .is_err()
-    );
+    assert!(parse(&[]).is_err());
+    assert!(parse(&["--pack", "r1", "r2"]).is_ok());
+    assert!(parse(&["--pack", "r1", "--out", "dir"]).is_err());
+    assert!(parse(&["--replay", "dir", "--board", "black"]).is_err());
+    assert!(parse(&["--recover", "dir", "--endpoint", "ep0"]).is_err());
 }
 
 #[test]

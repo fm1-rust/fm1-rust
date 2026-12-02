@@ -332,7 +332,7 @@ pub(super) fn run(
     let mut probe = DmaProbe::open(device, timeout)?;
     let profile = probe.profile();
     if profile == Profile::Stress {
-        return Err(io::Error::other("use fm1 dma-stress for RXS1"));
+        return Err(io::Error::other("use fm1 dma stress for RXS1"));
     }
     let mut midi = if profile == Profile::Midi {
         let (ports, marker) = device.log_ports(port, timeout)?;

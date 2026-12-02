@@ -135,11 +135,11 @@ pub(super) fn draw(grid: &mut TextGrid, profile: &str, state: ProbeDisplay) {
                 8,
                 CYAN,
                 format_args!(
-                    "RUN FM1 {}",
+                    "RUN FM1 DMA {}",
                     if profile == "stress" {
-                        "DMA-STRESS"
+                        "STRESS"
                     } else {
-                        "DMA-PROBE"
+                        "PROBE"
                     }
                 ),
             );

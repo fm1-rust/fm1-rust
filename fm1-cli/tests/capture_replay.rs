@@ -29,7 +29,7 @@ fn rxd3_checks_snapshot_footprints_and_paired_payloads() -> io::Result<()> {
         "trial":1,"snapshot":"trial-001.bin","pipe":"Bulk","bytes":128,"pair":true,"sentinel":165,"highest_changed":65,"first_guard_change":null,"expected_wire_bytes":wire}]});
     fs::write(path.join("report.json"), serde_json::to_vec(&report)?)?;
     fs::write(path.join("trial-001.bin"), arena)?;
-    let args = ["dma-probe", "--replay", "."];
+    let args = ["dma", "probe", "--replay", "."];
     let result = fm1(path, &args)?;
     assert!(
         result.status.success(),

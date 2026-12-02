@@ -31,25 +31,25 @@ The [combined JSON](black-fm1/window-runs.json) contains the four reports and al
 From the workspace root, replay all four runs with the native CLI. It reconstructs each record, checks its hash and firmware checksum, and recomputes the header and verdict against the run's controls. These physical results yield exit status 2. Invalid data yields exit status 1.
 
 ```sh
-fm1 dma-window --replay docs/usb-dma/black-fm1/window-runs.json
+fm1 dma window --replay docs/usb-dma/black-fm1/window-runs.json
 ```
 
 ## Run on a Mac
 
 1. Flash `usb-window-r4.fwsc` with M-Flasher's **Firmware** action. From an earlier probe, hold PLAY for two seconds to enter the flasher. After restarting, check that the LCD reads **FM-1 USB WINDOW / WND3 R4**. Close M-Flasher and any other app using the board. [BSP flashing instructions](../../fm1/README.md#build-and-flash)
-2. Connect one FM-1 to the Mac and run the command below. The native `fm1 dma-window` installed for R3 also drives R4. To install it from this checkout, run `cargo install --locked --path fm1-cli` at the workspace root.
+2. Connect one FM-1 to the Mac and run the command below. The CLI supports both R3 and R4. To install it from this checkout, run `cargo install --locked --path fm1-cli` at the workspace root.
 
 ```sh
-fm1 dma-window --board "black FM-1" --out usb-window-r4-results
+fm1 dma window --board "black FM-1" --out usb-window-r4-results
 ```
 
-The CLI prints `Connected to WND3 window firmware.` The board reboots after each shot. The full schedule contains 24 shots. A failed control can shorten the run. An EP0 stimulus timeout is expected because the bench leaves that SETUP's status stage unserviced. Keep the local results directory for recovery. After a completed run, `fm1 dma-window --pack usb-window-r4-results > window-r4.json` exports the report and every record for sharing. The same command accepts several capture directories.
+The CLI prints `Connected to WND3 window firmware.` The board reboots after each shot. The full schedule contains 24 shots. A failed control can shorten the run. An EP0 stimulus timeout is expected because the bench leaves that SETUP's status stage unserviced. Keep the local results directory for recovery. After a completed run, `fm1 dma window --pack usb-window-r4-results > window-r4.json` exports the report and every record for sharing. The same command accepts several capture directories.
 
 3. If the board stops reconnecting, note the last LCD token before cycling power. Recover the outstanding record after reconnect. Replay verifies the saved evidence offline.
 
 ```sh
-fm1 dma-window --recover usb-window-r4-results
-fm1 dma-window --replay usb-window-r4-results
+fm1 dma window --recover usb-window-r4-results
+fm1 dma window --replay usb-window-r4-results
 ```
 
 Exit 2 can indicate a crossing, an inconclusive case or an incomplete run. For a 12-shot run, use `--endpoint ep1` or `--endpoint ep0` and a fresh directory. Hold PLAY for two seconds to return to the flasher.
