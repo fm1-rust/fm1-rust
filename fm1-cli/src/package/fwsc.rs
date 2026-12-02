@@ -34,12 +34,25 @@ fn area_crypt(area: &mut [u8]) {
     }
 }
 
-fn identity_markers() -> impl Iterator<Item = u8> {
-    b"FM-1_901"
-        .iter()
+const MARKER_PADDING: u8 = 0x7d;
+
+pub(super) fn validate_product_id(id: &str) -> io::Result<()> {
+    if id.strip_prefix("FM-1_").is_some_and(|digits| {
+        (3..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "expected product ID FM-1_ followed by 3 to 8 ASCII digits",
+        ))
+    }
+}
+
+fn identity_markers(id: &str) -> impl Iterator<Item = u8> {
+    id.bytes()
         .zip(1u8..)
-        .map(|(&c, n)| c.wrapping_add(n))
-        .chain(core::iter::repeat(0x7d))
+        .map(|(c, n)| c.wrapping_add(n))
+        .chain(core::iter::repeat(MARKER_PADDING))
 }
 
 fn record(name: &[u8], address: u32, len: usize, attribute: u8, data_crc: u16) -> [u8; 32] {
@@ -60,7 +73,7 @@ fn record(name: &[u8], address: u32, len: usize, attribute: u8, data_crc: u16) -
     clippy::arithmetic_side_effects,
     reason = "load_regions bounds both regions to the sector-aligned application flash limit"
 )]
-pub(super) fn build(regions: &Regions<'_>) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn build(regions: &Regions<'_>, product_id: &str) -> (Vec<u8>, Vec<u8>) {
     let app = &regions.app;
     let end = regions.app_area_len();
     let mut flash = vec![0xff; BOOT_AREA + end.next_multiple_of(SECTOR)];
@@ -96,21 +109,29 @@ pub(super) fn build(regions: &Regions<'_>) -> (Vec<u8>, Vec<u8>) {
         flash.extend_from_slice(&storage.bytes);
         raw.extend_from_slice(&storage.bytes);
     }
-    (raw, wrap(&flash))
+    (raw, wrap(&flash, product_id))
 }
 
 // Validate each enclosing record before trusting an inner length or emitting bytes.
-pub(super) fn application(package: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) fn application(package: &[u8]) -> io::Result<(String, Vec<u8>)> {
     let (blocks, rest) = package
         .split_at_checked(20 * 48)
         .ok_or_else(|| invalid("short FWSC"))?;
     let mut image = Vec::with_capacity(package.len());
-    for (block, marker) in blocks.as_chunks::<48>().0.iter().zip(identity_markers()) {
-        if block[47] != marker {
-            return Err(invalid("unexpected package identity"));
+    let mut product_id = String::new();
+    let mut padding = false;
+    for (block, n) in blocks.as_chunks::<48>().0.iter().zip(1u8..) {
+        let marker = block[47];
+        if marker == MARKER_PADDING {
+            padding = true;
+        } else if padding {
+            return Err(invalid("unexpected product ID marker after padding"));
+        } else {
+            product_id.push(char::from(marker.wrapping_sub(n)));
         }
         image.extend_from_slice(&block[..47]);
     }
+    validate_product_id(&product_id)?;
     image.extend_from_slice(rest);
     let image_size = image.len();
     let (head, body) = image.split_at_mut(64);
@@ -165,7 +186,7 @@ pub(super) fn application(package: &[u8]) -> io::Result<Vec<u8>> {
     if crc16(app) != word(file, 2) {
         return Err(invalid("bad application CRC"));
     }
-    Ok(app.to_vec())
+    Ok((product_id, app.to_vec()))
 }
 
 fn valid_record(record: &[u8], name: &[u8]) -> bool {
@@ -191,7 +212,7 @@ fn address(record: &[u8], offset: usize) -> usize {
     ) as usize
 }
 
-fn wrap(flash: &[u8]) -> Vec<u8> {
+fn wrap(flash: &[u8], product_id: &str) -> Vec<u8> {
     const FLASH_OFFSET: u32 = 0x400;
     let size = u32::try_from(flash.len()).expect("flash fits in the FWSC length field");
     let mut file = [0; 0x50];
@@ -225,7 +246,7 @@ fn wrap(flash: &[u8]) -> Vec<u8> {
         .as_chunks::<47>()
         .0
         .iter()
-        .zip(identity_markers())
+        .zip(identity_markers(product_id))
     {
         result.extend_from_slice(chunk);
         result.push(marker);
