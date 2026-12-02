@@ -18,7 +18,14 @@ fn archive(bin: &Path, out: &Path, name: &str, files: &[&str]) -> std::io::Resul
     ar.arg("crs").arg(&archive);
     for file in files {
         let object = out.join(file).with_extension("o");
-        run(Command::new(bin.join("clang"))
+        let mut cc = Command::new(bin.join("clang"));
+        if *file == "storage.c" && env::var_os("CARGO_FEATURE_FIRMWARE_UPDATE").is_some() {
+            cc.arg("-DFM1_FIRMWARE_UPDATE");
+        }
+        if *file == "update.c" {
+            cc.arg("-include").arg(out.join("fm1-product.h"));
+        }
+        run(cc
             .args([
                 "--target=pi32v2",
                 "-mcpu=ac791n",
@@ -42,6 +49,27 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     println!("cargo::rerun-if-changed=runtime");
     println!("cargo::rerun-if-env-changed=PI32V2_BIN");
     println!("cargo::rustc-check-cfg=cfg(fm1)");
+    let update = env::var_os("CARGO_FEATURE_FIRMWARE_UPDATE").is_some();
+    let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
+    if update {
+        println!("cargo::rerun-if-env-changed=FM1_PRODUCT_ID");
+        let explicit = env::var("FM1_PRODUCT_ID").ok();
+        let id = explicit.as_deref().unwrap_or("FM-1_901");
+        if !id
+            .strip_prefix("FM-1_")
+            .is_some_and(|s| (3..=8).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return Err("FM1_PRODUCT_ID must be FM-1_ followed by 3 to 8 digits".into());
+        }
+        println!("cargo::rustc-env=FM1_PRODUCT_ID={id}");
+        fs::write(
+            out.join("fm1-product.h"),
+            format!(
+                "#define FELUCCA_ID \"{id}\"\n#define FM1_PACKAGE_ID {}\n",
+                u8::from(explicit.is_some())
+            ),
+        )?;
+    }
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("pi32v2") {
         return Ok(());
     }
@@ -49,7 +77,10 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     let bin = PathBuf::from(
         env::var_os("PI32V2_BIN").ok_or("set PI32V2_BIN to the pi32v2 LLVM bin directory")?,
     );
-    let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
+    if update {
+        archive(&bin, &out, "libfm1_update.a", &["update.c"])?;
+        println!("cargo::rustc-link-lib=static=fm1_update");
+    }
     archive(
         &bin,
         &out,

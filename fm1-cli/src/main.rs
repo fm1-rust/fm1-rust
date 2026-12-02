@@ -32,8 +32,11 @@ enum Command {
     Package {
         elf: PathBuf,
         /// Firmware identity in the .fwsc header (FM-1_ and 3 to 8 decimal digits).
-        #[arg(long, default_value = "FM-1_901")]
-        product_id: String,
+        #[arg(long)]
+        product_id: Option<String>,
+        /// Include a Firmware Hub loader built from the pinned felucca-bsp Git checkout.
+        #[arg(long, value_name = "FELUCCA_BSP")]
+        firmware_hub: Option<PathBuf>,
         /// Use the stock application-only layout from fm1.ld.
         #[arg(long)]
         app_only: bool,
@@ -53,9 +56,16 @@ fn run(args: Args) -> io::Result<ExitCode> {
         Command::Package {
             elf,
             product_id,
+            firmware_hub,
             app_only,
             storage_seed,
-        } => package::run(&elf, &product_id, app_only, &storage_seed)?,
+        } => package::run(
+            &elf,
+            product_id.as_deref(),
+            firmware_hub.as_deref(),
+            app_only,
+            &storage_seed,
+        )?,
         Command::Unpack { package, output } => package::unpack(&package, &output)?,
         #[cfg(feature = "usb")]
         Command::Usb(command) => return usb::run(command, &args.connection),

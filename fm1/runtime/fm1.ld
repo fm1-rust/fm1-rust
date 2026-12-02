@@ -16,6 +16,7 @@ SECTIONS {
   .entry : { KEEP(*(.entry.cpu1_probe)) KEEP(*(.entry)) } > flash
   __fm1_image_entry = DEFINED(fm1_cpu1_probe_reset) ? fm1_cpu1_probe_reset : _start;
   .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > flash
+  .fm1_product_id : { KEEP(*(.fm1_product_id)) } > flash
   .data : ALIGN(4) {
     __data_start = .;
     *(.cpu1.text*)

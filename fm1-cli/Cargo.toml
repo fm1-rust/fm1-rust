@@ -4,7 +4,7 @@ version = "0.2.1"
 edition = "2024"
 rust-version.workspace = true
 description = "Package M-VAVE FM-1 firmware and read device diagnostics"
-license = "MIT"
+license = "MIT AND Apache-2.0 AND MPL-2.0"
 repository = "https://github.com/fm1-rust/fm1-rust"
 keywords = ["fm1", "usb", "midi"]
 categories = ["command-line-utilities"]
@@ -21,6 +21,7 @@ usb = ["dep:fm1-usb", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2"
 clap = { version = "4.5", features = ["derive"] }
 crc32fast = "1"
 elf = { version = "0.8", default-features = false }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 fm1-usb = { workspace = true, features = ["dma-probe"], optional = true }
 getrandom = { version = "0.4", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }

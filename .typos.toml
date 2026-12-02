@@ -8,3 +8,11 @@ extend-exclude = [
 "RELA" = "RELA" # ELF relocation with an explicit addend
 "SIE" = "SIE"   # USB Serial Interface Engine
 "VAVE" = "VAVE" # M-VAVE
+
+[type.felucca-ota]
+extend-glob = ["ota.c"]
+
+# Felucca uses the SDK record name and its matching local variable.
+[type.felucca-ota.extend-identifiers]
+UPDATA_PARM = "UPDATA_PARM"
+parm = "parm"

@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod flash_layout;
 mod fwsc;
+mod hub;
 mod storage;
 
 pub(super) use storage::StorageSeed;
@@ -211,11 +212,11 @@ fn stage(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
 )]
 pub(super) fn run(
     elf: &Path,
-    product_id: &str,
+    product_id: Option<&str>,
+    hub_source: Option<&Path>,
     app_only: bool,
     seeds: &[StorageSeed],
 ) -> io::Result<()> {
-    fwsc::validate_product_id(product_id)?;
     let bin = elf.with_extension("bin");
     let fwsc = elf.with_extension("fwsc");
     if elf
@@ -228,7 +229,33 @@ pub(super) fn run(
     }
     let bytes = fs::read(elf)?;
     let regions = load_regions(&bytes, app_only, seeds)?;
-    let (raw, package) = fwsc::build(&regions, product_id);
+    let elf = ElfBytes::<LittleEndian>::minimal_parse(&bytes).map_err(invalid)?;
+    let embedded = elf
+        .section_header_by_name(".fm1_product_id")
+        .map_err(invalid)?
+        .map(|s| {
+            elf.section_data(&s)
+                .map_err(invalid)
+                .and_then(|(bytes, _)| core::str::from_utf8(bytes).map_err(invalid))
+        })
+        .transpose()?;
+    if product_id.zip(embedded).is_some_and(|(a, b)| a != b) {
+        return Err(invalid(
+            "--product-id differs from the firmware's FM1_PRODUCT_ID",
+        ));
+    }
+    if hub_source.is_some() && embedded.is_none() {
+        return Err(invalid(
+            "Firmware Hub packaging requires a linked firmware-update service built with FM1_PRODUCT_ID set",
+        ));
+    }
+    let id = embedded.or(product_id).unwrap_or("FM-1_901");
+    fwsc::validate_product_id(id)?;
+    let (raw, flash) = fwsc::flash(&regions, hub_source.is_some());
+    let loader = hub_source
+        .map(|src| hub::loader(src, flash.len()))
+        .transpose()?;
+    let package = fwsc::wrap(&flash, id, loader.as_deref());
     let raw_file = stage(&bin, &raw)?;
     let package_file = stage(&fwsc, &package)?;
     raw_file.persist(bin)?;

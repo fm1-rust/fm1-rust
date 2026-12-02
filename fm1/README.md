@@ -548,6 +548,42 @@ each example's required features.
    press **PLAY** to return. The graphics card normally reads **ST7789**.
    Hold **PLAY** at startup to select **FRAMEBUFFER**, then release it.
 
+### Firmware Hub updates
+
+Enable `firmware-update` and link `fm1-storage.x` for a USB-MIDI instrument
+that accepts installs from the [Firmware Hub](https://thefirmwarehub.com/submit/).
+Set `FM1_PRODUCT_ID` when compiling. Poll the USB device and pass every batch
+to `FirmwareUpdate::service`, including empty batches. The service recognizes
+the Hub identity and upgrade queries on cable zero. Ordinary MIDI events in
+the batch remain available to the instrument.
+
+On an upgrade request, stop audio, finish pending storage operations, and
+lend the USB device and exclusive storage port to `FirmwareUpdate::install`.
+Keep an active CPU1 worker polling `storage::cpu1_checkpoint` between jobs.
+The session polls USB synchronously. Its idle callback can feed a watchdog.
+It checks the NOR part, stages the next package's loader at
+`0xe0000..0xe5000`, verifies the flash readback and waits for host confirmation
+before committing the reboot record. On failure the call returns an error
+to the application. On success the peer is held and USB detaches for reset.
+
+With a clone of `hugelton/felucca-bsp` containing the pinned loader revision:
+
+```sh
+FM1_FELUCCA_BSP=/path/to/felucca-bsp \
+  ./fm1/scripts/build-example.sh firmware-update
+```
+
+This bench example uses the copied USB-MIDI path on the measured `0x6f01`
+silicon. The LCD shows its test ID (`FM-1_00000002` by default), USB
+connection status, and when the host asks it to stage a loader. Press PLAY
+to return to download mode while the application is idle. Set the release's
+assigned ID when building an application for publication.
+Test the actual release file on hardware from V15 and from another custom
+firmware. Check the running ID, interrupt and resume the same install, then
+install another firmware from the running application. Include the flash
+and silicon revisions tested in the app's release notes. The application
+repository owns the Hub card and the release asset.
+
 ### CPU1 boot probe
 
 Build the dedicated image with `./fm1/scripts/build-example.sh cpu1-probe`.
@@ -718,6 +754,8 @@ scanner][panel-driver], [ADC setup][adc-driver] and [USB controller][usb-control
 along with Felucca’s [USB endpoint driver][usb-driver]. The `audio` feature
 enables the port of the [ALNK0 audio driver][audio-driver] by Leo Kuroshita
 (Hügelton Instruments) and Kerem Kilic (Ellic Studio).
+The `firmware-update` feature includes Felucca's MPL-2.0
+[update protocol](runtime/felucca/README.md).
 
 The panel matrix and headphone switch wiring follow the [Felucca board map][felucca].
 The physical control names follow [Charles Vestal’s panel map][panel-labels].

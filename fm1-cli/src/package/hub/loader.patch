@@ -1,0 +1,65 @@
+diff --git a/loader/ldr_core.c b/loader/ldr_core.c
+index 34cc599..7191d65 100644
+--- a/loader/ldr_core.c
++++ b/loader/ldr_core.c
+@@ -55,7 +55,7 @@
+ #define FL_APP_END 0x93000u                     /* (fm1_flash.h's: the app area's end, or the app's bigger slot) */
+ #endif
+ #define LDR_APP_HI FL_APP_END
+-#define LDR_REC_LO FL_APP_END                   /* update records live above the app ... */
++#define LDR_REC_LO 0xE0000u                     /* BSP storage below the staging region is never a boot record */
+ #define LDR_REC_HI 0xFC000u                     /* ... and below Felucca's globals (Felucca's records: 0xE4F00, */
+ #define LDR_DATA_LO (FL_APP_END > 0x97000u ? FL_APP_END : 0x97000u)   /* (the stock firmware's: 0xE8F00), never in
+                                                  * Felucca's store (fm1_flash.h FL_DATA_LO), whose */
+@@ -257,7 +257,8 @@ static int ldr_head
+     /* 1. UFW header + entry list (ota.c; it leaves the entries decoded in hdr) */
+     if ((rc = ota_ufw(hdr, fl_off, fl_size, &ota_off, &ota_len)) != 0)
+         return rc;
+-    if (!*fl_off || *fl_size < LDR_APP_HI || *fl_size > LDR_FL_MAX)
++    /* A resumed install must fit this loader exactly, with no auxiliary writes. */
++    if (ota_rd16(hdr + 8) != 2 || !ota_len || !*fl_off || *fl_size != LDR_APP_HI)
+         return -3;
+     for (i = 0; i < ota_rd16(hdr + 8); i++)
+         if (ota_rd16(hdr + 0x40 + i * 0x50u) == 0)
+@@ -496,13 +497,15 @@ static int ldr_finish(uint8_t *b)
+         if (s - 0x1000u >= LDR_DATA_LO && s - 0x1000u < LDR_DATA_HI)
+             continue;                                    /* Felucca's store: user data that may look like one */
+         if (ldr_fread(s - 0x100u, r, 80))
+-            break;
++            return -8;
+         if (!ldr_is_record(r))
+             continue;
+-        if (s - 0x100u == OTA_RES || ldr_record_kill(s - 0x100u, r))
+-            ldr_erase(s - 0x1000u);                      /* the loader's own staging sector (ota.c stages it whole
+-                                                          * anyway); else a record that would not go in place: a
+-                                                          * record left would bring the SPL back here at every start */
++        if (s - 0x100u == OTA_RES) {
++            if (ldr_erase(s - 0x1000u) || ldr_fread(s - 0x100u, r, 80) || ldr_is_record(r))
++                return -9;
++        } else if (ldr_record_kill(s - 0x100u, r)) {
++            return -10;                                  /* keep the rest of a stock VM sector intact */
++        }
+     }
+     return 0;
+ }
+diff --git a/loader/loader.c b/loader/loader.c
+index d03e7d1..6d65b85 100644
+--- a/loader/loader.c
++++ b/loader/loader.c
+@@ -134,6 +134,7 @@ void ldr_main(void)
+ {
+     fm1_wdt_arm(0x0D);                              /* ~8 s, fed by ldr_poll */
+     fm1_time_init();
++    const uint32_t jedec = fl_jedec_ram();
+     ldr_screen_init();                              /* "UPDATING", "DO NOT UNPLUG", the bar, "0%" (~0.4 s) */
+     usb_start();
+     for (;;) {
+@@ -148,6 +149,8 @@ void ldr_main(void)
+             ldr_fast_hello();
+         if (usb.ota_req) {
+             usb.ota_req = 0;
++            if (jedec != 0x856014u && jedec != 0xB36014u)
++                continue;
+             ldr_screen_progress(0, 1);              /* an install: from here a silent host is a lost cable */
+             if (ldr_session() == 0) {
+                 ldr_screen_done();                  /* "DONE", "RESTARTING" */

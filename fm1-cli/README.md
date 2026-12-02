@@ -56,6 +56,43 @@ For USB commands on Debian or Ubuntu, install `pkg-config` and
 `libasound2-dev` before building.
 macOS uses the system CoreMIDI framework.
 
+## Firmware Hub packages
+
+Build the application with the BSP's `firmware-update` feature, link
+`-Tfm1-storage.x` in addition to the application linker script, and set
+`FM1_PRODUCT_ID` **at firmware build time** to the release's assigned
+`FM-1_` number. Wire `FirmwareUpdate::service` and `install` into the USB
+task as in the BSP's `firmware-update` example. Both the application and its
+package take their identity from this build. A conflicting `--product-id`
+is an error. Include “FM-1” in the USB product name for Hub discovery.
+The Hub compares the entire ID from its plain identity query. M-UPGRADE 3.11
+accepts only three digits in that reply, so use the browser installer for
+versioned IDs longer than three digits.
+
+With the pi32v2 LLVM tools in `PI32V2_BIN` and a local clone of
+[hugelton/felucca-bsp](https://github.com/hugelton/felucca-bsp),
+package the linked ELF. Git and tar must be on PATH.
+
+```sh
+fm1 package --firmware-hub /path/to/felucca-bsp --app-only instrument.elf
+fm1 unpack instrument.fwsc checked-app.bin
+```
+
+For XIP assets omit `--app-only`. Use the normal `--storage-seed` options
+for factory records. The CLI builds the Felucca loader from commit
+`1469240242ff4bd7a5d8b0fe4ea910cb3c894daa` for the exact last sector in
+`flash.bin`, including the seeded prefix. It checks the SRAM load address,
+both loader headers and the decompressed image CRC. The stock V15 boot area
+and VM descriptor support installation from V15. The packaged loader starts
+its writes at physical `0x4000`. The emulator `.bin` contains only application
+data, assets and any seeds.
+
+The loader uses Felucca's `ota-FM-1_900` identity for interrupted installs.
+Distribute the loader's MPL-2.0 source revision and the [BSP loader changes](src/package/hub/loader.patch)
+with the release or link to the corresponding sources.
+Include the V15 boot-area [notice](src/package/hub/NOTICE) and
+[Apache-2.0 license](src/package/hub/LICENSE-APACHE) with the release.
+
 ## Seed writable storage with factory defaults
 
 Link the firmware with `fm1-storage.x` and put the factory bytes in a file-only
@@ -209,7 +246,8 @@ command. [Board results and reproduction](../docs/usb-dma/stress.md) ·
 
 ## License
 
-Licensed under the [MIT License][mit].
+The CLI source is licensed under the [MIT License][mit]. The bundled stock
+boot area is Apache-2.0 and the changes to the Felucca loader are MPL-2.0.
 
 ### Contribution
 

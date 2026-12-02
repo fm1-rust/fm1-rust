@@ -11,11 +11,18 @@ if [[ -n "$archive" || "$package" == fm1 ]]; then
         -Zbuild-std-features=compiler-builtins-mem
 fi
 
+if [[ $package == fm1 ]]; then
+    export FM1_FELUCCA_BSP
+    FM1_FELUCCA_BSP=$(mktemp -d)
+    git -C "$FM1_FELUCCA_BSP" init --quiet
+    git -C "$FM1_FELUCCA_BSP" fetch --quiet --depth=1 https://github.com/hugelton/felucca-bsp.git 1469240242ff4bd7a5d8b0fe4ea910cb3c894daa
+fi
 for example in "$package"/examples/*.rs; do
     ./fm1/scripts/build-example.sh "$(basename "$example" .rs)"
 done
 
 if [[ $package == fm1 ]]; then
+    ./.github/scripts/test-hub-install.sh "$FM1_FELUCCA_BSP" "${FM1_OUT:-target/firmware}/firmware-update"
     # Cargo features unify. Enabling the probe dependency must leave an
     # ordinary image's reset path and SRAM layout intact.
     probe_check=$(mktemp -d)

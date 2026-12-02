@@ -4,7 +4,7 @@ description = "Board support for the M-VAVE FM-1 using embedded-hal"
 version = "0.2.2"
 edition = "2024"
 rust-version.workspace = true
-license = "MIT"
+license = "MIT AND MPL-2.0"
 repository = "https://github.com/fm1-rust/fm1-rust"
 keywords = ["embedded-hal", "fm1", "pi32v2"]
 categories = ["embedded", "hardware-support", "no-std"]
@@ -35,6 +35,7 @@ async-usb = ["dep:critical-section", "dep:embedded-hal-async"]
 audio = []
 cpu1-probe = []
 flash-storage = []
+firmware-update = ["flash-storage"]
 embedded-graphics = ["dep:embedded-graphics", "dep:mipidsi", "dep:oxstack-gfx"]
 usb-log = ["dep:heapless"]
 usb-audio-capture = ["usb-midi-copy"]
@@ -42,6 +43,10 @@ usb-dma-probe = []
 usb-midi-copy = []
 usb-dma-stress = ["usb-dma-probe"]
 usb-window-probe = ["usb-dma-probe"]
+
+[[example]]
+name = "firmware-update"
+required-features = ["firmware-update", "usb-midi-copy", "embedded-graphics"]
 
 [[example]]
 name = "flash-store"
