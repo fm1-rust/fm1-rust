@@ -1,0 +1,582 @@
+diff --git a/crates/fm1-soc/examples/stack-replay.rs b/crates/fm1-soc/examples/stack-replay.rs
+new file mode 100644
+index 0000000..f810ef2
+--- /dev/null
++++ b/crates/fm1-soc/examples/stack-replay.rs
+@@ -0,0 +1,178 @@
++//! Single-step the renderer in the normal dual-core scheduler. CPU0 may use the JIT.
++use fm1_core::Bus;
++use fm1_soc::{
++    machine::{Machine, Options},
++    periph,
++    stack_watch::StackWatch,
++    Action,
++};
++use std::{collections::HashSet, env, error::Error, fs};
++fn main() -> Result<(), Box<dyn Error>> {
++    let args: Vec<_> = env::args().skip(1).collect();
++    let [image, map, count] = &args[..] else {
++        return Err("usage: stack-replay IMAGE.bin MAP PART_COUNT".into());
++    };
++    let count: u32 = count.parse()?;
++    if !(2..=32).contains(&count) {
++        return Err("invalid instrument count".into());
++    }
++    let map = fs::read_to_string(map)?;
++    let mut words = map.split_whitespace().map(|w| u32::from_str_radix(w, 16));
++    let mut take = || {
++        words
++            .next()
++            .ok_or("missing symbol")?
++            .map_err(Box::<dyn Error>::from)
++    };
++    let start = take()?;
++    let worker = take()?;
++    let assign = take()?;
++    let stack = take()?..take()?;
++    let mailbox = take()?..take()?;
++    let native_mix = take()?;
++    let stores = words.collect::<Result<HashSet<_>, _>>()?;
++    if stores.is_empty() || stack.is_empty() || mailbox.is_empty() || mailbox.end > stack.start {
++        return Err("invalid ELF stack/store map".into());
++    }
++    let mut image_xip = vec![0; 0x120];
++    image_xip.extend_from_slice(&fs::read(image)?);
++    let mut machine = Machine::from_image(
++        image_xip,
++        start,
++        &Options {
++            jit: true,
++            ..Options::default()
++        },
++    );
++    machine.soc.stack_watch = Some(StackWatch::new(stack, mailbox, worker, assign, stores));
++    let paired = env::var_os("STACK_REPLAY_PAIRED").is_some();
++    if paired {
++        if native_mix == 0 {
++            return Err("ELF has no paired mixer".into());
++        }
++        // Supply the two values the production dispatch actually checks.
++        // This changes the simulated board identity; the ELF is unmodified.
++        machine.soc.stack_watch.as_mut().unwrap().native_mix = Some(native_mix);
++        if machine.soc.read32(0x00010200) != 0x6f01 {
++            return Err("model cannot select AC791N identity".into());
++        }
++        for (i, w) in [*b"AC79", *b"BLID", *b"fm1\0", [0; 4]]
++            .into_iter()
++            .enumerate()
++        {
++            machine
++                .soc
++                .write32(0x01c02040 + 4 * i as u32, u32::from_le_bytes(w));
++        }
++    }
++    let mut actions = Vec::new();
++    let mut key = |time, name, down| {
++        actions.push((
++            time,
++            Action::Key {
++                id: periph::key_id(name).unwrap(),
++                down,
++            },
++        ))
++    };
++    key(1550, "EDIT", true);
++    key(2350, "EDIT", false);
++    // Scanned keys span the assignment debounce and stay held through rendering.
++    for i in 0..count + 3 {
++        let t = 2700 + u64::from(i) * 550;
++        for n in ["n4", "n8", "n11", "n15"] {
++            key(t + 280, n, true);
++            key(t + 450, n, false);
++        }
++    }
++    for i in 0..count + 3 {
++        let t = 2700 + u64::from(i) * 550;
++        actions.push((
++            t,
++            Action::Enc {
++                enc: periph::enc_id("PRESETS").unwrap(),
++                clicks: 1,
++            },
++        ));
++    }
++    // Exercise the reported direct Wavetable (6) to Super Saw (5) transition
++    // as well. Wait for a full circuit, then select by observed assignment.
++    actions.sort_by_key(|(ms, _)| *ms);
++    for (ms, action) in actions {
++        let at = machine.soc.periph.cycle_of_ms(ms);
++        machine.soc.periph.script.push_back((at, action));
++    }
++    let stop = 3000 + u64::from(count + 3) * 550;
++    fn run_to(machine: &mut Machine, ms: u64) -> Result<(), String> {
++        while machine.soc.periph.ms() < ms {
++            machine.run(100_000)?;
++            if machine.soc.resets != 0 {
++                return Err("unexpected chip reset".into());
++            }
++        }
++        Ok(())
++    }
++    run_to(&mut machine, stop)?;
++    if machine
++        .soc
++        .stack_watch
++        .as_ref()
++        .unwrap()
++        .assignments
++        .is_empty()
++    {
++        return Err(format!("no CPU1 assignment after the panel sweep, CPU0 PC {:#010x}, CPU1 PC {:?}, worker entered {}, paired mixer entered {}",
++            machine.cpu.pc, machine.cpu1.as_ref().map(|c| format!("{:#010x}", c.pc)),
++            machine.soc.stack_watch.as_ref().unwrap().active,
++            machine.soc.stack_watch.as_ref().unwrap().native_seen).into());
++    }
++    let turn = |m: &mut Machine, clicks: i32| -> Result<(), String> {
++        let t = m.soc.periph.ms() + 5;
++        let at = m.soc.periph.cycle_of_ms(t);
++        m.soc.periph.script.push_back((
++            at,
++            Action::Enc {
++                enc: periph::enc_id("PRESETS").unwrap(),
++                clicks,
++            },
++        ));
++        run_to(m, t + 500)
++    };
++    for _ in 0..count {
++        if machine.soc.stack_watch.as_ref().unwrap().assignments.last() == Some(&6) {
++            break;
++        }
++        turn(&mut machine, 1)?;
++    }
++    let cycle = &machine.soc.stack_watch.as_ref().unwrap().assignments;
++    // Use adjacent observed part IDs in display order to compute the reverse turn.
++    let distance = cycle
++        .windows(count as usize)
++        .find_map(|window| {
++            if window.last() != Some(&6) {
++                return None;
++            }
++            let pos = window.iter().position(|&p| p == 5)?;
++            Some((window.len() - 1 - pos) as i32)
++        })
++        .ok_or("did not reach Wavetable after Super Saw in the panel sweep")?;
++    turn(&mut machine, -distance)?;
++    let watch = machine.soc.stack_watch.as_ref().unwrap();
++    if paired && !watch.native_seen {
++        return Err("paired mixer never executed".into());
++    }
++    if !watch.active
++        || watch.parts.len() != count as usize
++        || !(0..count).all(|p| watch.parts.contains(&p))
++        || !watch.assignments.ends_with(&[6, 5])
++    {
++        return Err(format!("incomplete assignment coverage: {:?}", watch.assignments).into());
++    }
++    println!(
++        "{} parts, Wavetable -> Super Saw, minimum SP {:#010x}, {} bytes free",
++        watch.parts.len(),
++        watch.minimum,
++        watch.minimum - watch.stack.start
++    );
++    Ok(())
++}
+diff --git a/crates/fm1-soc/examples/verify-survey.rs b/crates/fm1-soc/examples/verify-survey.rs
+new file mode 100644
+index 0000000..ab2d692
+--- /dev/null
++++ b/crates/fm1-soc/examples/verify-survey.rs
+@@ -0,0 +1,144 @@
++//! Exercise the stack survey in the stock model, which stores the limit words
++//! but has no stack enforcement. The expected outcome is visible overflow.
++use fm1_core::Bus;
++use fm1_soc::{
++    machine::{Machine, Options},
++    periph::key_id,
++    Action,
++};
++use std::{env, error::Error, fs};
++
++const JOURNAL: u32 = 0x01c7c000;
++const READY: u32 = 0x917c43ac;
++const FLOOR: u32 = 0x01c7f200;
++const TOP: u32 = FLOOR + 256;
++
++fn boot(image: Vec<u8>) -> Machine {
++    Machine::from_image(
++        image,
++        0x02000120,
++        &Options {
++            jit: true,
++            ..Options::default()
++        },
++    )
++}
++
++// The model cannot deliver a silicon stack fault. Seed the same retained
++// sample CPU0 reads after a reset and let the firmware classify it.
++fn check_retained_causes(image: &[u8]) -> Result<(), Box<dyn Error>> {
++    const SAMPLE: u32 = 0x01c7d600;
++    const ARENA: u32 = 0x01c7d800;
++    const MAGIC: u32 = 0x53544b36;
++    const ARMED: u32 = 0x43be908f;
++    const CASE: u32 = 3; // CPU0 USP, single predecrement push
++    const ROW: u32 = JOURNAL + 32 + CASE * 104;
++    for (end, cause, status) in [(1, 0, 0), (2, 8, 0), (2, 9, 1), (2, 1, 1), (1, 8, 1)] {
++        let mut m = boot(image.to_vec());
++        for (i, v) in [MAGIC, !MAGIC, CASE, !CASE, ARMED, !ARMED]
++            .into_iter()
++            .enumerate()
++        {
++            m.soc.write32(JOURNAL + 4 * i as u32, v);
++        }
++        for a in (ARENA..ARENA + 8192).step_by(4) {
++            m.soc.write32(a, 0xa55ac33c ^ a);
++        }
++        for (i, v) in [CASE, 0, 1, end, 0, cause].into_iter().enumerate() {
++            m.soc.write32(SAMPLE + 4 * i as u32, v);
++        }
++        m.soc.write32(SAMPLE + 40, if end == 1 { 16 } else { 0 });
++        m.soc.write32(FLOOR - 4, 0x13579bdf);
++        for _ in 0..500 {
++            m.run(20_000)?;
++            if m.soc.read32(JOURNAL + 8) > CASE {
++                break;
++            }
++        }
++        if m.soc.read32(JOURNAL + 8) <= CASE
++            || m.soc.read32(ROW + 12) != end
++            || m.soc.read32(ROW + 20) != cause
++            || m.soc.read32(ROW + 76) != 1
++            || m.soc.read32(ROW + 96) != status
++        {
++            return Err(format!("retained trial with end={end} EMU_MSG={cause:#x} expected status {status} and one outside word").into());
++        }
++    }
++    Ok(())
++}
++
++fn main() -> Result<(), Box<dyn Error>> {
++    let path = env::args_os().nth(1).ok_or("supply stack-test.bin")?;
++    let mut image = vec![0; 0x120];
++    image.extend_from_slice(&fs::read(path)?);
++    check_retained_causes(&image)?;
++    let mut m = boot(image);
++    for (ms, down) in [(350, true), (550, false)] {
++        let at = m.soc.periph.cycle_of_ms(ms);
++        m.soc.periph.script.push_back((
++            at,
++            Action::Key {
++                id: key_id("REC").unwrap(),
++                down,
++            },
++        ));
++    }
++    // Bound the run even if no reset occurs or the firmware loses its cursor.
++    for _ in 0..200_000 {
++        m.run(200_000)?;
++        if m.soc.read32(JOURNAL + 8) == 52 && m.soc.read32(JOURNAL + 16) == READY {
++            // Relative to FLOOR, the split prologue leaves SP at -6396.
++            // A nine-word save then reaches -6432 and ends at -6396.
++            let expected = [
++                (0, 9, Some(FLOOR - 6432)),
++                (1, 0, Some(FLOOR)),
++                (0, 0, None),
++                (0, 1, Some(FLOOR - 4)),
++                (4, 5, Some(FLOOR - 20)),
++                (0, 9, Some(FLOOR - 6432)),
++                (0, 1, Some(FLOOR - 6396)),
++                (0, 1, Some(FLOOR - 4)),
++                (0, 0, None),
++                (0, 0, None),
++                (0, 1, Some(TOP)),
++                (0, 1, Some(FLOOR - 4)),
++                (0, 0, None),
++            ];
++            for seq in 0..52 {
++                // stack-test/survey.c, fixed 32-byte header and 104-byte rows.
++                let base = JOURNAL + 32 + 104 * seq;
++                let (inside, outside, first) = expected[(seq % 13) as usize];
++                let mut read = |offset| m.soc.read32(base + offset);
++                if read(0) != seq % 13
++                    || read(4) != seq / 13
++                    || read(8) != 1
++                    || read(12) != 1
++                    || read(16) != seq / 26
++                    || read(20) != 0
++                    || read(40) != 16
++                    || read(72) != inside
++                    || read(76) != outside
++                    || read(80) != first.unwrap_or(u32::MAX)
++                    || read(96) != 0
++                {
++                    return Err(format!(
++                        "trial {seq}: kind {} msg {} inside {} outside {} first {:#x} status {}",
++                        read(12),
++                        read(20),
++                        read(72),
++                        read(76),
++                        read(80),
++                        read(96)
++                    )
++                    .into());
++                }
++            }
++            println!("52 observations matched the model with suppression absent");
++            return Ok(());
++        }
++        if m.soc.resets > 60 || (m.soc.resets == 0 && m.soc.periph.ms() > 4000) {
++            return Err("survey failed to progress".into());
++        }
++    }
++    Err("survey exceeded replay budget".into())
++}
+diff --git a/crates/fm1-soc/src/lib.rs b/crates/fm1-soc/src/lib.rs
+index 2ab57f5..b9816f2 100644
+--- a/crates/fm1-soc/src/lib.rs
++++ b/crates/fm1-soc/src/lib.rs
+@@ -26,6 +26,7 @@
+ use fm1_core::Bus;
+
+ pub mod script;
++pub mod stack_watch;
+ pub mod flaky;
+ pub mod hwdsp;
+ pub mod hweq;
+@@ -254,6 +255,8 @@ impl Board {
+
+ /// The SoC bus: XIP flash + data RAM + modeled peripherals + a logged stub.
+ pub struct Soc {
++    /// Optional CPU1 instruction and store observer for final-binary stack tests.
++    pub stack_watch: Option<stack_watch::StackWatch>,
+     pub board: Board,
+     /// The FM-1's flash part (its JEDEC id; `set_flash_part`): the stock Puya unless asked.
+     pub flash_part: spiflash::FlashPart,
+@@ -524,6 +527,7 @@ impl Soc {
+     /// `ram_size` in bytes; `xip` = the app binary mapped at XIP_BASE.
+     pub fn new(ram_size: usize, xip: Vec<u8>) -> Self {
+         let mut soc = Self {
++            stack_watch: None,
+             board: Board::Fm1,
+             flash_part: spiflash::FlashPart::P25q80,
+             bt_window: BT_WINDOW_BASE,
+@@ -1338,6 +1342,11 @@ impl Bus for Soc {
+ impl Soc {
+     #[inline(never)]
+     fn read32_slow(&mut self, addr: u32) -> u32 {
++        // Only the explicitly requested paired-kernel replay supplies this
++        // read-only chip identity. All other runs retain the normal model.
++        if addr == 0x10200 && self.stack_watch.as_ref().is_some_and(|w| w.native_mix.is_some()) {
++            return 0x6f01;
++        }
+         match self.region(addr) {
+             Region::Xip => {
+                 let o = (addr - XIP_BASE) as usize;
+diff --git a/crates/fm1-soc/src/machine.rs b/crates/fm1-soc/src/machine.rs
+index 2d8d6fe..c7d662e 100644
+--- a/crates/fm1-soc/src/machine.rs
++++ b/crates/fm1-soc/src/machine.rs
+@@ -73,14 +73,17 @@ impl Bus for Core1Bus<'_> {
+         self.soc.fetch32(a)
+     }
+     fn write8(&mut self, a: u32, v: u8) {
++        if let Some(w) = &mut self.soc.stack_watch { w.store(a, 1); }
+         self.soc.write8(a, v);
+         self.stop_at_reset();
+     }
+     fn write16(&mut self, a: u32, v: u16) {
++        if let Some(w) = &mut self.soc.stack_watch { w.store(a, 2); }
+         self.soc.write16(a, v);
+         self.stop_at_reset();
+     }
+     fn write32(&mut self, a: u32, v: u32) {
++        if let Some(w) = &mut self.soc.stack_watch { w.store(a, 4); }
+         self.soc.write32(a, v);
+         self.stop_at_reset();
+     }
+@@ -760,7 +763,8 @@ fn run_cpu1_in(c1: &mut Cpu, soc: &mut Soc, cycles: u64, probe: (u32, [u32; 16],
+         // while core 1 runs), or with `probing` or `left` spent. The same calls, checked at the
+         // same points. (Melodee 1.4.5's core 1 polls in most slices, about 22 blocks a pass; a
+         // call each was 12% of a Pixel 7 Pro's time.)
+-        let stretch = probing > 0 && irq.is_none() && c1.jit_on && c1.stop_checks;
++        let watching = soc.stack_watch.is_some();
++        let stretch = !watching && probing > 0 && irq.is_none() && c1.jit_on && c1.stop_checks;
+         let busy = if probing > 0 { 0 } else { left.min(if matches!(until, Some(Wait::Byte(_))) { SPIN_CALL } else { 256 }) };
+         // (a stretch: its last call may end up to `STRETCH_ROOM` past what is left, and its ticks
+         // never run out)
+@@ -769,12 +773,19 @@ fn run_cpu1_in(c1: &mut Cpu, soc: &mut Soc, cycles: u64, probe: (u32, [u32; 16],
+         let mut bus = Core1Bus { soc: &mut *soc, budget: budget0, until, spent: 0 };
+         // (probing: the block at pc, to its last instruction or to where the probe began if that
+         // lies inside it, whether it runs compiled or not)
+-        let chunk = if stretch || probing == 0 { span } else { c1.block_len_to(&mut bus, probe.0).max(1) as u64 };
++        let chunk = if watching { 1 } else if stretch || probing == 0 { span } else { c1.block_len_to(&mut bus, probe.0).max(1) as u64 };
+         if stretch {
+             c1.stop_pc = probe.0;
+             c1.stop_io = 0;
+         }
+-        let k = c1.run_fast(&mut bus, chunk as u32);
++        let k = if watching {
++            bus.soc.stack_watch.as_mut().unwrap().before(c1)?;
++            c1.step(&mut bus).map_err(|e| format!("cpu1: {e:?} at {:#010x}", c1.pc))?;
++            bus.soc.stack_watch.as_mut().unwrap().after(c1)?;
++            Ok((1, false))
++        } else {
++            c1.run_fast(&mut bus, chunk as u32)
++        };
+         c1.stop_pc = 0;
+         let k = match k {
+             Ok((0, _)) => {
+diff --git a/crates/fm1-soc/src/stack_watch.rs b/crates/fm1-soc/src/stack_watch.rs
+new file mode 100644
+index 0000000..3103894
+--- /dev/null
++++ b/crates/fm1-soc/src/stack_watch.rs
+@@ -0,0 +1,147 @@
++//! Observe CPU1 retiring instructions without changing device memory or delivering an exception.
++use fm1_core::Cpu;
++use std::{
++    collections::{BTreeSet, HashSet},
++    ops::Range,
++};
++
++pub struct StackWatch {
++    pub stack: Range<u32>,
++    pub mailbox: Range<u32>,
++    pub entry: u32,
++    pub assign: u32,
++    pub minimum: u32,
++    pub assignments: Vec<u32>,
++    pub parts: BTreeSet<u32>,
++    pub active: bool,
++    pub native_mix: Option<u32>,
++    pub native_seen: bool,
++    pub stack_stores: HashSet<u32>,
++    pc: u32,
++    bad_store: Option<(u32, u32)>,
++}
++impl StackWatch {
++    pub fn new(
++        stack: Range<u32>,
++        mailbox: Range<u32>,
++        entry: u32,
++        assign: u32,
++        stores: HashSet<u32>,
++    ) -> Self {
++        Self {
++            minimum: stack.end,
++            stack,
++            mailbox,
++            entry,
++            assign,
++            active: false,
++            native_mix: None,
++            native_seen: false,
++            stack_stores: stores,
++            pc: 0,
++            bad_store: None,
++            assignments: Vec::new(),
++            parts: BTreeSet::new(),
++        }
++    }
++    pub(crate) fn before(&mut self, c: &Cpu) -> Result<(), String> {
++        self.pc = c.pc;
++        if c.pc == self.entry {
++            self.active = true;
++        }
++        if !self.active {
++            return Ok(());
++        }
++        if !c.user {
++            return Err(format!(
++                "CPU1 renderer entered supervisor mode at {:#010x}",
++                c.pc
++            ));
++        }
++        if Some(c.pc) == self.native_mix && !self.native_seen {
++            eprintln!("CPU1 entered the paired mixer at {:#010x}", c.pc);
++            self.native_seen = true;
++        }
++        if c.pc == self.assign {
++            let part = c.regs[1] & 255;
++            self.parts.insert(part);
++            self.assignments.push(part);
++            eprintln!("CPU1 Node::assign part={part} sp={:#010x}", c.sp);
++        }
++        self.check_sp(c.sp)
++    }
++    fn check_sp(&mut self, sp: u32) -> Result<(), String> {
++        self.minimum = self.minimum.min(sp);
++        if sp & 3 != 0 || sp < self.stack.start || sp > self.stack.end {
++            return Err(format!(
++                "CPU1 pc={:#010x} sp={sp:#010x} stack={:#010x}..{:#010x}",
++                self.pc, self.stack.start, self.stack.end
++            ));
++        }
++        Ok(())
++    }
++    pub(crate) fn store(&mut self, a: u32, bytes: u32) {
++        if self.active
++            && a < self.mailbox.end
++            && a.saturating_add(bytes) > self.mailbox.start
++            && self.stack_stores.contains(&self.pc)
++            && self.bad_store.is_none()
++        {
++            self.bad_store = Some((a, bytes));
++        }
++    }
++    pub(crate) fn after(&mut self, c: &Cpu) -> Result<(), String> {
++        if let Some((a, bytes)) = self.bad_store {
++            return Err(format!(
++                "CPU1 stack store pc={:#010x} address={a:#010x} width={bytes} sp={:#010x}",
++                self.pc, c.sp
++            ));
++        }
++        if self.active {
++            self.check_sp(c.sp)?;
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn fixture() -> (StackWatch, Cpu) {
++        let mut cpu = Cpu::new(0x8000);
++        cpu.user = true;
++        cpu.sp = 0x3000;
++        let watch = StackWatch::new(
++            0x2000..0x3000,
++            0x1800..0x2000,
++            cpu.pc,
++            0x8010,
++            HashSet::from([0x8000]),
++        );
++        (watch, cpu)
++    }
++
++    #[test]
++    fn crossing_store_is_detected_with_legal_sp() {
++        let (mut watch, cpu) = fixture();
++        watch.before(&cpu).unwrap();
++        watch.store(0x17ff, 2);
++        assert!(watch.after(&cpu).unwrap_err().contains("width=2"));
++    }
++
++    #[test]
++    fn empty_top_and_mailbox_traffic_are_legal_but_out_of_range_sp_fails() {
++        let (mut watch, mut cpu) = fixture();
++        watch.before(&cpu).unwrap();
++        watch.store(0x2000, 4);
++        watch.after(&cpu).unwrap();
++        cpu.pc += 2; // ordinary GPR store, not a stack-store instruction
++        cpu.sp = watch.stack.start;
++        watch.before(&cpu).unwrap();
++        watch.store(0x1ffc, 4);
++        watch.after(&cpu).unwrap();
++        cpu.sp -= 4;
++        assert!(watch.after(&cpu).is_err());
++    }
++}

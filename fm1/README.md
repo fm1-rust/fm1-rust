@@ -613,6 +613,12 @@ and restores the vectors, divider, PC limits and top-RAM protection before
 initializing the board. Both 1 KiB peer stacks and the two 32-byte mailbox
 lines belong to the probe for the lifetime of the image.
 
+Persistent workers can place the user stack at ROM entry using the BSP's
+[CPU1 stack monitor](runtime/CPU1-STACK.md). A single push below the stack
+floor changed memory and raised an exception on both cores of a physical FM-1.
+The BSP uses the monitor for fault reporting. See the
+[hardware results](../docs/cpu1-stack-qualification.md#fm-1-hardware-result).
+
 The CPU1 diagnostics explicitly link the probe startup archive. In the
 one-shot image, all Rust on CPU1 is the
 integer function in `examples/cpu1-probe.rs`. It has no access path to

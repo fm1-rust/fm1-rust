@@ -22,14 +22,19 @@ typedef uint32_t u32;
 #define HOLD          (1u << 1)
 #define RUN           (1u << 3)
 
-extern void fm1_cpu1_entry(void), fm1_cpu1_probe_exception(void);
+extern void __fm1_cpu1_boot_entry(void), __fm1_cpu1_boot_exception(void);
+/* Only the opt-in linker script extracts the stack monitor from the archive. */
+extern void __fm1_cpu1_limits_save(void), __fm1_cpu1_limits_restore(void);
+extern u32 __fm1_cpu1_stack_cause(void);
+u32 fm1_cpu1_no_stack_cause(void) { return 0; }
+void fm1_cpu1_no_limits(void) {}
 extern void fm1_cpu1_seed(u32 challenge);
 extern u32 fm1_cpu1_reply(void);
 /* The peer publishes these immutable context samples before its first reply. */
 extern const volatile struct {
     u32 reply, core, usp, sp, ssp;
 } fm1_cpu1_response;
-extern const unsigned char fm1_cpu1_ustack_top[], fm1_cpu1_sstack_top[];
+extern const unsigned char __fm1_cpu1_boot_usp[], fm1_cpu1_sstack_top[];
 
 static inline void sync(void) { __asm__ volatile("csync" ::: "memory"); }
 
@@ -46,7 +51,8 @@ static u32 saved_vector, initial_causes;
 
 u32 fm1_cpu1_probe_healthy(void) {
     u32 reply = atomic_load_explicit(&fm1_cpu1_live_reply, memory_order_relaxed);
-    return reply && fm1_cpu1_reply() == reply && !(DBG_MSG & ~initial_causes);
+    return reply && fm1_cpu1_reply() == reply && !(DBG_MSG & ~initial_causes) &&
+           !__fm1_cpu1_stack_cause();
 }
 
 void fm1_cpu1_probe_stop(void) {
@@ -54,6 +60,7 @@ void fm1_cpu1_probe_stop(void) {
     __asm__ volatile("%0 = icfg\n\tcli\n\tcsync" : "=r"(icfg) :: "memory");
     if (atomic_load_explicit(&fm1_cpu1_live_reply, memory_order_relaxed)) {
         fm1_cpu1_hold();
+        __fm1_cpu1_limits_restore();
         u32 access = DBG_WR_EN & 1u;
         fm1_cpu1_debug_access(1);
         u32 protection = C0_WR_LIMIT;
@@ -70,7 +77,7 @@ void fm1_cpu1_probe_stop(void) {
 }
 
 static int context_ok(void) {
-    u32 user = (u32)(uintptr_t)fm1_cpu1_ustack_top;
+    u32 user = (u32)(uintptr_t)__fm1_cpu1_boot_usp;
     return fm1_cpu1_response.core == 1 && fm1_cpu1_response.usp == user &&
            fm1_cpu1_response.sp == user &&
            fm1_cpu1_response.ssp == (u32)(uintptr_t)fm1_cpu1_sstack_top;
@@ -102,13 +109,14 @@ u32 fm1_cpu1_probe_run(u32 persistent) {
     sync();
     u32 vector = EXCEPTION, entry = BOOT_PC, divider = SYS_DIV;
     u32 previous_causes = DBG_MSG;
-    EXCEPTION = (u32)(uintptr_t)fm1_cpu1_probe_exception;
-    BOOT_PC = (u32)(uintptr_t)fm1_cpu1_entry;
+    EXCEPTION = (u32)(uintptr_t)__fm1_cpu1_boot_exception;
+    BOOT_PC = (u32)(uintptr_t)__fm1_cpu1_boot_entry;
     /* Rotating bit 24 into bit 31 keeps valid replies disjoint from all
        status codes. Every challenge bit participates in the comparison. */
     u32 challenge = (T4_CNT ^ 0x79100000u) | (1u << 24);
     u32 expected = ((challenge << 7) | (challenge >> 25)) ^ 0xac791u;
     fm1_cpu1_seed(challenge);
+    __fm1_cpu1_limits_save();
     SYS_DIV = divider | 8u;
     sync();
     C1_CON |= RUN;
@@ -124,13 +132,15 @@ u32 fm1_cpu1_probe_run(u32 persistent) {
     }
     sync(); /* acquire the context samples published before reply */
     u32 faults = DBG_MSG & ~previous_causes;
-    int keep = persistent && !faults && reply == expected && context_ok();
+    u32 stack_fault = __fm1_cpu1_stack_cause();
+    int keep = persistent && !faults && !stack_fault && reply == expected && context_ok();
     if (keep) {
         atomic_store_explicit(&fm1_cpu1_live_reply, expected, memory_order_release);
         saved_vector = vector;
         initial_causes = previous_causes;
     } else {
         fm1_cpu1_hold();
+        __fm1_cpu1_limits_restore();
     }
     /* The ROM ran with access to the debug box. Reopen it before restoring
        protected state, even if the boot path changed the write-enable bit. */
@@ -150,7 +160,7 @@ u32 fm1_cpu1_probe_run(u32 persistent) {
     sync();
     fm1_cpu1_debug_access(access);
     T4_CON = 0x4000;
-    if (faults || (keep && !fm1_cpu1_probe_healthy())) {
+    if (faults || stack_fault || (keep && !fm1_cpu1_probe_healthy())) {
         fm1_cpu1_probe_stop();
         return 4;
     }
