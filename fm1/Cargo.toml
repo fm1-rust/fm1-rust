@@ -1,7 +1,7 @@
 [package]
 name = "fm1"
 description = "Board support for the M-VAVE FM-1 using embedded-hal"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT AND MPL-2.0"

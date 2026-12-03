@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.4 (2026-12-02)
+
+### Added
+
+- Add the opt-in `fm1-cpu1-stack.x` linker script for CPU1 workers. The BSP
+  installs the application's user stack and its own supervisor stack, verifies
+  both sets of bounds before entering user mode, and records faults in SRAM
+  without using the faulting stack.
+- Add the `stack-test` example and `cpu1-stack-test` feature. On the FM-1,
+  a single push at the stack floor changed the adjacent word and raised a
+  stack exception. A worker must still fit its allocated stack.
+
 ## 0.2.3 (2026-12-01)
 
 ### Added
