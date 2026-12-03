@@ -37,3 +37,11 @@ SECTIONS {
 /* Reserve 8 KiB each for the supervisor and application stacks. */
 ASSERT(__fm1_statics_end <= __sstack_top - 0x2000, "FM-1 statics overlap reserved stacks")
 ASSERT(__fm1_image_entry == ORIGIN(flash), "FM-1 reset entry must be first in flash")
+
+/* A worker image can select a BSP-managed user stack with fm1-cpu1-stack.x. */
+PROVIDE(__fm1_cpu1_boot_entry = fm1_cpu1_entry);
+PROVIDE(__fm1_cpu1_boot_exception = fm1_cpu1_probe_exception);
+PROVIDE(__fm1_cpu1_boot_usp = fm1_cpu1_ustack_top);
+PROVIDE(__fm1_cpu1_limits_save = fm1_cpu1_no_limits);
+PROVIDE(__fm1_cpu1_limits_restore = fm1_cpu1_no_limits);
+PROVIDE(__fm1_cpu1_stack_cause = fm1_cpu1_no_stack_cause);

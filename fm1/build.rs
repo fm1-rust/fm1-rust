@@ -17,7 +17,9 @@ fn archive(bin: &Path, out: &Path, name: &str, files: &[&str]) -> std::io::Resul
     let mut ar = Command::new(bin.join("llvm-ar"));
     ar.arg("crs").arg(&archive);
     for file in files {
-        let object = out.join(file).with_extension("o");
+        let object = out
+            .join(Path::new(file).file_name().expect("runtime file"))
+            .with_extension("o");
         let mut cc = Command::new(bin.join("clang"));
         if *file == "storage.c" && env::var_os("CARGO_FEATURE_FIRMWARE_UPDATE").is_some() {
             cc.arg("-DFM1_FIRMWARE_UPDATE");
@@ -106,9 +108,25 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
             &bin,
             &out,
             "libfm1_cpu1_probe.a",
-            &["cpu1_entry.S", "cpu1_probe.c", "cpu1_audio.c"],
+            &[
+                "cpu1_entry.S",
+                "cpu1_probe.c",
+                "cpu1_audio.c",
+                "cpu1_stack.S",
+                "cpu1_limits.c",
+            ],
         )?;
     }
+    if env::var_os("CARGO_FEATURE_CPU1_STACK_TEST").is_some() {
+        archive(
+            &bin,
+            &out,
+            "libfm1_stack_test.a",
+            &["stack-test/trial.S", "stack-test/survey.c"],
+        )?;
+        fs::copy("runtime/stack-test/stack-test.x", out.join("stack-test.x"))?;
+    }
+    fs::copy("runtime/fm1-cpu1-stack.x", out.join("fm1-cpu1-stack.x"))?;
     fs::copy("runtime/fm1.ld", out.join("fm1.ld"))?;
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=fm1_rt");

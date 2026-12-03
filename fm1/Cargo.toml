@@ -34,6 +34,7 @@ async-display = ["dep:critical-section", "dep:embedded-hal-async"]
 async-usb = ["dep:critical-section", "dep:embedded-hal-async"]
 audio = []
 cpu1-probe = []
+cpu1-stack-test = ["cpu1-probe", "embedded-graphics", "dep:heapless"]
 flash-storage = []
 firmware-update = ["flash-storage"]
 embedded-graphics = ["dep:embedded-graphics", "dep:mipidsi", "dep:oxstack-gfx"]
@@ -63,6 +64,10 @@ required-features = ["usb-window-probe", "embedded-graphics"]
 [[example]]
 name = "usb-audio"
 required-features = ["audio", "usb-audio-capture"]
+
+[[example]]
+name = "stack-test"
+required-features = ["cpu1-stack-test"]
 
 [[example]]
 name = "cpu1-probe"

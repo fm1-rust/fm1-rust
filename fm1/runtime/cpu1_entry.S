@@ -49,6 +49,8 @@ fm1_cpu1_entry:
 	usp = fm1_cpu1_ustack_top
 	sp = fm1_cpu1_sstack_top
 	ssp = fm1_cpu1_sstack_top
+	.globl fm1_cpu1_enter_user
+fm1_cpu1_enter_user:
 	reti = .Luser
 	rti
 .Luser:
@@ -66,7 +68,7 @@ fm1_cpu1_entry:
 	[r1+16] = r5
 	r0 = 1
 	if (r2 != r0) goto .Lbad_context
-	r0 = fm1_cpu1_ustack_top
+	r0 = __fm1_cpu1_boot_usp
 	if (r3 != r0) goto .Lbad_context
 	if (r4 != r0) goto .Lbad_context
 	r0 = fm1_cpu1_sstack_top
@@ -77,6 +79,8 @@ fm1_cpu1_entry:
 	goto .Lpublish
 .Lbad_context:
 	r0 = 2
+	.globl fm1_cpu1_publish_and_park
+fm1_cpu1_publish_and_park:
 .Lpublish:
 	csync
 	r1 = fm1_cpu1_response
@@ -117,6 +121,8 @@ fm1_cpu1_response:
 	.space 1024
 	.globl fm1_cpu1_ustack_top
 fm1_cpu1_ustack_top:
+	.globl fm1_cpu1_sstack_bottom
+fm1_cpu1_sstack_bottom:
 	.space 1024
 	.globl fm1_cpu1_sstack_top
 fm1_cpu1_sstack_top:
