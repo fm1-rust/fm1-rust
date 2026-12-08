@@ -116,7 +116,7 @@ for the upstream sources and credits.
 [fm1-rticx-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-rticx.yml/badge.svg?branch=main&event=push
 [fm1-rticx-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-rticx.yml
 [example-tour]: fm1-rticx/README.md#example-tour
-[wavegraph]: https://github.com/fm1-rust/wavegraph
+[wavegraph]: https://github.com/wavegraph-audio/wavegraph
 [pi32v2-version]: https://img.shields.io/crates/v/rticx-pi32v2?logo=rust
 [pi32v2-crate]: https://crates.io/crates/rticx-pi32v2
 [pi32v2-docs-badge]: https://docs.rs/rticx-pi32v2/badge.svg

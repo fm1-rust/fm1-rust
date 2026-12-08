@@ -110,7 +110,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [chat-link]: https://discord.gg/2yUMXqcHpk
 [board]: https://docs.rs/fm1-rticx/
 [cpu1-probe]: https://github.com/fm1-rust/fm1-rust/blob/c4717283bff5f1fabfaf7887fc62e90aba24c882/fm1-rticx/README.md#persistent-cpu1-audio-probe
-[wavegraph-worker]: https://github.com/fm1-rust/wavegraph/blob/0e3e6adc225ce6337518053fa8ceeff0ed344525/wavegraph-fm1/README.md#the-cpu1-render-worker
+[wavegraph-worker]: https://github.com/wavegraph-audio/wavegraph/blob/0e3e6adc225ce6337518053fa8ceeff0ed344525/wavegraph-fm1/README.md#the-cpu1-render-worker
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/rticx-pi32v2/LICENSE
 [nesting]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/hw/fm1-2026-10-24-app3
 [abi]: https://github.com/jvitkauskas/pi32v2-isa/blob/701a76faf103d1889d9bdf67987b872899c27257/docs/ABI.md
