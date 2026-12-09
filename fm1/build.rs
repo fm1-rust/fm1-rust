@@ -16,6 +16,7 @@ fn archive(bin: &Path, out: &Path, name: &str, files: &[&str]) -> std::io::Resul
     let archive = out.join(name);
     let mut ar = Command::new(bin.join("llvm-ar"));
     ar.arg("crs").arg(&archive);
+    let optimize_for_size = matches!(env::var("OPT_LEVEL").as_deref(), Ok("s" | "z"));
     for file in files {
         let object = out
             .join(Path::new(file).file_name().expect("runtime file"))
@@ -27,14 +28,14 @@ fn archive(bin: &Path, out: &Path, name: &str, files: &[&str]) -> std::io::Resul
         if *file == "update.c" {
             cc.arg("-include").arg(out.join("fm1-product.h"));
         }
+        if optimize_for_size && file.ends_with(".c") {
+            // Let the firmware linker discard unused C functions and statics.
+            cc.args(["-Os", "-ffunction-sections", "-fdata-sections"]);
+        } else {
+            cc.arg("-O2");
+        }
         run(cc
-            .args([
-                "--target=pi32v2",
-                "-mcpu=ac791n",
-                "-O2",
-                "-ffreestanding",
-                "-c",
-            ])
+            .args(["--target=pi32v2", "-mcpu=ac791n", "-ffreestanding", "-c"])
             .arg(PathBuf::from("runtime").join(file))
             .arg("-o")
             .arg(&object))?;
