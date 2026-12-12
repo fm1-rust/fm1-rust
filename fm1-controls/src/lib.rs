@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+mod tap_hold;
+
 use core::{
     cell::RefCell,
     future::poll_fn,
@@ -11,6 +13,7 @@ use critical_section::Mutex;
 pub use fm1::panel::*;
 use heapless::Deque;
 pub use rtic_sync::channel::{ReceiveError, TrySendError};
+pub use tap_hold::{Gesture, TapHold};
 
 /// One completed panel sweep and its position relative to any lost input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -30,6 +30,53 @@ The [`rticx-controls` example][example] uses eight slots, about 8.8 ms of
 sweeps from an empty queue at the standard scan rate. Hold HOME to see timing
 and drops.
 
+## Taps, holds, and modifiers
+
+Use one `TapHold` per switch. A short press produces a tap on release. Holding
+the switch through the threshold produces one hold and consumes the release.
+Use `Some(())` for a fixed target, or pass the current page or channel so a
+press cannot carry over to a different control. Passing `None` makes a new
+press act immediately as a tap.
+
+For queued scans, `update_queued` measures time from capture and cancels any
+pending gesture after dropped sweeps. At 24 MHz, 600 ms is 14,400,000 cycles.
+
+```rust
+use fm1_controls::{Button, Gesture, QueuedScan, TapHold};
+
+fn select(sel: &mut TapHold<u8>, frame: &QueuedScan, channel: u8) -> Option<Gesture> {
+    sel.update_queued(Some(channel), Button::Sel, frame)
+}
+
+let mut sel = TapHold::new(14_400_000);
+# let frame = QueuedScan { scan: Default::default(), captured_at: 0, missed_before: 0 };
+# assert_eq!(select(&mut sel, &frame, 1), None);
+```
+
+For direct scans, pass the switch, scan, and wrapping timestamp to
+`update_scan`. Here an encoder turn while GLO is down activates the modifier
+immediately, even on the first sweep. Otherwise, the hold threshold is
+35 ticks at 100 Hz.
+
+```rust
+use fm1_controls::{Button, Gesture, Scan, TapHold};
+
+fn mixer(glo: &mut TapHold, scan: &Scan, tick: u32) -> (bool, bool) {
+    let action = glo.update_scan(Some(()), Button::Glo, scan, tick);
+    if scan.any_encoder_turned() {
+        glo.activate();
+    }
+    (action == Some(Gesture::Tap), glo.is_held())
+}
+
+let mut glo = TapHold::new(35);
+# assert_eq!(mixer(&mut glo, &Scan::default(), 0), (false, false));
+```
+
+Use `cancel` to discard a gesture when another action takes priority.
+For a level alone, such as both octave buttons held together, `update_level`
+returns true only while the switches remain down past the threshold.
+
 ## License
 
 Licensed under the [MIT License][mit].
