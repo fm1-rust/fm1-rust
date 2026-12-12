@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Expose the white and black keys in physical order through `PianoKey::WHITE`
+  and `PianoKey::BLACK`. Add `is_black`, `midi_note`, and `from_midi_note`
+  for the untransposed F3 to G5 keyboard.
+- Iterate over pressed, released, and held piano keys on a `Scan`, and recognize
+  a two-switch chord in either press order with `chord_pressed`.
+- Read all four numbered knobs with `Scan::knob_deltas`, iterate over
+  `Encoder::KNOBS`, and detect turns on any encoder with `Scan::any_encoder_turned`.
+
 ## 0.2.5 (2026-12-09)
 
 ### Changed

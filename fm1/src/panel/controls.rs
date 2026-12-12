@@ -100,6 +100,9 @@ pub enum Encoder {
 }
 
 impl Encoder {
+    /// The four numbered knobs in panel order.
+    pub const KNOBS: [Self; 4] = [Self::Knob1, Self::Knob2, Self::Knob3, Self::Knob4];
+
     /// All seven rotary encoders in panel label order.
     pub const ALL: [Self; 7] = [
         Self::Select,
@@ -471,6 +474,54 @@ mod tests {
     }
 
     #[test]
+    fn knob_deltas_exclude_the_three_selectors() {
+        let mut scan = Scan::default();
+        assert!(!scan.any_encoder_turned());
+        scan.detents[Encoder::Algorithm as usize] = -1;
+        assert!(scan.any_encoder_turned());
+        assert_eq!(scan.knob_deltas(), [0; 4]);
+        scan.detents = [0, 0, 0, -2, 1, 3, -4];
+        assert!(scan.any_encoder_turned());
+        assert_eq!(scan.knob_deltas(), [-2, 1, 3, -4]);
+    }
+
+    #[test]
+    fn piano_edges_and_chords_follow_sweeps() {
+        let mut inputs = Inputs::default();
+        let mut rows = [0; 11];
+        let low = PianoKey::WHITE[0];
+        let high = PianoKey::BLACK[10];
+        let mut sweep = |rows: &[u8; 11]| {
+            inputs.sample(rows, None);
+            inputs.sample(rows, None)
+        };
+        let (col, row) = high.position();
+        rows[col] |= 1 << row;
+        let first = sweep(&rows);
+        assert!(first.pressed_keys().eq([high]));
+        assert!(!first.chord_pressed(high, high));
+        assert!(!first.chord_pressed(low, high));
+
+        let (col, row) = low.position();
+        rows[col] |= 1 << row;
+        let second = sweep(&rows);
+        assert!(second.pressed_keys().eq([low]));
+        assert!(second.held_keys().eq([low, high]));
+        assert!(second.chord_pressed(high, low));
+        assert!(second.chord_pressed(low, high));
+        assert!(!sweep(&rows).chord_pressed(low, high));
+
+        rows[col] &= !(1 << row);
+        for _ in 0..3 {
+            sweep(&rows);
+        }
+        let released = sweep(&rows);
+        assert!(released.released_keys().eq([low]));
+        assert!(released.held_keys().eq([high]));
+        assert!(!released.chord_pressed(low, high));
+    }
+
+    #[test]
     fn simultaneous_edges_repeatable_events_and_bounce() {
         let mut inputs = Inputs::default();
         let mut rows = [0; 11];
@@ -485,6 +536,8 @@ mod tests {
             Event::Pressed(piano.into()),
         ];
         assert!(scan.pressed(Button::Home) && scan.is_down(piano));
+        assert!(scan.chord_pressed(Button::Home, Button::Rec));
+        assert!(scan.chord_pressed(Button::Rec, piano));
         assert!(scan.events().eq(events));
         assert!(scan.events().eq(events));
         assert_eq!(inputs.sample(&rows, None).events().count(), 0);
