@@ -457,11 +457,26 @@ fn scan_column(controls: &mut Controls, leds: &mut Leds, cutoff: &mut i32) {
 ```
 
 `Scan::master()` returns an optional absolute ADC reading. `level.raw()` spans
-0–1023. Encoder deltas count complete detents, positive clockwise. For a digital piano
-key, pass an index in `0..=26` to `PianoKey::new`, counting from the left. A button or key and
+0–1023. Encoder deltas count complete detents, positive clockwise. A button or key and
 its LED are independent, so a lamp can stay lit after release. The transport LED
 has four states (`Off`, `Green`, `Red`, `Both`). `Red` addresses the same warm
 STOP channel as `PlayColor::Amber` on the fixed PLAY handle.
+
+The keyboard runs from F3 to G5, left to right. Use `PianoKey::new` for a
+physical index in `0..=26` or `PianoKey::from_midi_note` for a note in
+`53..=79`. The application applies any octave shift or transposition.
+`PianoKey::WHITE` and `PianoKey::BLACK` provide 16 and 11 keys in physical
+order. For example, light the fourth white key in a 16-step pattern with
+`leds.set(PianoKey::WHITE[3], true)`.
+
+Use `scan.pressed_keys()`, `scan.released_keys()`, or `scan.held_keys()` to
+visit just those keys in physical order. `scan.chord_pressed(Button::Glo,
+Button::Fx)` fires once when the second button goes down, in either order.
+The two switches can also be pressed together.
+
+`scan.knob_deltas()` returns the four signed detent counts in
+`Encoder::KNOBS` order. `scan.any_encoder_turned()` also includes SELECT,
+PRESETS, and ALGORITHM.
 
 With RTICX, start the clock with `Clock::start(board.timers.with_panel_scan_rate())`.
 Call the returned timer's `on_interrupt()` and the panel's `scan(&leds)` on every
@@ -492,15 +507,15 @@ fn scan_keyboard(
         match event {
             Event::Pressed(Switch::Piano(key)) => {
                 if let Some(velocity) = touch.velocity(key) {
-                    note_on(key.index() + 53, velocity);
+                    note_on(key.midi_note(), velocity);
                 }
             }
-            Event::Released(Switch::Piano(key)) => note_off(key.index() + 53),
+            Event::Released(Switch::Piano(key)) => note_off(key.midi_note()),
             _ => {}
         }
     }
     for (key, pressure) in touch.pressure_changes() {
-        aftertouch(key.index() + 53, pressure);
+        aftertouch(key.midi_note(), pressure);
     }
 }
 ```

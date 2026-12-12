@@ -283,6 +283,34 @@ fn closed_rows(a: u32, b: u32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn piano_keys_follow_the_physical_keyboard() {
+        assert_eq!(
+            PianoKey::WHITE.map(PianoKey::index),
+            [0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26]
+        );
+        assert_eq!(
+            PianoKey::BLACK.map(PianoKey::index),
+            [1, 3, 5, 8, 10, 13, 15, 17, 20, 22, 25]
+        );
+        for key in PianoKey::all() {
+            assert_eq!(PianoKey::WHITE.contains(&key), !key.is_black());
+            assert_eq!(PianoKey::BLACK.contains(&key), key.is_black());
+        }
+    }
+
+    #[test]
+    fn untransposed_midi_notes_round_trip_only_on_the_keyboard() {
+        assert!(PianoKey::all().map(PianoKey::midi_note).eq(53..=79));
+        for note in 0..=u8::MAX {
+            assert_eq!(
+                PianoKey::from_midi_note(note).map(PianoKey::midi_note),
+                (53..=79).contains(&note).then_some(note)
+            );
+        }
+    }
+
     #[test]
     fn panel_wiring() {
         assert_eq!(Column::PLAY.word(), 0xfbff);

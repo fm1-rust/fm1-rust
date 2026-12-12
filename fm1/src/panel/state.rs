@@ -12,6 +12,12 @@ impl PianoKey {
     /// Number of keys on the FM-1.
     pub const COUNT: u8 = 27;
 
+    /// The 16 white keys from F3 to G5, ordered from left to right.
+    pub const WHITE: [Self; 16] = Self::by_color(false);
+    /// The 11 black keys from F#3 to F#5, ordered from left to right.
+    pub const BLACK: [Self; 11] = Self::by_color(true);
+
+    const FIRST_NOTE: u8 = 53;
     pub(super) const PRESSURE_KEYS: usize = 20;
 
     /// A zero-based physical key index, independent of transpose and octave settings.
@@ -28,6 +34,51 @@ impl PianoKey {
     #[must_use]
     pub const fn index(self) -> u8 {
         self.0
+    }
+
+    /// Untransposed MIDI note number, from F3 (53) to G5 (79).
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "A physical key index is at most 26, so the highest note is 79."
+    )]
+    pub const fn midi_note(self) -> u8 {
+        Self::FIRST_NOTE + self.0
+    }
+
+    /// Look up an untransposed MIDI note. Notes outside the keyboard return `None`.
+    #[must_use]
+    pub const fn from_midi_note(note: u8) -> Option<Self> {
+        match note.checked_sub(Self::FIRST_NOTE) {
+            Some(index) => Self::new(index),
+            None => None,
+        }
+    }
+
+    /// Whether the physical key is black, regardless of transposition.
+    #[must_use]
+    pub const fn is_black(self) -> bool {
+        matches!(self.midi_note() % 12, 1 | 3 | 6 | 8 | 10)
+    }
+
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Both counters are bounded by the 27 physical keys at compile time."
+    )]
+    const fn by_color<const N: usize>(black: bool) -> [Self; N] {
+        let mut keys = [Self(0); N];
+        let mut count = 0;
+        let mut index = 0;
+        while index < Self::COUNT {
+            let key = Self(index);
+            if key.is_black() == black {
+                keys[count] = key;
+                count += 1;
+            }
+            index += 1;
+        }
+        assert!(count == N);
+        keys
     }
 
     /// Iterate from left to right.
@@ -296,11 +347,51 @@ impl Scan {
         let key = switch.into();
         key.active(&self.changed) && !key.active(&self.held)
     }
+
+    /// True on the sweep when two distinct switches first become held together.
+    /// Either switch can be pressed first, or both can arrive in the same sweep.
+    #[must_use]
+    pub fn chord_pressed(&self, a: impl Into<Switch>, b: impl Into<Switch>) -> bool {
+        let (a, b) = (a.into(), b.into());
+        a != b
+            && self.is_down(a)
+            && self.is_down(b)
+            && (a.active(&self.changed) || b.active(&self.changed))
+    }
+
+    /// Piano keys pressed this sweep, from left to right.
+    pub fn pressed_keys(&self) -> impl DoubleEndedIterator<Item = PianoKey> + '_ {
+        PianoKey::all().filter(|&key| self.pressed(key))
+    }
+
+    /// Piano keys released this sweep, from left to right.
+    pub fn released_keys(&self) -> impl DoubleEndedIterator<Item = PianoKey> + '_ {
+        PianoKey::all().filter(|&key| self.released(key))
+    }
+
+    /// Piano keys currently down, including new presses, from left to right.
+    pub fn held_keys(&self) -> impl DoubleEndedIterator<Item = PianoKey> + '_ {
+        PianoKey::all().filter(|&key| self.is_down(key))
+    }
+
     /// Whole detents this sweep. Add these to an application parameter or position.
     #[must_use]
     pub fn encoder_delta(&self, encoder: Encoder) -> i8 {
         self.detents[encoder as usize]
     }
+
+    /// Signed detents for the four numbered knobs in [panel order](Encoder::KNOBS).
+    #[must_use]
+    pub fn knob_deltas(&self) -> [i8; 4] {
+        Encoder::KNOBS.map(|knob| self.encoder_delta(knob))
+    }
+
+    /// Whether any of the seven rotary encoders reported a detent this sweep.
+    #[must_use]
+    pub fn any_encoder_turned(&self) -> bool {
+        self.detents.iter().any(|&delta| delta != 0)
+    }
+
     /// Latest absolute MASTER reading, or `None` until ready or after a timeout.
     #[must_use]
     pub fn master(&self) -> Option<MasterLevel> {
