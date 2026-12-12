@@ -8,7 +8,7 @@
 mod app {
     use fm1_controls::{
         Button, Controls, Encoder, Event, Leds, MasterLevel, PianoKey, PlayLedState, QueuedScan,
-        ScanQueue, ScanReceiver, ScanSender, Switch,
+        ScanQueue, ScanReceiver, ScanSender, Switch, TapHold,
     };
     use fm1_graphics::{TextGrid, palette};
     use fm1_rticx::bsp::Cpu0;
@@ -207,7 +207,7 @@ mod app {
                     leds: view.leds,
                     refresh_leds: false,
                     peak_irq_ticks: 0,
-                    octave_since: None,
+                    octave_hold: TapHold::new(2 * Timers::TICK_HZ + 1),
                 },
                 input: Input { receiver },
                 draw: Draw {
@@ -231,7 +231,7 @@ mod app {
         leds: Leds,
         refresh_leds: bool,
         peak_irq_ticks: u32,
-        octave_since: Option<u32>,
+        octave_hold: TapHold,
     }
     impl RticTask for Panel {
         fn exec(&mut self) {
@@ -246,13 +246,9 @@ mod app {
                 let captured_at = cycles();
                 self.refresh_leds = true;
                 // USB recovery also works if the input task is stalled.
-                if scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp) {
-                    let now = ticks();
-                    if now.wrapping_sub(*self.octave_since.get_or_insert(now)) > 200 {
-                        enter_download_mode();
-                    }
-                } else {
-                    self.octave_since = None;
+                let octaves = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
+                if self.octave_hold.update_level(octaves, ticks()) {
+                    enter_download_mode();
                 }
                 // A full queue reports the lost sweeps on the next successful send.
                 let _ = self.sender.try_send(scan, captured_at);

@@ -51,7 +51,7 @@ impl Synth {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pitch::{midi_note, note_name};
+    use crate::pitch::note_name;
     use fm1_audio::FRAME_RATE;
 
     const SILENT: crate::midi::Velocities = [0; PianoKey::COUNT as usize];
@@ -66,7 +66,7 @@ mod tests {
             (26, 79, *b"G5 "),
         ] {
             let key = PianoKey::new(index).expect("physical key");
-            assert_eq!(midi_note(key), number);
+            assert_eq!(key.midi_note(), number);
             assert_eq!(note_name(number), name);
         }
         let a4 = f64::from(STEPS[16]) * f64::from(FRAME_RATE.0)

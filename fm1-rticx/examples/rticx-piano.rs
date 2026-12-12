@@ -26,12 +26,13 @@ mod app {
     use crate::{
         clock::MidiClock,
         midi::{Notes, Output},
-        pitch::{midi_note, note_name},
+        pitch::note_name,
         synth::Synth,
         timing::{PanelReport, PanelTiming, TimingFooter},
     };
     use core::pin::pin;
     use fm1_audio::{MasterLevel, Output as AudioOutput, Stats};
+    use fm1_controls::TapHold;
     use fm1_graphics::{TextGrid, palette};
     use fm1_rticx::bsp::Cpu0;
     use fm1_rticx::{
@@ -120,8 +121,8 @@ mod app {
                 },
             );
             if let Some(key) = self.last {
-                screen.text(5, 2, &note_name(midi_note(key)), palette::WHITE);
-                screen.number(16, 2, 2, u32::from(midi_note(key)), palette::WHITE);
+                screen.text(5, 2, &note_name(key.midi_note()), palette::WHITE);
+                screen.number(16, 2, 2, u32::from(key.midi_note()), palette::WHITE);
                 screen.number(4, 4, 3, u32::from(self.last_velocity), palette::AMBER);
                 let i = usize::from(key.index());
                 let bit = 1 << i;
@@ -149,7 +150,7 @@ mod app {
                     palette::MUTED
                 };
                 let i = usize::from(key.index());
-                screen.text((i % 5) * 4, 5 + i / 5, &note_name(midi_note(key)), ink);
+                screen.text((i % 5) * 4, 5 + i / 5, &note_name(key.midi_note()), ink);
             }
         }
 
@@ -228,7 +229,7 @@ mod app {
                     timing: PanelTiming::default(),
                     lit: 0,
                     leds: Leds::default(),
-                    octave_since: None,
+                    octave_hold: TapHold::new(2 * Timers::TICK_HZ + 1),
                 },
                 midi: Midi {
                     updates,
@@ -265,7 +266,7 @@ mod app {
         timing: PanelTiming,
         lit: u32,
         leds: Leds,
-        octave_since: Option<u32>,
+        octave_hold: TapHold,
     }
     impl RticTask for Panel {
         fn exec(&mut self) {
@@ -304,13 +305,9 @@ mod app {
             } else {
                 PlayLedState::Off
             });
-            if scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp) {
-                let now = ticks();
-                if now.wrapping_sub(*self.octave_since.get_or_insert(now)) > 2 * Timers::TICK_HZ {
-                    enter_download_mode();
-                }
-            } else {
-                self.octave_since = None;
+            let octaves = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
+            if self.octave_hold.update_level(octaves, ticks()) {
+                enter_download_mode();
             }
             Some(scan.is_down(Button::Home))
         }
