@@ -10,7 +10,7 @@ pub use embedded_graphics;
 pub use embedded_graphics_core::pixelcolor::Rgb565;
 #[cfg(feature = "bsp-display")]
 pub use fm1::display::graphics::{Framebuffer, MipidsiDisplay};
-pub use text::TextGrid;
+pub use text::{TextCell, TextGrid, TextUpdate};
 pub use waveform::{Waveform, WaveformStyle};
 
 /// RGB565 colors used by the FM-1 example dashboards.
