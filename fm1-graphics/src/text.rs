@@ -1,4 +1,5 @@
 use crate::{Rgb565, palette};
+use core::ops::Range;
 use embedded_graphics_core::pixelcolor::{RgbColor, raw::ToBytes};
 use fm1::display::{Display, Error, SIZE};
 
@@ -8,22 +9,72 @@ const CELL_W: u16 = 12;
 const CELL_H: u16 = 16;
 type CellPixels = [[[u8; 2]; CELL_W as usize]; CELL_H as usize];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Cell {
-    ch: u8,
-    ink: Rgb565,
+// Separate arrays keep the RGB565 values aligned without a padding byte per glyph.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    chars: [u8; COLS],
+    ink: [Rgb565; COLS],
 }
-const BLANK: Cell = Cell {
-    ch: b' ',
-    ink: palette::MUTED,
+const BLANK: Row = Row {
+    chars: [b' '; COLS],
+    ink: [palette::MUTED; COLS],
 };
+
+/// One character to paint, including the top-left pixel of its cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextCell {
+    /// Horizontal pixel offset from the left edge of the grid.
+    pub x: u16,
+    /// Vertical pixel offset from the top of the grid.
+    pub y: u16,
+    /// Original byte with ASCII lowercase letters converted to uppercase.
+    pub ch: u8,
+    /// Foreground color of this character.
+    pub ink: Rgb565,
+    /// Background color of the grid.
+    pub background: Rgb565,
+}
+
+/// Pending repaint of a [`TextGrid`]. Dropping it without calling
+/// [`commit`](Self::commit) leaves every changed cell pending for retry.
+#[derive(Debug)]
+pub struct TextUpdate<'a> {
+    grid: &'a mut TextGrid,
+}
+
+impl TextUpdate<'_> {
+    /// Visit the changed cells from left to right, starting with the top row.
+    /// Iteration does not clear any changes.
+    pub fn cells(&self) -> impl Iterator<Item = TextCell> {
+        let grid = &*self.grid;
+        grid.dirty.iter().enumerate().flat_map(move |(row, &mask)| {
+            let mut pending = mask;
+            core::iter::from_fn(move || {
+                if pending == 0 {
+                    return None;
+                }
+                let col = pending.trailing_zeros() as usize;
+                pending &= !(1 << col);
+                Some(grid.cell(col, row))
+            })
+        })
+    }
+
+    /// Mark the entire update clean. Call only after painting every cell
+    /// and successfully flushing the last transfer.
+    pub fn commit(self) {
+        self.grid.dirty.fill(0);
+    }
+}
 
 /// A 20 × 15 character grid using the FM-1 dashboards' 5 × 7 font at 2× scale.
 /// Each 12 × 16 cell includes a right and bottom margin. Changes stay in RAM
-/// until [`paint`](Self::paint) writes their cells to the LCD.
+/// until [`paint`](Self::paint) writes their cells to the LCD. Use
+/// [`pending`](Self::pending) to draw the changes with a custom renderer.
 #[derive(Debug)]
 pub struct TextGrid {
-    cells: [[Cell; COLS]; ROWS],
+    rows: [Row; ROWS],
     dirty: [u32; ROWS],
     background: Rgb565,
 }
@@ -35,6 +86,10 @@ impl Default for TextGrid {
 }
 
 impl TextGrid {
+    /// Width of one character cell in pixels, including its right margin.
+    pub const CELL_WIDTH: u16 = CELL_W;
+    /// Height of one character cell in pixels, including its bottom margin.
+    pub const CELL_HEIGHT: u16 = CELL_H;
     /// Number of character columns on the display.
     pub const COLUMNS: usize = (SIZE / CELL_W) as usize;
     /// Number of character rows on the display.
@@ -50,7 +105,7 @@ impl TextGrid {
     #[must_use]
     pub const fn with_background(background: Rgb565) -> Self {
         Self {
-            cells: [[BLANK; COLS]; ROWS],
+            rows: [BLANK; ROWS],
             dirty: [0; ROWS],
             background,
         }
@@ -61,20 +116,44 @@ impl TextGrid {
         self.dirty.fill((1 << COLS) - 1);
     }
 
+    /// Schedule a rectangle of cells for repaint after removing an overlay.
+    /// Both ranges use character coordinates and are clipped to the grid.
+    pub fn invalidate_rect(&mut self, columns: Range<usize>, rows: Range<usize>) {
+        let end = columns.end.min(COLS);
+        if columns.start >= end {
+            return;
+        }
+        let mask = (u32::MAX << columns.start) & !(u32::MAX << end);
+        for row in self.dirty.iter_mut().take(rows.end).skip(rows.start) {
+            *row |= mask;
+        }
+    }
+
+    /// Borrow the pending cells for a custom font or display. Returns `None`
+    /// if the grid is clean. Call [`TextUpdate::commit`] after a successful flush.
+    pub fn pending(&mut self) -> Option<TextUpdate<'_>> {
+        (self.dirty != [0; ROWS]).then_some(TextUpdate { grid: self })
+    }
+
     /// Update a row of ASCII text, clipping at the right edge. Coordinates
-    /// outside the grid are ignored. The font covers A–Z, digits, space and
-    /// `- + # / *`. Lowercase uses uppercase glyphs. Other bytes draw a blank.
+    /// outside the grid are ignored. ASCII lowercase is converted to uppercase.
+    /// The built-in font covers A-Z, digits, space, and `- + # / *`. It draws
+    /// a blank for other bytes, which remain available to custom renderers.
     pub fn text(&mut self, x: usize, y: usize, text: impl AsRef<[u8]>, ink: Rgb565) {
-        let Some(cells) = self.cells.get_mut(y).and_then(|row| row.get_mut(x..)) else {
+        self.write_text(x, y, text.as_ref(), ink);
+    }
+
+    // Share one copy of the dirty-cell loop across all literal lengths.
+    #[inline(never)]
+    fn write_text(&mut self, x: usize, y: usize, text: &[u8], ink: Rgb565) {
+        let Some(row) = self.rows.get_mut(y) else {
             return;
         };
-        for (column, (cell, &ch)) in (x..).zip(cells.iter_mut().zip(text.as_ref())) {
-            let next = Cell {
-                ch: ch.to_ascii_uppercase(),
-                ink,
-            };
-            if *cell != next {
-                *cell = next;
+        for (column, &ch) in (x..COLS).zip(text) {
+            let ch = ch.to_ascii_uppercase();
+            if row.chars[column] != ch || row.ink[column] != ink {
+                row.chars[column] = ch;
+                row.ink[column] = ink;
                 self.dirty[y] |= 1 << column;
             }
         }
@@ -103,6 +182,7 @@ impl TextGrid {
         clippy::arithmetic_side_effects,
         reason = "Each ASCII digit is in b'0'..=b'9'."
     )]
+    #[inline(never)]
     fn decimal(
         &mut self,
         x: usize,
@@ -133,7 +213,7 @@ impl TextGrid {
                 break;
             }
         }
-        self.text(x, y, field, ink);
+        self.write_text(x, y, field, ink);
     }
 
     /// Draw each changed cell into one address window, then wait for the last
@@ -142,16 +222,16 @@ impl TextGrid {
     /// # Errors
     /// Returns the BSP transfer error. Dirty cells remain pending for a retry.
     pub fn paint(&mut self, lcd: &mut Display) -> Result<(), Error> {
-        if self.dirty == [0; ROWS] {
+        let Some(update) = self.pending() else {
             return Ok(());
-        }
-        for (x, y, cell) in self.dirty_cells() {
-            let pixels = render(cell, self.background);
+        };
+        for cell in update.cells() {
+            let pixels = render(cell);
             let bytes = pixels.as_flattened().as_flattened();
-            lcd.write_rect_buffered(x, y, CELL_W, CELL_H, bytes)?;
+            lcd.write_rect_buffered(cell.x, cell.y, CELL_W, CELL_H, bytes)?;
         }
         lcd.flush()?;
-        self.dirty.fill(0);
+        update.commit();
         Ok(())
     }
 
@@ -167,17 +247,18 @@ impl TextGrid {
         lcd: &mut Display,
         delay: &mut impl fm1::embedded_hal_async::delay::DelayNs,
     ) -> Result<(), Error> {
-        if self.dirty == [0; ROWS] {
+        let Some(update) = self.pending() else {
             return Ok(());
-        }
+        };
         let mut lcd = lcd.as_async(delay)?;
-        for (x, y, cell) in self.dirty_cells() {
-            let pixels = render(cell, self.background);
+        for cell in update.cells() {
+            let pixels = render(cell);
             let bytes = pixels.as_flattened().as_flattened();
-            lcd.write_rect_buffered(x, y, CELL_W, CELL_H, bytes).await?;
+            lcd.write_rect_buffered(cell.x, cell.y, CELL_W, CELL_H, bytes)
+                .await?;
         }
         lcd.flush().await?;
-        self.dirty.fill(0);
+        update.commit();
         Ok(())
     }
 
@@ -186,22 +267,14 @@ impl TextGrid {
         clippy::arithmetic_side_effects,
         reason = "The 20 by 15 grid fits the 240-pixel panel on both axes."
     )]
-    fn dirty_cells(&self) -> impl Iterator<Item = (u16, u16, Cell)> {
-        self.dirty.iter().enumerate().flat_map(move |(row, &mask)| {
-            let mut pending = mask;
-            core::iter::from_fn(move || {
-                if pending == 0 {
-                    return None;
-                }
-                let col = pending.trailing_zeros() as usize;
-                pending &= !(1 << col);
-                Some((
-                    col as u16 * CELL_W,
-                    row as u16 * CELL_H,
-                    self.cells[row][col],
-                ))
-            })
-        })
+    fn cell(&self, col: usize, row: usize) -> TextCell {
+        TextCell {
+            x: col as u16 * CELL_W,
+            y: row as u16 * CELL_H,
+            ch: self.rows[row].chars[col],
+            ink: self.rows[row].ink[col],
+            background: self.background,
+        }
     }
 }
 
@@ -231,16 +304,17 @@ impl embedded_graphics::Drawable for TextGrid {
 
         let bounds = target.bounding_box();
         let cell_size = Size::new(CELL_W.into(), CELL_H.into());
-        for (y, row) in (0..).step_by(CELL_H.into()).zip(&self.cells) {
-            for (x, &cell) in (0..).step_by(CELL_W.into()).zip(row) {
-                let origin = Point::new(x, y);
+        for row in 0..ROWS {
+            for col in 0..COLS {
+                let cell = self.cell(col, row);
+                let origin = Point::new(cell.x.into(), cell.y.into());
                 if Rectangle::new(origin, cell_size)
                     .intersection(&bounds)
                     .is_zero_sized()
                 {
                     continue;
                 }
-                let pixels = render(cell, self.background);
+                let pixels = render(cell);
                 let image = ImageRawBE::new(pixels.as_flattened().as_flattened(), CELL_W.into());
                 Image::new(&image, origin).draw(target)?;
             }
@@ -249,8 +323,8 @@ impl embedded_graphics::Drawable for TextGrid {
     }
 }
 
-fn render(cell: Cell, background: Rgb565) -> CellPixels {
-    let mut pixels = [[background.to_be_bytes(); CELL_W as usize]; CELL_H as usize];
+fn render(cell: TextCell) -> CellPixels {
+    let mut pixels = [[cell.background.to_be_bytes(); CELL_W as usize]; CELL_H as usize];
     let ink = cell.ink.to_be_bytes();
     for ([first, second], bits) in pixels.as_chunks_mut::<2>().0.iter_mut().zip(glyph(cell.ch)) {
         for (col, pixels) in first.as_chunks_mut::<2>().0.iter_mut().take(5).enumerate() {
@@ -315,20 +389,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rows_store_three_bytes_per_character() {
+        assert_eq!(size_of::<Row>(), 3 * COLS);
+    }
+
+    #[test]
     fn text_clips_and_only_marks_changed_cells() {
         let mut grid = TextGrid::new();
+        assert!(grid.pending().is_none());
         grid.text(usize::MAX, 0, "A", palette::CYAN);
         grid.text(0, usize::MAX, "B", palette::CYAN);
         grid.text(19, 14, "a+", palette::CYAN);
-        assert_eq!(grid.dirty[14], 1 << 19);
-        assert_eq!(grid.cells[14][19].ch, b'A');
-        grid.dirty.fill(0);
+        let update = grid.pending().expect("one changed cell");
+        assert!(update.cells().eq([TextCell {
+            x: 228,
+            y: 224,
+            ch: b'A',
+            ink: palette::CYAN,
+            background: Rgb565::BLACK,
+        }]));
+        update.commit();
         grid.text(19, 14, "A", palette::CYAN);
-        assert_eq!(grid.dirty, [0; ROWS]);
+        assert!(grid.pending().is_none());
         grid.text(19, 14, "A", palette::RED);
         assert_eq!(grid.dirty[14], 1 << 19);
         grid.invalidate();
         assert_eq!(grid.dirty, [(1 << COLS) - 1; ROWS]);
+    }
+
+    #[test]
+    fn invalidation_clips_and_merges_overlapping_rectangles_with_edits() {
+        let mut grid = TextGrid::with_background(palette::AMBER);
+        grid.invalidate_rect(0..0, 0..ROWS);
+        grid.invalidate_rect(COLS..usize::MAX, 0..ROWS);
+        grid.invalidate_rect(0..COLS, ROWS..usize::MAX);
+        assert!(grid.pending().is_none());
+
+        grid.text(0, 13, "?", palette::GREEN);
+        grid.invalidate_rect(18..usize::MAX, 13..usize::MAX);
+        grid.invalidate_rect(17..19, 14..15);
+        let update = grid.pending().expect("overlay removed");
+        assert!(update.cells().all(|cell| cell.background == palette::AMBER));
+        assert!(update.cells().map(|c| (c.x, c.y, c.ch)).eq([
+            (0, 208, b'?'),
+            (216, 208, b' '),
+            (228, 208, b' '),
+            (204, 224, b' '),
+            (216, 224, b' '),
+            (228, 224, b' '),
+        ]));
     }
 
     #[test]
@@ -338,9 +447,47 @@ mod tests {
         grid.text(7, 2, "B", palette::WHITE);
         grid.text(1, 2, "A", palette::CYAN);
 
-        let cells = || grid.dirty_cells().map(|(x, y, cell)| (x, y, cell.ch));
-        assert_eq!(cells().next(), Some((12, 32, b'A')));
-        assert!(cells().eq([(12, 32, b'A'), (84, 32, b'B'), (228, 224, b'C')]));
+        {
+            let update = grid.pending().expect("pending text");
+            let first = update.cells().next().expect("first cell");
+            assert_eq!((first.x, first.y, first.ch), (12, 32, b'A'));
+        }
+        let retry = grid.pending().expect("retry");
+        assert!(retry.cells().map(|c| (c.x, c.y, c.ch)).eq([
+            (12, 32, b'A'),
+            (84, 32, b'B'),
+            (228, 224, b'C'),
+        ]));
+        retry.commit();
+        assert!(grid.pending().is_none());
+    }
+
+    #[test]
+    fn cancelling_during_flush_keeps_the_whole_update_pending() {
+        use core::{
+            future,
+            pin::pin,
+            task::{Context, Waker},
+        };
+
+        let mut grid = TextGrid::new();
+        grid.text(0, 0, "abc", palette::GREEN);
+        {
+            let mut paint = pin!(async {
+                let update = grid.pending().expect("pending text");
+                assert_eq!(update.cells().count(), 3);
+                future::pending::<()>().await;
+                update.commit();
+            });
+            assert!(
+                paint
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+        }
+        let retry = grid.pending().expect("cancelled before commit");
+        assert!(retry.cells().map(|c| c.ch).eq(*b"ABC"));
     }
 
     #[test]
@@ -352,9 +499,9 @@ mod tests {
         grid.signed_number(6, 0, 11, i32::MIN, palette::WHITE);
         grid.number(17, 0, 2, 9, palette::WHITE);
         grid.number(19, 0, 0, 42, palette::WHITE);
-        assert_eq!(grid.cells[0].map(|c| c.ch), *b" +0***-2147483648 9 ");
+        assert_eq!(grid.rows[0].chars, *b" +0***-2147483648 9 ");
         grid.number(0, 0, usize::MAX, u32::MAX, palette::CYAN);
-        assert_eq!(grid.cells[0].map(|c| c.ch), *b"          4294967295");
+        assert_eq!(grid.rows[0].chars, *b"          4294967295");
     }
 
     #[cfg(feature = "bsp-display")]
@@ -375,13 +522,9 @@ mod tests {
 
     #[test]
     fn bitmap_keeps_doubled_pixels_and_blank_margins() {
-        let pixels = render(
-            Cell {
-                ch: b'A',
-                ink: palette::CYAN,
-            },
-            palette::RED,
-        );
+        let mut grid = TextGrid::with_background(palette::RED);
+        grid.text(0, 0, "A", palette::CYAN);
+        let pixels = render(grid.cell(0, 0));
         let off = [0xf9, 0xc7];
         let on = [0x5e, 0x9f];
         assert_eq!(

@@ -46,6 +46,45 @@ startup or call `invalidate()` to paint the entire grid. Invalidate a widget
 after another view draws over its area. The waveform's first paint covers
 its entire rectangle. Place the text you update outside that rectangle.
 
+## Custom text rendering
+
+Use `TextGrid::pending()` to draw changed cells with a different font or
+display. Each `TextCell` gives the top-left pixel, character byte, ink, and
+background. The example below takes a function that renders one cell as
+384 bytes of big-endian RGB565 pixels.
+
+```rust,no_run
+use fm1::display::{Display, Error};
+use fm1_graphics::{TextCell, TextGrid};
+
+fn paint(
+    grid: &mut TextGrid,
+    lcd: &mut Display,
+    render: impl Fn(TextCell) -> [u8; 384],
+) -> Result<(), Error> {
+    let Some(update) = grid.pending() else {
+        return Ok(());
+    };
+    for cell in update.cells() {
+        lcd.write_rect_buffered(
+            cell.x,
+            cell.y,
+            TextGrid::CELL_WIDTH,
+            TextGrid::CELL_HEIGHT,
+            &render(cell),
+        )?;
+    }
+    lcd.flush()?;
+    update.commit();
+    Ok(())
+}
+```
+
+Commit only after the last transfer succeeds. If a write fails or an async
+paint is cancelled, dropping the update leaves all changes pending. When an
+overlay disappears, `grid.invalidate_rect(0..3, 0..2)` schedules just the
+first three columns of the top two rows for repaint.
+
 ## Drawing with embedded-graphics
 
 Enable the `embedded-graphics` feature on `fm1-graphics` to use the upstream
