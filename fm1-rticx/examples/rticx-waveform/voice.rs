@@ -108,7 +108,7 @@ impl Default for Voice {
 
 impl Voice {
     pub(super) fn select_key(&mut self, key: PianoKey) {
-        self.key = crate::pitch::midi_note(key);
+        self.key = key.midi_note();
     }
     pub(super) fn transpose_by(&mut self, delta: i8) {
         self.transpose = self.transpose.saturating_add(delta).clamp(-12, 12);

@@ -1,4 +1,3 @@
-use crate::pitch::{FIRST_NOTE, midi_note};
 use fm1_rticx::bsp::{
     panel::PianoKey,
     usb_midi::{EventPacket, MAX_EVENTS},
@@ -45,7 +44,7 @@ impl Notes {
         if !matches!((cin, status), (8, 0x80) | (9, 0x90) | (10, 0xa0)) || value >= 128 {
             return None;
         }
-        let key = PianoKey::new(number.checked_sub(FIRST_NOTE)?)?;
+        let key = PianoKey::from_midi_note(number)?;
         let bit = 1 << key.index();
         let i = usize::from(key.index());
         if status == 0xa0 {
@@ -111,7 +110,7 @@ impl Output {
                     return;
                 };
                 let bit = 1 << index;
-                let note = midi_note(key);
+                let note = key.midi_note();
                 let packet = if down {
                     [9, 0x90, note, notes.velocities[usize::from(index)]]
                 } else {
@@ -151,7 +150,7 @@ impl Output {
             let i = usize::from(key.index());
             let p = notes.pressures[i];
             if notes.held & (1 << i) != 0 && p != self.pressure_sent[i] {
-                batch[count] = [10, 0xa0, midi_note(key), p];
+                batch[count] = [10, 0xa0, key.midi_note(), p];
                 count += 1;
                 if count == MAX_EVENTS {
                     break;
@@ -160,7 +159,9 @@ impl Output {
         }
         if count != 0 {
             for &[_, _, note, p] in &batch[..send(&batch[..count])] {
-                let i = usize::from(note - FIRST_NOTE);
+                let key =
+                    PianoKey::from_midi_note(note).expect("pressure packet from this keyboard");
+                let i = usize::from(key.index());
                 self.pressure_sent[i] = p;
                 self.next_pressure = i + 1;
             }

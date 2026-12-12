@@ -23,7 +23,7 @@ mod app {
     };
     use core::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
     use fm1_audio::{MasterLevel, Output};
-    use fm1_controls::{ScanQueue, ScanReceiver, ScanSender};
+    use fm1_controls::{ScanQueue, ScanReceiver, ScanSender, TapHold};
     use fm1_graphics::{TextGrid, palette};
     use fm1_rticx::bsp::Cpu0;
     use fm1_rticx::{
@@ -144,7 +144,7 @@ mod app {
                     sender: send,
                     phase: 0,
                     metrics: PanelMetrics::default(),
-                    octave_since: None,
+                    octave_hold: TapHold::new(2 * Timers::TICK_HZ),
                 },
                 input_task: InputTask {
                     receiver: recv,
@@ -215,7 +215,7 @@ mod app {
         sender: ScanSender<'static, SCANS>,
         phase: u8,
         metrics: PanelMetrics,
-        octave_since: Option<u32>,
+        octave_hold: TapHold,
     }
     impl RticTask for Panel {
         fn exec(&mut self) {
@@ -238,15 +238,9 @@ mod app {
                 if option_env!("FM1_DMA_PROFILE") == Some("midi") && scan.pressed(Button::Play) {
                     LISTEN.store(true, Relaxed);
                 }
-                if scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp) {
-                    let now = ticks();
-                    if now.wrapping_sub(*self.octave_since.get_or_insert(now))
-                        >= 2 * Timers::TICK_HZ
-                    {
-                        enter_download_mode();
-                    }
-                } else {
-                    self.octave_since = None;
+                let octaves = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
+                if self.octave_hold.update_level(octaves, ticks()) {
+                    enter_download_mode();
                 }
                 if self.sender.try_send(scan, captured).is_err() && stage != 0 {
                     self.metrics.dropped = self.metrics.dropped.saturating_add(1);

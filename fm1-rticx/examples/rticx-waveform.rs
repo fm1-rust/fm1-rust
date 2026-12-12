@@ -28,6 +28,7 @@ mod app {
         voice::{Capture, HEIGHT, Samples, ScopeBlock, Selection, Trace, Voice, WIDTH},
     };
     use fm1_audio::{MasterLevel, OUTPUT_FRAMES, Output, Refill, Stats};
+    use fm1_controls::TapHold;
     use fm1_graphics::{TextGrid, Waveform, palette};
     use fm1_rticx::bsp::Cpu0;
     use fm1_rticx::{
@@ -151,7 +152,7 @@ mod app {
                     timing: PanelTiming::default(),
                     leds,
                     voice,
-                    octave_since: None,
+                    octave_hold: TapHold::new(2 * Timers::TICK_HZ),
                     selection: Selection::default(),
                 },
                 draw: Draw {
@@ -177,7 +178,7 @@ mod app {
         timing: PanelTiming,
         leds: Leds,
         voice: Voice,
-        octave_since: Option<u32>,
+        octave_hold: TapHold,
         selection: Selection,
     }
     impl RticTask for Panel {
@@ -237,13 +238,9 @@ mod app {
                 let settings = (self.voice, self.selection);
                 self.shared().settings.lock(|s| *s = settings);
             }
-            if scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp) {
-                let now = ticks();
-                if now.wrapping_sub(*self.octave_since.get_or_insert(now)) >= 2 * Timers::TICK_HZ {
-                    enter_download_mode();
-                }
-            } else {
-                self.octave_since = None;
+            let octaves = scan.is_down(Button::OctaveDown) && scan.is_down(Button::OctaveUp);
+            if self.octave_hold.update_level(octaves, ticks()) {
+                enter_download_mode();
             }
             Some(scan.is_down(Button::Home))
         }
