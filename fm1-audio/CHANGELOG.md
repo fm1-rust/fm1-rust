@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.2 (2026-12-12)
 
 ### Added
 
@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Detect output starvation and reset timing across intentional pauses.
 - Interleave planar I24 output with `copy_stereo` and stage a capture
   tail in caller-owned storage with `stage_capture`.
+
+### Changed
+
+- Set the minimum supported Rust version to 1.95.
 
 ## 0.2.1 (2026-11-24)
 
