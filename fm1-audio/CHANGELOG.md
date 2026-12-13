@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.3 (2026-12-12)
+
+### Changed
+
+- **Breaking**. `fm1_audio::I24` now re-exports `wavegraph-sample` 0.2's
+  sample type. The PCM layout and scale are unchanged, but Rust treats
+  `I24` from 0.1 and 0.2 as distinct types. Use `fm1_audio::I24` or
+  upgrade direct `wavegraph-sample` dependencies to 0.2 when passing
+  sample planes to `copy_stereo`, `mix_stereo`, or `stage_capture`.
+
 ## 0.2.2 (2026-12-12)
 
 ### Added

@@ -11,7 +11,6 @@ pub use fm1::audio::*;
 pub use fm1::panel::MasterLevel;
 use fm1::time::cycles;
 pub use wavegraph_sample::I24;
-use wavegraph_sample::types::i24;
 
 const FRAMES_PER_HALF: u16 = 128;
 
@@ -173,8 +172,8 @@ fn apply_gain(block: &mut OutputBlock, from: MasterLevel, to: MasterLevel) {
     };
     let from = fixed(from);
     let to = fixed(to);
-    let min = i24::MIN.inner();
-    let max = i24::MAX.inner();
+    let min = I24::MIN.inner();
+    let max = I24::MAX.inner();
     if from == 1024 && to == 1024 {
         for channel in block.as_flattened_mut() {
             *channel = (*channel).clamp(min, max);
@@ -283,25 +282,25 @@ mod tests {
     #[test]
     fn staging_skips_a_closed_fifo_and_never_duplicates_the_first_frame() {
         let mut block = [[42; 2]; 9];
-        let left = [i24::MIN; 9];
-        let mut right = [i24::MAX; 9];
-        right[0] = i24::MIN;
+        let left = [I24::MIN; 9];
+        let mut right = [I24::MAX; 9];
+        right[0] = I24::MIN;
         assert!(stage_capture(&mut block, &left, &right, |_| 0).is_empty());
         assert_eq!(block, [[42; 2]; 9]);
         let tail = stage_capture(&mut block, &left, &right, |first| {
-            assert_eq!(first, [[i24::MIN.inner(); 2]]);
+            assert_eq!(first, [[I24::MIN.inner(); 2]]);
             1
         });
-        assert_eq!(tail, [[i24::MIN.inner(), i24::MAX.inner()]; 8]);
+        assert_eq!(tail, [[I24::MIN.inner(), I24::MAX.inner()]; 8]);
         assert!(stage_capture(&mut [], &[], &[], |_| unreachable!()).is_empty());
-        assert!(stage_capture(&mut [[0; 2]], &[i24::MIN], &[i24::MAX], |_| 1).is_empty());
+        assert!(stage_capture(&mut [[0; 2]], &[I24::MIN], &[I24::MAX], |_| 1).is_empty());
     }
 
     #[test]
     fn stereo_sources_sum_before_master_and_clip() {
         let mut mix = [[0; 2]; OUTPUT_FRAMES];
-        let left = [i24::MAX; OUTPUT_FRAMES];
-        let right = [i24::MIN; OUTPUT_FRAMES];
+        let left = [I24::MAX; OUTPUT_FRAMES];
+        let right = [I24::MIN; OUTPUT_FRAMES];
         mix_stereo(&mut mix, &left, &right);
         mix_stereo(&mut mix, &left, &right);
         assert_eq!(mix[0], [16_777_214, -16_777_216]);
