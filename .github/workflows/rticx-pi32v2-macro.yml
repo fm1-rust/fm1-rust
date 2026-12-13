@@ -1,0 +1,38 @@
+name: rticx-pi32v2-macro
+
+on:
+  pull_request:
+    paths: &macro-paths
+      - 'rticx-pi32v2-macro/**'
+      - 'rticx-pi32v2/**'
+      - Cargo.toml
+      - Cargo.lock
+      - '.cargo/**'
+      - .github/workflows/rticx-pi32v2-macro.yml
+  push:
+    branches: [main]
+    paths: *macro-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable test -p rticx-pi32v2-macro --all-features --locked
+      - name: Check that optimized executor slots have distinct addresses
+        run: cargo +stable test -p rticx-pi32v2-macro --release --test slots --locked

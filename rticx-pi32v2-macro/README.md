@@ -22,8 +22,8 @@ intentionally submit to this crate under the [MIT License][mit].
 [crate]: https://crates.io/crates/rticx-pi32v2-macro
 [docs-badge]: https://docs.rs/rticx-pi32v2-macro/badge.svg
 [docs]: https://docs.rs/rticx-pi32v2-macro/
-[ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/rticx-pi32v2.yml/badge.svg?branch=main&event=push
-[ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/rticx-pi32v2.yml
+[ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/rticx-pi32v2-macro.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/rticx-pi32v2-macro.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/rticx-pi32v2-macro/LICENSE

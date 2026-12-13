@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -94,10 +98,14 @@ jobs:
           RUSTC_BOOTSTRAP: 1
           PI32V2_BIN: ${{ runner.temp }}/pi32v2-llvm/bin
           PI32V2_TARGET: ${{ github.workspace }}/fm1-rust/fm1/targets/pi32v2-none.json
-          CARGO_TARGET_PI32V2_NONE_LINKER: ${{ runner.temp }}/pi32v2-llvm/bin/ld.lld
-          CARGO_TARGET_PI32V2_NONE_RUSTFLAGS: -C link-arg=-Tfm1.ld
+          CARGO_TARGET_PI32V2_NONE_LINKER: ${{ github.workspace }}/fm1-rust/fm1/scripts/pi32v2-ld.sh
+          CARGO_TARGET_PI32V2_NONE_RUSTFLAGS: ${{ env.RUSTFLAGS }} -Dlinker-messages -C link-arg=-Tfm1.ld
         shell: bash
         run: |
+          # RUSTFLAGS would override the target flags. Keep the same warning
+          # policy as Cargo's fallback for host tools built by caller scripts.
+          export CARGO_BUILD_RUSTFLAGS="$RUSTFLAGS"
+          unset RUSTFLAGS
           mapfile -t args < <(printf '%s' "$BUILD_ARGS")
           if [[ -n "$BUILD_SCRIPT" ]]; then
             "./$BUILD_SCRIPT" "${args[@]}"

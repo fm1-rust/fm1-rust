@@ -802,6 +802,14 @@ fm1 package --app-only target/pi32v2-none/release/my-app
 For a different binary name, replace `my-app` in the packaging command.
 Select `target/pi32v2-none/release/my-app.fwsc` in [M-Flasher][flasher].
 
+The patched compiler stores `lib.rmeta` and `lib.rmeta-link` as raw data in
+Rust archives. LLD warns about these entries even with LTO because it still
+receives `compiler_builtins` intact. To use the same workaround as the
+examples and CI, set `CARGO_TARGET_PI32V2_NONE_LINKER` to the absolute path
+of `fm1/scripts/pi32v2-ld.sh` in this checkout before building. It removes
+just those entries from temporary copies before running LLD. Cargo keeps
+the original archives, and CI treats other linker messages as errors.
+
 ### GitHub Actions CI
 
 Add this workflow to your repository as `.github/workflows/fm1.yml`. It

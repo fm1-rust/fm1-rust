@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
@@ -30,6 +34,4 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
-      - run: cargo +stable test -p rticx-pi32v2 -p rticx-pi32v2-macro --all-features --locked
-      - name: Check that optimized executor slots have distinct addresses
-        run: cargo +stable test -p rticx-pi32v2-macro --release --test slots --locked
+      - run: cargo +stable test -p rticx-pi32v2 --all-features --locked
