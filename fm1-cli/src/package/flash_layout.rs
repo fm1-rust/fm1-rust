@@ -89,6 +89,102 @@ impl Linker {
         Ok(bytes)
     }
 
+    fn check_stack_paint(&self, main: &str, original: &[u8]) -> io::Result<()> {
+        let source = self.dir.path().join("unused.s");
+        // Only the linker script may opt in, regardless of member order.
+        let reordered = self.link_objects(&["-Tfm1.ld", "paint-first.a"], None)?;
+        assert_eq!(
+            load_regions(original, true, &[])?.app,
+            load_regions(&reordered, true, &[])?.app
+        );
+
+        // A non-LTO Rust build can reference a reader from a function that
+        // section GC discards after the linker extracts watermark.o.
+        let gc = ["--gc-sections", "-Tfm1.ld", "startup.a"];
+        let baseline = self.link_objects(&gc, None)?;
+        fs::write(
+            &source,
+            format!(
+                "{main}.section .text.unused,\"ax\",@progbits\nunused: goto fm1_user_stack_free\n"
+            ),
+        )?;
+        self.assemble(&source, "test.o")?;
+        for archive in ["startup.a", "paint-first.a"] {
+            let flags = ["--gc-sections", "-Tfm1.ld", archive];
+            let unused = self.link_objects(&flags, None)?;
+            assert_eq!(
+                load_regions(&baseline, true, &[])?.app,
+                load_regions(&unused, true, &[])?.app
+            );
+            // An explicit opt-in must retain the prefix even under section GC.
+            let opts = [
+                "--gc-sections",
+                "-Tfm1.ld",
+                "-Tfm1-stack-watermark.x",
+                archive,
+            ];
+            let enabled = self.link_objects(&opts, None)?;
+            assert!(
+                load_regions(&enabled, true, &[])?.app.len()
+                    > load_regions(&baseline, true, &[])?.app.len()
+            );
+        }
+        Ok(())
+    }
+
+    fn check_wrapped_start(&self, main: &str) -> io::Result<()> {
+        let source = self.dir.path().join("wrapped.s");
+        // With --wrap=_start the CPU1 reset prefix must still reach the
+        // application's mailbox hook. GC drops the hook if it is bypassed.
+        fs::write(
+            &source,
+            format!(
+                r#"{main}
+                .globl fm1_cpu1_hold
+                fm1_cpu1_hold: rts
+                .section .text.wrap,"ax",@progbits
+                .globl __wrap__start
+                __wrap__start: goto __real__start
+                "#
+            ),
+        )?;
+        self.assemble(&source, "test.o")?;
+        for paint in [false, true] {
+            let mut flags = vec![
+                "--gc-sections",
+                "--undefined=fm1_cpu1_probe_reset",
+                "--wrap=_start",
+                "-Tfm1.ld",
+            ];
+            if paint {
+                flags.push("-Tfm1-stack-watermark.x");
+            }
+            flags.push("startup.a");
+            let image = self.link_objects(&flags, None)?;
+            let elf = super::ElfBytes::<super::LittleEndian>::minimal_parse(&image)
+                .map_err(super::invalid)?;
+            let (symbols, names) = elf
+                .symbol_table()
+                .map_err(super::invalid)?
+                .ok_or_else(|| super::invalid("missing startup symbols"))?;
+            let address = |name: &str| {
+                symbols
+                    .iter()
+                    .find(|s| names.get(s.st_name as usize).ok() == Some(name))
+                    .map(|s| s.st_value)
+                    .ok_or_else(|| super::invalid(format!("missing {name}")))
+            };
+            assert!(address("__wrap__start")? > address("_start")?);
+            let target = if paint {
+                "fm1_paint_stacks"
+            } else {
+                "fm1_crt_start"
+            };
+            assert_eq!(address("__fm1_after_entry")?, address(target)?);
+        }
+        Ok(())
+    }
+
     // Link the actual startup archive with and without the optional prefix.
     fn xip_ram(&self) -> io::Result<()> {
         let dir = self.dir.path();
@@ -98,13 +194,18 @@ impl Linker {
         // An unused worker must stay in the archive, even with painting on.
         // Pulling this object would require the missing CPU1 application entry.
         self.assemble(&runtime.join("cpu1_entry.S"), "cpu1_entry.o")?;
-        assert!(
-            Command::new(self.bin.join("llvm-ar"))
-                .current_dir(dir)
-                .args(["crs", "startup.a", "crt0.o", "watermark.o", "cpu1_entry.o"])
-                .status()?
-                .success()
-        );
+        for (archive, first, second) in [
+            ("startup.a", "crt0.o", "watermark.o"),
+            ("paint-first.a", "watermark.o", "crt0.o"),
+        ] {
+            assert!(
+                Command::new(self.bin.join("llvm-ar"))
+                    .current_dir(dir)
+                    .args(["crs", archive, first, second, "cpu1_entry.o"])
+                    .status()?
+                    .success()
+            );
+        }
 
         let main = ".text\n.globl main\nmain: rts\n";
         let source = dir.join("ram.s");
@@ -113,6 +214,9 @@ impl Linker {
         let plain = ["-Tfm1.ld", "startup.a"];
         let extra = ["-Tfm1.ld", "-Tfm1-xip-ram.x", "startup.a"];
         let original = self.link_objects(&plain, None)?;
+        self.check_stack_paint(main, &original)?;
+        self.check_wrapped_start(main)?;
+
         let ram = format!(
             "{main}
             .section .fm1_stage,\"aw\",@nobits

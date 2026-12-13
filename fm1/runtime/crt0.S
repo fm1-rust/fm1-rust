@@ -5,14 +5,15 @@
    stacks, copies .data, clears .bss and calls main. */
 
 	.section .entry,"ax"
-	/* The optional watermark prefix overrides _start and jumps here. */
-	.weak _start
+	/* Keep a single reset entry so --wrap=_start works with either layout. */
+	.globl _start
 	.globl fm1_crt_start
 _start:
-fm1_crt_start:
 	goto 1f				/* as JieLi's images start: an entry, and a return at +2 */
 	rts
 1:	cli
+	goto __fm1_after_entry
+fm1_crt_start:
 	ssp = __sstack_top
 	sp = __stack_top
 	r1 = __data_load

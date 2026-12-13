@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.7 (2026-12-12)
+
+### Fixed
+
+- Keep stack painting opt-in when linking without LTO. An unused stack
+  reader could pull in the startup prefix and fail a normal `-Tfm1.ld`
+  link with an undefined `__fm1_paint_cpu0` symbol.
+
 ## 0.2.6 (2026-12-12)
 
 ### Added

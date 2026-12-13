@@ -1,16 +1,10 @@
-/* The CPU1 reset prefix, when present, jumps to _start after holding
-   the worker. Preserve the bootloader entry and return at +2 on CPU0. */
+/* fm1-stack-watermark.x routes the CRT here with interrupts disabled. */
     .section .entry.stack_paint,"ax",@progbits
     /* Optional stack labels must never pull in an unused worker. */
     .weak __fm1_paint_usp1, __fm1_paint_end1
     .weak fm1_cpu1_sstack_bottom, fm1_cpu1_sstack_top
-    .globl _start
     .globl fm1_paint_stacks
-_start:
 fm1_paint_stacks:
-    goto 1f
-    rts
-1:  cli
     r2 = 0xa55ac33c
     .macro paint bottom, top
     r0 = \bottom
