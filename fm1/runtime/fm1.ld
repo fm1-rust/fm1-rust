@@ -15,8 +15,10 @@ SECTIONS {
   /* Only the CPU1 probe images pull the early hold routine from the archive. */
   .entry : {
     KEEP(*(.entry.cpu1_probe))
-    KEEP(*(.entry.stack_paint))
     KEEP(*(.entry))
+    /* EXTERN in fm1-stack-watermark.x retains the optional prefix. A dead
+       call to a stack reader can also extract watermark.o from a Rust rlib. */
+    *(.entry.stack_paint)
   } > flash
   /* A direct reference to the optional symbol extracts the worker from
      the archive even when only a dependency enabled cpu1-probe. */
@@ -47,6 +49,9 @@ ASSERT((SIZEOF(.fm1_stage) == 0 || ADDR(.fm1_stage) < ORIGIN(ram)) &&
        (SIZEOF(.fm1_plugins) == 0 || ADDR(.fm1_plugins) < ORIGIN(ram)) &&
        (SIZEOF(.fm1_app) == 0 || ADDR(.fm1_app) < ORIGIN(ram)),
        "include fm1-xip-ram.x to place extra SRAM sections")
+
+/* fm1-stack-watermark.x can insert stack painting before stack setup. */
+PROVIDE(__fm1_after_entry = fm1_crt_start);
 
 /* A worker image can select a BSP-managed user stack with fm1-cpu1-stack.x. */
 PROVIDE(__fm1_cpu1_boot_entry = fm1_cpu1_entry);
