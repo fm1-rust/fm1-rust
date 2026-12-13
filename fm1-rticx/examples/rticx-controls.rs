@@ -3,12 +3,55 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
+/// Count both directions at the producer. A reversal can hide motion in
+/// the signed total, and dropped sweeps do not always contain a turn.
+#[cfg(any(target_os = "none", test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KnobCounts {
+    clockwise: u16,
+    counterclockwise: u16,
+    dropped: u16,
+}
+
+#[cfg(any(target_os = "none", test))]
+impl KnobCounts {
+    fn record(&mut self, delta: i8, full: bool) {
+        let distance = u16::from(delta.unsigned_abs());
+        let count = if delta < 0 {
+            &mut self.counterclockwise
+        } else {
+            &mut self.clockwise
+        };
+        *count = count.saturating_add(distance);
+        if full {
+            self.dropped = self.dropped.saturating_add(distance);
+        }
+    }
+}
+
+#[test]
+fn count_motion_before_the_queue_and_only_mark_lost_detents() {
+    let mut knob = KnobCounts::default();
+    knob.record(3, false);
+    knob.record(-3, true);
+    knob.record(0, true);
+    knob.record(2, true);
+    assert_eq!(
+        (knob.clockwise, knob.counterclockwise, knob.dropped),
+        (5, 3, 5)
+    );
+    knob.dropped = u16::MAX;
+    knob.record(i8::MIN, true);
+    assert_eq!((knob.counterclockwise, knob.dropped), (131, u16::MAX));
+}
+
 #[cfg(target_os = "none")]
 #[fm1_rticx::app(dispatchers = [SOFT0, SOFT1])]
 mod app {
+    use super::KnobCounts;
     use fm1_controls::{
         Button, Controls, Encoder, Event, Leds, MasterLevel, PianoKey, PlayLedState, QueuedScan,
-        ScanQueue, ScanReceiver, ScanSender, Switch, TapHold,
+        ScanQueue, ScanReceiver, ScanSender, Switch, TapHold, TrySendError,
     };
     use fm1_graphics::{TextGrid, palette};
     use fm1_rticx::bsp::Cpu0;
@@ -86,7 +129,7 @@ mod app {
             }
         }
 
-        fn show_timing(&self, screen: &mut TextGrid, peak_irq_ticks: u32) {
+        fn show_timing(&self, screen: &mut TextGrid, peak_irq_ticks: u32, knobs: [KnobCounts; 4]) {
             let us = |ticks: u32| ticks.div_ceil(Timers::CRYSTAL_HZ / 1_000_000);
             screen.text(0, 0, b"PANEL TIMING", palette::CYAN);
             for (row, label, value) in [
@@ -96,6 +139,21 @@ mod app {
             ] {
                 screen.text(0, row, label, palette::MUTED);
                 screen.number(11, row, 9, value, palette::WHITE);
+            }
+            screen.text(0, 6, b"      CW   CCW  DROP", palette::MUTED);
+            for ((row, label), knob) in [(7, b"K1"), (8, b"K2"), (9, b"K3"), (10, b"K4")]
+                .into_iter()
+                .zip(knobs)
+            {
+                screen.text(0, row, label, palette::WHITE);
+                screen.number(3, row, 5, u32::from(knob.clockwise), palette::CYAN);
+                screen.number(9, row, 5, u32::from(knob.counterclockwise), palette::CYAN);
+                let ink = if knob.dropped == 0 {
+                    palette::MUTED
+                } else {
+                    palette::AMBER
+                };
+                screen.number(15, row, 5, u32::from(knob.dropped), ink);
             }
             screen.text(0, 14, b"RELEASE HOME TO EXIT", palette::MUTED);
         }
@@ -182,6 +240,7 @@ mod app {
         view: View,
         leds: Leds,
         peak_irq_ticks: u32,
+        knobs: [KnobCounts; 4],
     }
 
     #[init]
@@ -198,6 +257,7 @@ mod app {
                 view,
                 leds: view.leds,
                 peak_irq_ticks: 0,
+                knobs: [KnobCounts::default(); 4],
             },
             TaskInits {
                 panel: Panel {
@@ -223,7 +283,7 @@ mod app {
         Draw::spawn(()).expect("one screen task");
     }
 
-    #[task(binds = TIMER5, priority = 3, shared = [leds, peak_irq_ticks])]
+    #[task(binds = TIMER5, priority = 3, shared = [leds, peak_irq_ticks, knobs])]
     struct Panel {
         timer: Timer5,
         controls: Cpu0<Controls>,
@@ -251,7 +311,18 @@ mod app {
                     enter_download_mode();
                 }
                 // A full queue reports the lost sweeps on the next successful send.
-                let _ = self.sender.try_send(scan, captured_at);
+                let deltas = scan.knob_deltas();
+                let full = matches!(
+                    self.sender.try_send(scan, captured_at),
+                    Err(TrySendError::Full(_))
+                );
+                if deltas != [0; 4] {
+                    self.shared().knobs.lock(|knobs| {
+                        for (knob, delta) in knobs.iter_mut().zip(deltas) {
+                            knob.record(delta, full);
+                        }
+                    });
+                }
             }
             let elapsed = cycles().wrapping_sub(started);
             if elapsed > self.peak_irq_ticks {
@@ -282,7 +353,7 @@ mod app {
         }
     }
 
-    #[async_task(priority = 1, shared = [view, peak_irq_ticks])]
+    #[async_task(priority = 1, shared = [view, peak_irq_ticks, knobs])]
     struct Draw {
         display: Cpu0<Display>,
     }
@@ -309,7 +380,8 @@ mod app {
                 }
                 if home {
                     let peak = self.shared().peak_irq_ticks.lock(|peak| *peak);
-                    view.show_timing(&mut screen, peak);
+                    let knobs = self.shared().knobs.lock(|counts| *counts);
+                    view.show_timing(&mut screen, peak, knobs);
                 } else {
                     view.show(&mut screen);
                 }

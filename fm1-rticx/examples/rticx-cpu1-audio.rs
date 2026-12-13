@@ -25,9 +25,6 @@ mod native {
     #[link(name = "fm1_cpu1_probe", kind = "static")]
     unsafe extern "C" {
         fn fm1_cpu1_audio_clear();
-        fn fm1_cpu1_probe_run(persistent: u32) -> u32;
-        pub(super) safe fn fm1_cpu1_probe_healthy() -> u32;
-        pub(super) safe fn fm1_cpu1_probe_stop();
         pub(super) safe fn fm1_cpu1_audio_submit(job: u32, gate: u32);
         pub(super) safe fn fm1_cpu1_audio_done() -> u32;
         pub(super) safe fn fm1_cpu1_audio_held() -> u32;
@@ -44,7 +41,7 @@ mod native {
         // NOLOAD mailbox while held, before releasing the fixed peer entry.
         unsafe {
             fm1_cpu1_audio_clear();
-            fm1_cpu1_probe_run(1)
+            fm1_rticx::bsp::cpu1::start() as u32
         }
     }
 
@@ -55,8 +52,14 @@ mod native {
         unsafe { fm1_cpu1_audio_copy(block.as_mut_ptr()) }
     }
 
+    pub(super) fn stop() {
+        // SAFETY: CPU0 exclusively shuts down this fixed worker, which
+        // owns only permanent mailbox words and its private stacks.
+        unsafe { fm1_rticx::bsp::cpu1::stop() };
+    }
+
     pub(super) fn exit() -> ! {
-        fm1_cpu1_probe_stop();
+        stop();
         fm1_rticx::bsp::enter_download_mode()
     }
 }
@@ -189,7 +192,7 @@ mod app {
             let mut action = Ok(Action::Silence);
             let block = &mut self.block;
             let result = output.try_write_with(|| {
-                action = if native::fm1_cpu1_probe_healthy() == 0 {
+                action = if !fm1_rticx::bsp::cpu1::healthy() {
                     Err("CPU1")
                 } else {
                     self.pipe
@@ -315,7 +318,7 @@ mod app {
                     });
                 }
                 if report.status != "RUN" && !stopped {
-                    native::fm1_cpu1_probe_stop();
+                    native::stop();
                     stopped = true;
                 }
                 let mut led = self.panel.led();

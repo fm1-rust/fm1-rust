@@ -1,82 +1,13 @@
 //! Firmware Hub identity discovery and M-UPGRADE loader handoff on USB cable zero.
 
-use super::{EventPacket, MidiDevice, PacketBuffer};
+use super::{EventPacket, MidiDevice, PacketBuffer, SysEx, SysExPackets};
 use crate::storage::StoragePort;
 use core::convert::Infallible;
 
 const ID: &str = env!("FM1_PRODUCT_ID");
-const QUERY: &[u8] = &[0, 0x32, 0x45, 0, 0, 0, 0x40, 0x7f];
-const FULL: &[u8] = &[0, 0x32, 0x45, 8, 0, 0, 0x40, 0, 0x7e, 1];
-const START: &[u8] = &[0x22, 0x24, 0x35, 0x7f];
-
-#[derive(Debug)]
-struct Frame<const N: usize> {
-    bytes: [u8; N],
-    len: usize,
-    active: bool,
-}
-
-impl<const N: usize> Frame<N> {
-    const fn new() -> Self {
-        Self {
-            bytes: [0; N],
-            len: 0,
-            active: false,
-        }
-    }
-
-    // Consume whole cable-zero USB-MIDI packets. Ignore separately packetized
-    // real-time events; a replacement F0 starts over after truncation or overflow.
-    fn push(&mut self, packet: EventPacket) -> Option<&[u8]> {
-        let [cin, a, b, c] = packet;
-        let data = [a, b, c];
-        let n = match cin {
-            4 | 7 => 3,
-            5 => 1,
-            6 => 2,
-            // Other cables and interleaved real-time bytes do not interrupt a frame.
-            0x10..=0xff => return None,
-            0xf if a >= 0xf8 => return None,
-            _ => {
-                self.active = false;
-                return None;
-            }
-        };
-        if a == 0xf0 {
-            self.len = 0;
-            self.active = true;
-        }
-        if !self.active {
-            return None;
-        }
-        let mut payload = &data[usize::from(a == 0xf0)..n];
-        let end = cin != 4;
-        if end {
-            self.active = false;
-            payload = payload.strip_suffix(&[0xf7])?;
-        }
-        if payload.iter().any(|b| *b > 0x7f) || payload.len() > N.saturating_sub(self.len) {
-            self.active = false;
-            return None;
-        }
-        self.bytes[self.len..][..payload.len()].copy_from_slice(payload);
-        self.len = self.len.saturating_add(payload.len());
-        end.then_some(&self.bytes[..self.len])
-    }
-}
-
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "At most 16 three-byte USB events."
-)]
-fn packets<'a>(wire: &[u8], out: &'a mut PacketBuffer) -> &'a [EventPacket] {
-    for (index, (chunk, p)) in wire.chunks(3).zip(out.iter_mut()).enumerate() {
-        let last = index + 1 == wire.len().div_ceil(3);
-        *p = [if last { [0, 5, 6, 7][chunk.len()] } else { 4 }, 0, 0, 0];
-        p[1..][..chunk.len()].copy_from_slice(chunk);
-    }
-    &out[..wire.len().div_ceil(3)]
-}
+const QUERY: &[u8] = &[0xf0, 0, 0x32, 0x45, 0, 0, 0, 0x40, 0x7f, 0xf7];
+const FULL: &[u8] = &[0xf0, 0, 0x32, 0x45, 8, 0, 0, 0x40, 0, 0x7e, 1, 0xf7];
+const START: &[u8] = &[0xf0, 0x22, 0x24, 0x35, 0x7f, 0xf7];
 
 #[expect(
     clippy::arithmetic_side_effects,
@@ -97,13 +28,18 @@ fn identity(out: &mut PacketBuffer) -> &[EventPacket] {
         wire[1 + bit / 7] |= value.to_le_bytes()[0] & 127;
         wire[2 + bit / 7] |= (value >> 7).to_le_bytes()[0];
     }
-    packets(&wire, out)
+    let packets = SysExPackets::new(&wire).expect("seven-bit identity frame");
+    let count = packets.len();
+    for (slot, packet) in out.iter_mut().zip(packets) {
+        *slot = packet;
+    }
+    &out[..count]
 }
 
 /// Feed every received batch to this service alongside the instrument's MIDI parser.
 #[derive(Debug)]
 pub struct FirmwareUpdate {
-    command: Frame<10>,
+    command: SysEx<12>,
     session: Option<u32>,
     reply: bool,
     start: bool,
@@ -120,7 +56,7 @@ impl FirmwareUpdate {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            command: Frame::new(),
+            command: SysEx::new(),
             session: None,
             reply: false,
             start: false,
@@ -198,12 +134,45 @@ impl FirmwareUpdate {
 #[cfg(fm1)]
 mod native;
 
+// Felucca's ota_frame_get accepts 640 bytes between F0 and F7.
+#[cfg(any(fm1, test))]
+type OtaFrame = SysEx<{ 640 + 2 }>;
+
+#[cfg(any(fm1, test))]
+fn ota_payload(frame: &mut OtaFrame, packet: EventPacket) -> Option<&[u8]> {
+    let [0xf0, payload @ .., 0xf7] = frame.push(packet)? else {
+        return None;
+    };
+    Some(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ota_receives_the_entire_payload_without_wire_delimiters() {
+        let mut rx = OtaFrame::new();
+        let mut wire = [0x55; 643];
+        wire[0] = 0xf0;
+        wire[642] = 0xf7;
+        for p in SysExPackets::new(&wire).expect("oversized frame") {
+            assert!(ota_payload(&mut rx, p).is_none());
+        }
+        wire[641] = 0xf7;
+        let mut packets = SysExPackets::new(&wire[..642]).expect("maximum frame");
+        while packets.len() > 1 {
+            assert!(ota_payload(&mut rx, packets.next().expect("data")).is_none());
+        }
+        assert_eq!(
+            ota_payload(&mut rx, packets.next().expect("end")),
+            Some(&wire[1..641])
+        );
+    }
+
     #[test]
     fn upgrade_requires_one_complete_cable_zero_frame() {
-        let mut cmd = Frame::<10>::new();
+        let mut cmd = SysEx::<12>::new();
         assert_eq!(cmd.push([4, 0xf0, 0x22, 0x24]), None);
         assert_eq!(cmd.push([0xf, 0xf8, 0, 0]), None);
         assert_eq!(cmd.push([0x17, 0x35, 0x7f, 0xf7]), None);
@@ -223,10 +192,10 @@ mod tests {
     #[test]
     fn identity_reply_is_a_zero_padded_full_id_with_checksum() {
         let mut reply = PacketBuffer::default();
-        let mut rx = Frame::<39>::new();
+        let mut rx = SysEx::<41>::new();
         let mut encoded = None;
         for &p in identity(&mut reply) {
-            if let Some(data) = rx.push(p) {
+            if let Some([0xf0, data @ .., 0xf7]) = rx.push(p) {
                 encoded = <[u8; 39]>::try_from(data).ok();
             }
         }

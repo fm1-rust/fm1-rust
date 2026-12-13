@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Skip packed PCM1 groups with `Iterator::nth`. Add `pcm::encode_delta`
+  and `PackedPcm16::delta_samples` for lossless second differences with
+  independent 128-frame predictor blocks.
+
 ### Changed
 
 - Raise the minimum supported Rust version from 1.88 to 1.95.

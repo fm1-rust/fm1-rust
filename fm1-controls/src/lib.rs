@@ -7,6 +7,7 @@ mod tap_hold;
 use core::{
     cell::RefCell,
     future::poll_fn,
+    ops::RangeInclusive,
     task::{Poll, Waker},
 };
 use critical_section::Mutex;
@@ -14,6 +15,32 @@ pub use fm1::panel::*;
 use heapless::Deque;
 pub use rtic_sync::channel::{ReceiveError, TrySendError};
 pub use tap_hold::{Gesture, TapHold};
+
+/// Apply signed encoder detents to a bounded position, moving `step` units
+/// per detent. Clockwise increases the value. The step is relative to the
+/// current position, so switching to coarse control preserves a fine edit
+/// until the position reaches a stop.
+///
+/// Pass the detents from [`Scan::encoder_delta`], [`Scan::knob_deltas`], or
+/// [`Event::Turned`]. A batch can move more than 127 positions in one call.
+/// A zero step or zero detents just clamps the current value to the range.
+///
+/// # Panics
+///
+/// Panics if the lower bound exceeds the upper bound.
+#[inline]
+#[must_use]
+pub fn turn_bounded(current: u8, detents: i8, step: u8, range: RangeInclusive<u8>) -> u8 {
+    // No two u8 positions are more than 255 units apart. Saturating the
+    // unsigned distance keeps the full travel even for i8::MIN.
+    let distance = detents.unsigned_abs().saturating_mul(step);
+    let next = if detents < 0 {
+        current.saturating_sub(distance)
+    } else {
+        current.saturating_add(distance)
+    };
+    next.clamp(*range.start(), *range.end())
+}
 
 /// One completed panel sweep and its position relative to any lost input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -241,6 +268,26 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn coarse_turns_preserve_the_fine_offset_between_stops() {
+        let fine = turn_bounded(32, 1, 1, 5..=200);
+        let coarse = turn_bounded(fine, 3, 10, 5..=200);
+        assert_eq!(coarse, 63);
+        assert_eq!(turn_bounded(coarse, -3, 10, 5..=200), fine);
+        assert_eq!(turn_bounded(fine, 0, 10, 5..=200), fine);
+        assert_eq!(turn_bounded(fine, 1, 0, 5..=200), fine);
+    }
+
+    #[test]
+    fn batched_turns_reach_both_stops_without_wrapping() {
+        assert_eq!(turn_bounded(5, 20, 10, 5..=200), 200);
+        assert_eq!(turn_bounded(200, -20, 10, 5..=200), 5);
+        assert_eq!(turn_bounded(0, i8::MAX, 255, 0..=255), 255);
+        assert_eq!(turn_bounded(255, i8::MIN, 255, 0..=255), 0);
+        assert_eq!(turn_bounded(255, i8::MIN, 1, 0..=255), 127);
+        assert_eq!(turn_bounded(0, 0, 1, 5..=200), 5);
+    }
 
     #[derive(Default)]
     struct CountWakes(AtomicUsize);

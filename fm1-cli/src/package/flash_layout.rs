@@ -44,15 +44,27 @@ impl Linker {
         "#
             ),
         )?;
+        self.assemble(Path::new("test.s"), "test.o")?;
+        self.link_objects(scripts, error)
+    }
+
+    fn assemble(&self, source: &Path, object: &str) -> io::Result<()> {
         let assembled = Command::new(self.bin.join("clang"))
-            .current_dir(dir)
-            .args(["--target=pi32v2", "-c", "test.s", "-o", "test.o"])
+            .current_dir(self.dir.path())
+            .args(["--target=pi32v2", "-c"])
+            .arg(source)
+            .args(["-o", object])
             .output()?;
         assert!(
             assembled.status.success(),
             "{}",
             String::from_utf8_lossy(&assembled.stderr)
         );
+        Ok(())
+    }
+
+    fn link_objects(&self, scripts: &[&str], error: Option<&str>) -> io::Result<Vec<u8>> {
+        let dir = self.dir.path();
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let linked = Command::new(self.bin.join("ld.lld"))
             .current_dir(dir)
@@ -76,6 +88,116 @@ impl Linker {
         load_regions(&bytes, scripts.contains(&"-Tfm1.ld"), &[])?;
         Ok(bytes)
     }
+
+    // Link the actual startup archive with and without the optional prefix.
+    fn xip_ram(&self) -> io::Result<()> {
+        let dir = self.dir.path();
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fm1/runtime");
+        self.assemble(&runtime.join("crt0.S"), "crt0.o")?;
+        self.assemble(&runtime.join("watermark.S"), "watermark.o")?;
+        // An unused worker must stay in the archive, even with painting on.
+        // Pulling this object would require the missing CPU1 application entry.
+        self.assemble(&runtime.join("cpu1_entry.S"), "cpu1_entry.o")?;
+        assert!(
+            Command::new(self.bin.join("llvm-ar"))
+                .current_dir(dir)
+                .args(["crs", "startup.a", "crt0.o", "watermark.o", "cpu1_entry.o"])
+                .status()?
+                .success()
+        );
+
+        let main = ".text\n.globl main\nmain: rts\n";
+        let source = dir.join("ram.s");
+        fs::write(&source, main)?;
+        self.assemble(&source, "test.o")?;
+        let plain = ["-Tfm1.ld", "startup.a"];
+        let extra = ["-Tfm1.ld", "-Tfm1-xip-ram.x", "startup.a"];
+        let original = self.link_objects(&plain, None)?;
+        let ram = format!(
+            "{main}
+            .section .fm1_stage,\"aw\",@nobits
+            .space 81920
+            .section .fm1_plugins,\"aw\",@nobits
+            .space 65536
+            .section .fm1_app,\"aw\",@nobits
+            .space 65536
+        "
+        );
+        fs::write(&source, &ram)?;
+        self.assemble(&source, "test.o")?;
+        self.link_objects(&plain, Some("include fm1-xip-ram.x"))?;
+        let image = self.link_objects(&extra, None)?;
+        assert_eq!(
+            load_regions(&original, true, &[])?.app,
+            load_regions(&image, true, &[])?.app
+        );
+        let elf = super::ElfBytes::<super::LittleEndian>::minimal_parse(&image)
+            .map_err(super::invalid)?;
+        for (name, address) in [
+            (".fm1_stage", 0x01c0_c000),
+            (".fm1_plugins", 0x01c2_0000),
+            (".fm1_app", 0x01c3_0000),
+        ] {
+            let section = super::named_section(&elf, name)?;
+            assert_eq!(section.sh_type, super::abi::SHT_NOBITS);
+            assert_eq!(section.sh_addr, address);
+        }
+        let painted = [
+            "-Tfm1.ld",
+            "-Tfm1-xip-ram.x",
+            "-Tfm1-stack-watermark.x",
+            "startup.a",
+        ];
+        let image = self.link_objects(&painted, None)?;
+        assert!(
+            load_regions(&image, true, &[])?.app.len()
+                > load_regions(&original, true, &[])?.app.len()
+        );
+        let mut bad = vec!["--defsym=__fm1_cpu0_stack_floor=0x01c78001"];
+        bad.extend(painted);
+        self.link_objects(&bad, Some("invalid CPU0 stack watermark bounds"))?;
+
+        // Combine all three SRAM regions with XIP assets and one factory slot.
+        // Only initialized data belongs in the application payload.
+        fs::write(
+            &source,
+            format!(
+                r#"{ram}
+                .data
+                .space 4, 0x55
+                .section .fm1_assets,"a"
+                .byte 0x77
+                .section .seed,"",@progbits
+                .byte 0x33
+            "#
+            ),
+        )?;
+        self.assemble(&source, "test.o")?;
+        let combined = [
+            "--defsym=__fm1_storage_slots=1",
+            "--defsym=__fm1_storage_copy_sectors=3",
+            "-Tfm1-assets.ld",
+            "-Tfm1-storage.x",
+            "-Tfm1-xip-ram.x",
+            "-Tfm1-stack-watermark.x",
+            "startup.a",
+        ];
+        let image = self.link_objects(&combined, None)?;
+        let seeds = ["SYN1:.seed".parse().map_err(super::invalid)?];
+        let regions = load_regions(&image, false, &seeds)?;
+        assert!(regions.app.ends_with(&[0x55; 4]));
+        assert_eq!(regions.assets, Some((0x1000, [0x77].as_slice())));
+        assert!(
+            regions
+                .storage
+                .is_some_and(|s| s.start == 0xd6000 && s.bytes[256] == 0x33)
+        );
+
+        fs::write(&source, format!("{ram}.space 1\n"))?;
+        self.assemble(&source, "test.o")?;
+        self.link_objects(&extra, Some("overflow"))?;
+        Ok(())
+    }
 }
 
 #[test]
@@ -87,6 +209,7 @@ fn flash_boundaries() -> io::Result<()> {
             .into(),
         dir: tempfile::tempdir()?,
     };
+    linker.xip_ram()?;
     let assets = ["-Tfm1-assets.ld"];
     let storage = ["-Tfm1-assets.ld", "-Tfm1-storage.x"];
     let bank = [

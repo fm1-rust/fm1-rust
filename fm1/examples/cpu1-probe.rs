@@ -9,7 +9,7 @@
 #[cfg_attr(target_os = "none", unsafe(link_section = ".cpu1.text.rust"))]
 #[inline(never)]
 extern "C" fn fm1_cpu1_probe_word(challenge: u32) -> u32 {
-    challenge.rotate_left(7) ^ 0x000a_c791
+    fm1::cpu1::response(challenge)
 }
 
 /// # Safety
@@ -18,14 +18,10 @@ extern "C" fn fm1_cpu1_probe_word(challenge: u32) -> u32 {
 // SAFETY: this is the only C ABI main in the image, called once by crt0.
 #[unsafe(export_name = "main")]
 unsafe extern "C" fn probe_main() -> ! {
-    #[link(name = "fm1_cpu1_probe", kind = "static")]
-    unsafe extern "C" {
-        fn fm1_cpu1_probe_run(persistent: u32) -> u32;
-    }
     // SAFETY: referencing the probe pulls its reset prefix into .entry.
     // It held CPU1 before _start copied .data and cleared .bss. This is the
     // first CPU0 call after that initialization, with interrupts still masked.
-    let status = unsafe { fm1_cpu1_probe_run(0) };
+    let status = unsafe { fm1::cpu1::probe() };
     // SAFETY: the probe has held CPU1 again and restored both RAM vectors.
     // CPU0 still owns the peripherals and has not enabled interrupts.
     let board = unsafe { fm1::Board::from_reset() };
@@ -33,13 +29,13 @@ unsafe extern "C" fn probe_main() -> ! {
 }
 
 #[cfg(target_os = "none")]
-fn indicate(mut board: fm1::Board, status: u32) -> ! {
+fn indicate(mut board: fm1::Board, status: fm1::cpu1::BootStatus) -> ! {
     use fm1::{
         embedded_hal::{delay::DelayNs, digital::OutputPin},
         panel::PlayColor,
     };
-    let passed = status == 1;
-    let pulses = status.max(1);
+    let passed = status == fm1::cpu1::BootStatus::Passed;
+    let pulses = (status as u32).max(1);
     board.panel.led().set_color(if passed {
         PlayColor::Green
     } else {

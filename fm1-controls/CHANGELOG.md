@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Apply signed encoder detents to a bounded position with `turn_bounded`.
+  Choose the step size per control or page, including for batched turns.
 - Recognize taps, holds, and momentary modifiers with `TapHold` and `Gesture`.
   Scope a press to its original target, handle wrapping timestamps, and cancel
   gestures across gaps in the scan queue.

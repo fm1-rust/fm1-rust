@@ -118,7 +118,12 @@ fm1_cpu1_request:
 	.globl fm1_cpu1_response
 fm1_cpu1_response:
 	.space 32
+	/* The monitored stack script overrides these optional paint bounds. */
+	.weak __fm1_paint_usp1
+__fm1_paint_usp1:
 	.space 1024
+	.weak __fm1_paint_end1
+__fm1_paint_end1:
 	.globl fm1_cpu1_ustack_top
 fm1_cpu1_ustack_top:
 	.globl fm1_cpu1_sstack_bottom

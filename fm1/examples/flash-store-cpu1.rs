@@ -37,14 +37,6 @@ mod target {
     const NO_ACK: u32 = 19;
     const PATCH: [[u8; 4]; 2] = [[1, 0, 8, 70], [1, 1, 24, 50]];
 
-    #[link(name = "fm1_cpu1_probe", kind = "static")]
-    unsafe extern "C" {
-        fn fm1_cpu1_probe_run(persistent: u32) -> u32;
-        fn fm1_cpu1_audio_ready(reply: u32);
-        fn fm1_cpu1_probe_stop();
-        safe fn fm1_core_id() -> u32;
-    }
-
     unsafe extern "C" {
         // CPU0 checks the gate and restores interrupts. This operation never
         // changes SFC or the flash pins, including if the peer is misclassified.
@@ -57,7 +49,7 @@ mod target {
     #[unsafe(link_section = ".cpu1.text.flash_demo")]
     extern "C" fn fm1_cpu1_probe_word(challenge: u32) -> ! {
         // SAFETY: CPU1 alone publishes this boot response in the probe mailbox.
-        unsafe { fm1_cpu1_audio_ready(challenge.rotate_left(7) ^ 0x000a_c791) };
+        unsafe { fm1::cpu1::ready(challenge) };
         worker()
     }
 
@@ -117,12 +109,12 @@ mod target {
 
     fn details(
         line: &mut impl FnMut(i32, &str),
-        boot: u32,
+        boot: fm1::cpu1::BootStatus,
         negative: Option<u32>,
         positive: Option<u32>,
     ) {
         let mut codes = *b"B=-- N=-- P=-- C1=--------";
-        hex(&mut codes[2..4], boot);
+        hex(&mut codes[2..4], boot as u32);
         if let Some(rc) = negative {
             hex(&mut codes[7..9], rc);
         }
@@ -156,7 +148,7 @@ mod target {
     extern "C" fn start() -> ! {
         // SAFETY: startup as above, before Board starts TIMER4. The persistent
         // worker never touches peripherals, CPU0's stacks or its IRQ vectors.
-        let boot = unsafe { fm1_cpu1_probe_run(1) };
+        let boot = unsafe { fm1::cpu1::start() };
         // SAFETY: CPU0 has the ordinary post-CRT context and exclusive peripherals.
         let mut board = unsafe { Board::from_reset() };
         let mut port = board.take_storage().expect("one SPI NOR port");
@@ -179,7 +171,7 @@ mod target {
         let mut negative = None;
         let mut positive = None;
         JOB.store(STRAY_BIT, Ordering::Release);
-        let mut store = if boot != 1 {
+        let mut store = if boot != fm1::cpu1::BootStatus::Passed {
             Err("CPU1 boot failed")
         } else if !wait_for(WITHHOLDING) {
             Err("CPU1 XIP worker not ready")
@@ -295,10 +287,10 @@ mod target {
     }
 
     fn download() -> ! {
-        if fm1_core_id() == 0 {
+        if fm1::identity::core_id() == Some(0) {
             // SAFETY: CPU0 is outside a transfer and owns the probe. Hold CPU1
             // and restore its exception vector before invoking the loader.
-            unsafe { fm1_cpu1_probe_stop() };
+            unsafe { fm1::cpu1::stop() };
             fm1::enter_download_mode();
         }
         loop {

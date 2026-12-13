@@ -20,8 +20,7 @@ use fm1::{
 entry!(run);
 
 fn run(mut board: Board) -> ! {
-    // SAFETY: CHIP_ID is a word-readable MMIO register on the FM-1.
-    if unsafe { core::ptr::without_provenance::<u32>(0x10200).read_volatile() } != 0x6f01 {
+    if fm1::identity::chip_id() != Some(0x6f01) {
         enter_download_mode();
     }
     let port = board.take_usb().expect("USB port");

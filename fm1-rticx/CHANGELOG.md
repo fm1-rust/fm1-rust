@@ -7,11 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Hold HOME in `rticx-controls` to compare decoded turns in each direction
+  and detents lost to a full queue for each of the four numbered knobs.
+
 ### Changed
 
 - Use the BSP's `PianoKey` MIDI conversions in the piano and waveform examples.
 - Use `fm1_controls::TapHold` for the octave-button recovery chord in the
   controls, piano, timing, and waveform examples.
+- Use the BSP's CPU1 startup, health, and shutdown functions in the
+  multicore audio example.
 
 ## 0.2.1 (2026-11-26)
 

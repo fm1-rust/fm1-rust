@@ -69,9 +69,21 @@ padding bits. Rate and channel routing belong to the application. Full-width
 noise can take more space than raw PCM. Other encodings, including FLAC,
 can be embedded with the same asset macro and linker script.
 
+Use `cursor.nth(n)` to skip `n` frames and consume the next one. The decoder
+reads only the width of each complete group it skips. To seek backwards,
+start a fresh cursor or restore a saved copy.
+
+For smooth waveforms, compare the size of `pcm::encode_delta(&samples)`
+with plain PCM1. It packs the second difference of each sample using
+wrapping 16-bit arithmetic. The previous sample and its slope both start
+at zero every 128 frames, so a seek only reconstructs the destination
+block. Store the chosen mode alongside the clip. Both encodings have the
+same header. Use `clip.delta_samples()` for second differences and
+`clip.samples()` for plain PCM1.
+
 ## Optional FLAC and WaveGraph samples
 
-Enable `flac` with Rust 1.89 or newer. On pi32v2 this adds
+Enable `flac` with Rust 1.95 or newer. On pi32v2 this adds
 `nanoaudio-flac` and `nanoaudio-core`. The default features of fm1-assets
 enable neither. Encode files on the host with a known maximum FLAC block
 size. A complete compressed file can stay in XIP. Keep one decoder per

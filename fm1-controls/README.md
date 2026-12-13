@@ -27,8 +27,25 @@ can recover current switch levels and MASTER from that frame. Presses and
 detents that occurred entirely in a gap cannot be reconstructed.
 
 The [`rticx-controls` example][example] uses eight slots, about 8.8 ms of
-sweeps from an empty queue at the standard scan rate. Hold HOME to see timing
-and drops.
+sweeps from an empty queue at the standard scan rate. Hold HOME to compare
+clockwise and counterclockwise detents on each knob with the number
+discarded when the queue filled.
+
+## Encoder steps
+
+Use `turn_bounded` to move a position between two stops. Keep the position
+in fine units and choose the step for the active page. Changing the step
+does not round the current value to a multiple of the new step.
+
+```rust
+use fm1_controls::turn_bounded;
+
+// Positions represent 10 ms each. Use ten positions per click for live
+// sweeps and one for fine edits.
+let position = turn_bounded(33, 1, 10, 5..=200);
+assert_eq!(position, 43);
+assert_eq!(turn_bounded(position, -1, 1, 5..=200), 42);
+```
 
 ## Taps, holds, and modifiers
 
