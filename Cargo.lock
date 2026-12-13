@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "critical-section",
  "embedded-graphics",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-assets"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nanoaudio-core",
  "nanoaudio-flac",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-audio"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "fm1",
  "fm1-graphics",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-controls"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "critical-section",
  "fm1",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-graphics"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embedded-graphics",
  "embedded-graphics-core",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-rticx"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "critical-section",
  "fm1",
@@ -1098,9 +1098,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
