@@ -16,6 +16,10 @@ on:
 
 permissions: {}
 
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false

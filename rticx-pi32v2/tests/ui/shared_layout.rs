@@ -19,6 +19,7 @@ mod app {
         fn exec(&'static mut self) -> !;
     }
 
+    #[derive(Clone, Copy, Debug)]
     pub struct Inner {
         second: u32,
     }

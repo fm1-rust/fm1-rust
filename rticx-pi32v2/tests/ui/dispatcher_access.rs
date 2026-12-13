@@ -36,10 +36,7 @@ trait ExecutorMethods: Sized {
     fn spawn(self) {}
     fn poll(self) {}
 }
-impl<F: core::future::Future<Output = ()> + 'static> ExecutorMethods
-    for rticx_pi32v2::executor::Installed<F>
-{
-}
+impl<F: Future<Output = ()> + 'static> ExecutorMethods for rticx_pi32v2::executor::Installed<F> {}
 
 #[rticx_pi32v2::app(device = crate, dispatchers = [SOFT0])]
 mod app {
