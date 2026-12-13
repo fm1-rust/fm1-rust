@@ -128,8 +128,14 @@ input task receiving it (`DISPATCH US`), and the number of dropped sweeps
 (`SCAN DROPS`). The example’s [`fm1-controls`][controls] FIFO holds eight sweeps.
 Only the display coalesces updates during normal operation. A full input FIFO
 drops the newest sweep. The next accepted one restores held levels, key LEDs
-and MASTER. The diagnostic counts only button presses and encoder detents it
-actually received.
+and MASTER. The main display counts only presses and turns it received.
+
+Hold HOME and turn each numbered knob ten clicks clockwise and ten back.
+Each row should gain ten in both `CW` and `CCW`. The scanner counts decoded
+detents in each direction before the FIFO, including turns on rejected
+sweeps. `DROP` counts just those rejected detents, in either direction.
+All three counters saturate at 65,535. A sweep can be dropped without
+losing a turn. These counts cannot measure contacts missed between scans.
 
 The piano starts its local keyboard and audio even if the BSP cannot start
 protected USB-MIDI. The current AC791N build takes this path and shows `USB-`.
@@ -574,7 +580,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [bsp-usb-log]: ../fm1/README.md#usb-debug-log
 [rticx-blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1-rticx/v0.2.1/fm1-rticx/examples/rticx-blink.rs
 [rticx-tone-example]: https://github.com/fm1-rust/fm1-rust/blob/862c16498a68b92a2d174140edf0e73e021aaf22/fm1-rticx/examples/rticx-tone.rs
-[rticx-controls-example]: https://github.com/fm1-rust/fm1-rust/blob/862c16498a68b92a2d174140edf0e73e021aaf22/fm1-rticx/examples/rticx-controls.rs
+[rticx-controls-example]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-rticx/examples/rticx-controls.rs
 [rticx-piano-example]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-rticx/examples/rticx-piano.rs
 [rticx-waveform-example]: https://github.com/fm1-rust/fm1-rust/blob/862c16498a68b92a2d174140edf0e73e021aaf22/fm1-rticx/examples/rticx-waveform.rs
 [rticx-timing-example]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-rticx/examples/rticx-timing.rs

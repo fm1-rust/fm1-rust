@@ -11,11 +11,15 @@ pub use embedded_io;
 #[cfg(feature = "audio")]
 pub mod audio;
 mod cpu0;
+#[cfg(feature = "cpu1-probe")]
+pub mod cpu1;
 pub use cpu0::Cpu0;
 pub mod display;
+pub mod identity;
 pub mod panel;
 pub mod power;
 mod registers;
+pub mod stack;
 #[cfg(feature = "flash-storage")]
 pub mod storage;
 #[cfg(test)]

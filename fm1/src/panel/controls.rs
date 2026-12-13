@@ -474,6 +474,38 @@ mod tests {
     }
 
     #[test]
+    fn all_knobs_decode_the_same_motion_on_their_own_contacts() {
+        // Replay both directions from the actual column words, including
+        // K1 and K2 sharing columns and K4 on the opposite end of the row.
+        for (index, (a, b, bit)) in [(8, 9, 1), (8, 9, 0), (6, 7, 0), (4, 5, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut inputs = Inputs::default();
+            for (phase, delta) in [
+                (0, 0),
+                (1, 0),
+                (3, 0),
+                (2, 0),
+                (0, 1),
+                (2, 0),
+                (3, 0),
+                (1, 0),
+                (0, -1),
+            ] {
+                let mut rows = [0; 11];
+                rows[a] = (phase >> 1) << bit;
+                rows[b] = (phase & 1) << bit;
+                let scan = inputs.sample(&rows, None);
+                let mut expected = [0; 4];
+                expected[index] = delta;
+                assert_eq!(scan.knob_deltas(), expected);
+                assert_eq!(scan.events().count(), usize::from(delta != 0));
+            }
+        }
+    }
+
+    #[test]
     fn knob_deltas_exclude_the_three_selectors() {
         let mut scan = Scan::default();
         assert!(!scan.any_encoder_turned());

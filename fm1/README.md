@@ -31,6 +31,13 @@ entry path.
 
 ## Board peripherals
 
+`fm1::identity::chip_id()` reads the full WL82 register. For m-bootloader,
+compare `identity::bootloader()?.board` with `identity::FM1_BOARD` and use
+`version()` for the optional build string. A direct boot can leave a stale
+[identity record][loader-spec] in SRAM. Neither observation qualifies a unit
+for DMA. `identity::core_id()` reports the executing core. All three hardware
+queries return `None` on the host.
+
 | Handle | Interface |
 | --- | --- |
 | `board.panel` | Borrow the PLAY/STOP indicator as an `OutputPin` or `StatefulOutputPin`. Its `set_color` method selects amber (default) or green. Sampling the active-low button briefly blanks the indicator and restores its color and on/off state. |
@@ -88,6 +95,54 @@ The task can also wake on locally produced output. The driver checks the two
 trailing SRAM guards during service and every 100 ms while waiting for an IRQ.
 An intact guard keeps that wait pending. A changed guard or an observed
 oversized normal packet count detaches USB0 and invokes the panic handler.
+
+With `usb-midi-copy`, a panic handler can read `usb_midi::copy_fault()`
+without borrowing the device. It records the first failure and its original
+register value, calibration pattern, or guard offset. On CPU0,
+`copy_fault_status()` samples the live DMA control register after detach
+and issues the receive barrier on a clean completion. Even a late completion
+leaves the buffers quarantined. The report lasts
+until reset. Applications own any persistent crash record.
+
+### USB-MIDI SysEx
+
+Feed packets in order to `usb_midi::SysEx::<N>::push`. Capacity and returned
+frames include F0 and F7. Interleaved clock packets leave a partial message
+intact. Reset the receiver and drop pending replies when the USB session changes.
+The updater and USB log share the cable-zero packet format.
+
+```rust
+use fm1::usb_midi::{PacketBuffer, SysEx, SysExPackets};
+
+let frame = [0xf0, 0x7d, 1, 0xf7];
+let mut tx = SysExPackets::new(&frame).unwrap();
+let mut rx = SysEx::<4>::new();
+let mut buffer = PacketBuffer::default();
+// A busy endpoint can accept only a prefix. Retry from the same iterator.
+assert_eq!(tx.send_with(&mut buffer, |_| 1), 1);
+assert_eq!(rx.push(buffer[0]), None);
+assert_eq!(rx.push(tx.next().unwrap()), Some(frame.as_slice()));
+```
+
+For a task that owns a reply across polls, encode directly into
+`SysExTx<N>`. A busy endpoint leaves the pending bytes intact. While
+`frame_open()` is true, defer other messages on the cable except real-time
+events. Call `reset()` on a session change.
+
+```rust
+use fm1::usb_midi::{PacketBuffer, SysExTx};
+
+let mut tx = SysExTx::<64>::new();
+assert!(tx.try_encode(|out| {
+    out[..4].copy_from_slice(&[0xf0, 0x7d, 1, 0xf7]);
+    4
+}));
+let mut buffer = PacketBuffer::default();
+tx.send_with(&mut buffer, |_| 1);
+assert!(tx.frame_open());
+tx.send_with(&mut buffer, |packets| packets.len());
+assert!(!tx.pending());
+```
 
 ### Stereo USB audio capture
 
@@ -601,6 +656,16 @@ repository owns the Hub card and the release asset.
 
 ### CPU1 boot probe
 
+The `cpu1-probe` feature exposes `fm1::cpu1`. Call the unsafe `probe()` for a
+one-shot test or `start()` for a persistent worker once on CPU0 before board
+startup. The fixed SRAM entry `fm1_cpu1_probe_word` either returns
+`response(challenge)` or calls `ready(challenge)` and stays in its loop.
+Only `BootStatus::Passed` indicates success. For a persistent worker, check
+`healthy()` alongside an application progress counter. A failing worker
+can report a terminal error with `fault_and_park()`. On CPU0 use `stop()`
+for terminal shutdown and leave the worker's storage reserved until reset.
+See the module's safety contracts and the [watchdog example](examples/watchdog.rs).
+
 Build the dedicated image with `./fm1/scripts/build-example.sh cpu1-probe`.
 Install `target/firmware/cpu1-probe.fwsc` as application firmware using the
 M-Bootloader procedure above. Power-cycle the unit and read the PLAY LED.
@@ -660,6 +725,37 @@ RTICX tasks and resource ceilings on the FM-1 continue to execute on CPU0.
 [cpu1-traces]: https://github.com/jvitkauskas/pi32v2-isa/blob/058b89bb835d12b194a9f13f51ec153c1d6cc24b/hw/fm1-2026-10-24-app4/README.md
 [cpu1-sequence]: https://github.com/jvitkauskas/pi32v2-isa/blob/058b89bb835d12b194a9f13f51ec153c1d6cc24b/docs/CPU1.md
 [cpu1-units]: https://sbegueria.github.io/fm1-dev-wiki/Second-Core.html
+
+### Stack watermarks and additional XIP RAM
+
+The following linker fragments are independent. Include either one after
+`fm1.ld` or `fm1-assets.ld` in the final application linker script.
+
+- `INCLUDE fm1-stack-watermark.x` paints the stacks at startup. Include it
+  after any custom stack layout, including `fm1-cpu1-stack.x`. Reserve the
+  entire range exclusively and set `__fm1_cpu0_stack_floor` for a custom
+  CPU0 supervisor stack. The defaults are 8 KiB per CPU0 stack and 1 KiB per
+  CPU1 probe stack. Call `fm1::stack::watermarks()` on each core outside
+  deadline-sensitive work. Untouched slots or values matching the paint can
+  overstate free space. Keep the hardware stack monitor enabled.
+- `INCLUDE fm1-xip-ram.x` exposes the regions below to flash-resident
+  applications that **reset on exit**. These areas can belong to the loader,
+  update stage, or download plug-ins at other times. Never return to those
+  programs or share their workspace while it is live. Check the
+  [m-bootloader memory map][loader-spec] for the target loader.
+
+| Input section | Start | Size |
+| --- | --- | --- |
+| `.fm1_stage` | `0x01c0c000` | 80 KiB |
+| `.fm1_plugins` | `0x01c20000` | 64 KiB |
+| `.fm1_app` | `0x01c30000` | 64 KiB |
+
+These sections are `NOLOAD`. Use `#[unsafe(link_section = ".fm1_app")]` on
+dedicated `MaybeUninit` storage, initialize it before reading, and keep
+initialization flags in ordinary RAM. Startup neither copies nor clears
+this storage. The default RAM region and firmware payload stay unchanged.
+
+[loader-spec]: https://github.com/jvitkauskas/m-bootloader/blob/eb4f2c1f83f30f99508d065cb98089e086b2440e/docs/SPEC.md
 
 ## Use from another crate
 

@@ -41,6 +41,10 @@ name = "rticx-trs-midi"
 required-features = ["midly"]
 
 [[example]]
+name = "rticx-controls"
+test = true
+
+[[example]]
 name = "rticx-cpu1-audio"
 required-features = ["audio", "cpu1-probe", "async-usb", "usb-log"]
 test = true

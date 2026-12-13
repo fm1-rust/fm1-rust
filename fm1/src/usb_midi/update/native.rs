@@ -1,6 +1,6 @@
 //! Synchronous transport hooks for Felucca's first stage. Only the CPU0 USB
 //! task enters these hooks; none of the pointers cross an interrupt or a poll.
-use super::{Frame, MidiDevice, PacketBuffer, packets};
+use super::{MidiDevice, OtaFrame, PacketBuffer, SysExPackets, ota_payload};
 use crate::time::{Timers, cycles};
 use core::ffi::c_void;
 
@@ -8,7 +8,7 @@ pub(super) struct Link<'a> {
     usb: &'a mut MidiDevice,
     session: Option<u32>,
     idle: &'a mut dyn FnMut(),
-    frame: Frame<640>,
+    frame: OtaFrame,
     batch: PacketBuffer,
     pending: core::ops::Range<usize>,
 }
@@ -19,7 +19,7 @@ impl<'a> Link<'a> {
             session: usb.session(),
             usb,
             idle,
-            frame: Frame::new(),
+            frame: OtaFrame::new(),
             batch: PacketBuffer::default(),
             pending: 0..0,
         }
@@ -38,7 +38,7 @@ impl<'a> Link<'a> {
             self.pending = 0..self.usb.receive(&mut self.batch).len();
         }
         for i in self.pending.by_ref() {
-            if let Some(frame) = self.frame.push(self.batch[i]) {
+            if let Some(frame) = ota_payload(&mut self.frame, self.batch[i]) {
                 out[..frame.len()].copy_from_slice(frame);
                 return frame.len();
             }
@@ -67,16 +67,18 @@ unsafe extern "C" fn fm1_update_tx(ctx: *mut Link<'_>, p: *const u8, n: u32) -> 
     if wire.len() > 48 {
         return -1;
     }
+    let Some(mut pending) = SysExPackets::new(wire) else {
+        return -1;
+    };
     let mut buf = PacketBuffer::default();
-    let mut pending = packets(wire, &mut buf);
     let start = cycles();
-    while !pending.is_empty() {
+    while pending.len() != 0 {
         link.poll();
         if link.usb.session() != link.session || cycles().wrapping_sub(start) >= Timers::CRYSTAL_HZ
         {
             return -1;
         }
-        pending = &pending[link.usb.send(pending)..];
+        pending.send_with(&mut buf, |packets| link.usb.send(packets));
     }
     0
 }

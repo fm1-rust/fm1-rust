@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a two-switch chord in either press order with `chord_pressed`.
 - Read all four numbered knobs with `Scan::knob_deltas`, iterate over
   `Encoder::KNOBS`, and detect turns on any encoder with `Scan::any_encoder_turned`.
+- Read the chip, core, and m-bootloader IDs through `identity`. Inspect the
+  first USB copy fault and the live DMA status from a panic handler.
+- Assemble and packetize USB-MIDI SysEx frames without allocation. Keep
+  pending replies across polls with `SysExTx`. The Firmware Hub updater
+  and USB log use the shared packetizer.
+- Expose the fixed CPU1 probe, worker lifecycle, and terminal fault
+  reporting through `cpu1`.
+- Opt in to stack watermarks with `fm1-stack-watermark.x` and up to 208 KiB
+  of additional uninitialized SRAM for XIP firmware with `fm1-xip-ram.x`.
 
 ## 0.2.5 (2026-12-09)
 

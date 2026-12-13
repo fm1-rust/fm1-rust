@@ -121,11 +121,7 @@ impl<T> Drop for Cpu0<T> {
 pub(super) fn on_cpu0() -> bool {
     #[cfg(fm1)]
     {
-        unsafe extern "C" {
-            fn fm1_core_id() -> u32;
-        }
-        // SAFETY: this shim only reads the current core number.
-        unsafe { fm1_core_id() == 0 }
+        crate::identity::core_id() == Some(0)
     }
     #[cfg(all(not(fm1), test))]
     {

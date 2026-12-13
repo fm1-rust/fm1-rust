@@ -4,6 +4,8 @@
 #![doc = include_str!("../README.md")]
 
 pub mod mix;
+mod timing;
+pub use timing::{DeadlineReport, MissCause, OutputHealth};
 
 pub use fm1::audio::*;
 pub use fm1::panel::MasterLevel;
@@ -98,6 +100,36 @@ fn prepare_block(
     render(block);
     apply_gain(block, from, to);
     block
+}
+
+/// Overwrite a stereo block with two signed 24-bit planes, without gain or mixing.
+#[inline]
+pub fn copy_stereo<const N: usize>(out: &mut Block<N>, left: &[I24; N], right: &[I24; N]) {
+    // Eight-frame chunks let pi32v2 unroll the inner loop on a full DMA half.
+    for ((dst, left), right) in out.chunks_mut(8).zip(left.chunks(8)).zip(right.chunks(8)) {
+        for ((frame, l), r) in dst.iter_mut().zip(left).zip(right) {
+            *frame = [l.inner(), r.inner()];
+        }
+    }
+}
+
+/// Offer the first frame to a capture FIFO, then stage the rest on the caller's core.
+///
+/// Pass a writer such as `|frames| writer.write_q23(frames)`. If it accepts zero
+/// frames, the staging block stays untouched. Otherwise release the source planes
+/// and offer the returned tail to the writer. The first frame is never repeated.
+#[inline]
+pub fn stage_capture<'a, const N: usize>(
+    staging: &'a mut Block<N>,
+    left: &[I24; N],
+    right: &[I24; N],
+    write_first: impl FnOnce(&[[i32; 2]]) -> usize,
+) -> &'a [[i32; 2]] {
+    if N == 0 || write_first(&[[left[0].inner(), right[0].inner()]]) == 0 {
+        return &[];
+    }
+    copy_stereo(staging, left, right);
+    &staging[1..]
 }
 
 /// Add separate left and right signed 24-bit input planes to an interleaved mix.
@@ -197,32 +229,73 @@ impl Stats {
         ended: u32,
         result: Refill,
     ) -> bool {
+        self.record_detailed(started, refill_ended, ended, result)
+            .is_some_and(DeadlineReport::overrun)
+    }
+
+    /// Forget the interval across an intentional pause. Keep all counters and peaks.
+    /// Skip recording intentionally muted service calls and resume with this baseline.
+    pub fn reset_interval(&mut self) {
+        self.last_start = None;
+    }
+
+    /// Record one service call and report its timing in wrapping TIMER4 ticks.
+    /// Pass the entry time, optional refill return time, and end of service.
+    /// This replaces a call to [`Self::record`] or [`Self::record_with_refill`].
+    /// A [`Refill::WouldBlock`] poll returns `None` and leaves all state intact.
+    pub fn record_detailed(
+        &mut self,
+        started: u32,
+        refill_ended: Option<u32>,
+        ended: u32,
+        result: Refill,
+    ) -> Option<DeadlineReport> {
         if result == Refill::WouldBlock {
-            return false;
+            return None;
         }
-        if result == Refill::Written
-            && let Some(at) = refill_ended
-        {
-            self.peak_commit_ticks = self.peak_commit_ticks.max(at.wrapping_sub(started));
+        let report = DeadlineReport {
+            elapsed_ticks: ended.wrapping_sub(started),
+            gap_ticks: self
+                .last_start
+                .replace(started)
+                .map(|last| started.wrapping_sub(last)),
+            commit_ticks: refill_ended
+                .filter(|_| result == Refill::Written)
+                .map(|at| at.wrapping_sub(started)),
+            late: result == Refill::Late,
+        };
+        if let Some(commit) = report.commit_ticks {
+            self.peak_commit_ticks = self.peak_commit_ticks.max(commit);
         }
-        let elapsed = ended.wrapping_sub(started);
-        self.peak_ticks = self.peak_ticks.max(elapsed);
-        let gap = self
-            .last_start
-            .replace(started)
-            .map_or(0, |last| started.wrapping_sub(last));
-        self.peak_gap_ticks = self.peak_gap_ticks.max(gap);
-        let overrun = result == Refill::Late || elapsed >= BLOCK_TICKS || gap >= 2 * BLOCK_TICKS;
-        if overrun {
+        self.peak_ticks = self.peak_ticks.max(report.elapsed_ticks);
+        self.peak_gap_ticks = self.peak_gap_ticks.max(report.gap_ticks.unwrap_or(0));
+        if report.overrun() {
             self.overruns = self.overruns.saturating_add(1);
         }
-        overrun
+        Some(report)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_skips_a_closed_fifo_and_never_duplicates_the_first_frame() {
+        let mut block = [[42; 2]; 9];
+        let left = [i24::MIN; 9];
+        let mut right = [i24::MAX; 9];
+        right[0] = i24::MIN;
+        assert!(stage_capture(&mut block, &left, &right, |_| 0).is_empty());
+        assert_eq!(block, [[42; 2]; 9]);
+        let tail = stage_capture(&mut block, &left, &right, |first| {
+            assert_eq!(first, [[i24::MIN.inner(); 2]]);
+            1
+        });
+        assert_eq!(tail, [[i24::MIN.inner(), i24::MAX.inner()]; 8]);
+        assert!(stage_capture(&mut [], &[], &[], |_| unreachable!()).is_empty());
+        assert!(stage_capture(&mut [[0; 2]], &[i24::MIN], &[i24::MAX], |_| 1).is_empty());
+    }
 
     #[test]
     fn stereo_sources_sum_before_master_and_clip() {

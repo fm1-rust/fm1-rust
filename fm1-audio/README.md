@@ -43,6 +43,26 @@ fn play(output: &mut Output, master: MasterLevel, left: &[I24; OUTPUT_FRAMES],
 }
 ```
 
+For a finished stereo mix, `copy_stereo` interleaves two I24 planes into
+an existing block. For pre-MASTER USB capture, `stage_capture` offers one
+frame first. If accepted, the returned tail borrows only the staging block.
+The worker can reuse the input planes before the USB writer receives the
+tail. Neither operation adds a queue.
+
+### Deadline and starvation reporting
+
+Use `Stats::record_detailed` once per service to get the entry gap, total
+work, and time to a successful refill. `DeadlineReport::miss_cause` also
+accounts for DMA gaps and missing worker output. A worker miss can occur
+even when the DAC received a timely block of filler.
+
+Feed `OutputHealth::update` each serviced block with the entry time,
+`result == Refill::Written && current`, and a timeout in the same ticks.
+It reports the first miss once and latches starvation until recovery.
+During an intentional pause, skip recording muted refills. Call
+`stats.reset_interval()` and `health.reset()` before normal service resumes
+to preserve peaks and counters without charging the gap to the next block.
+
 ### Mixing sources
 
 Use the functions in `mix` on the block passed to `Output::render` or on an

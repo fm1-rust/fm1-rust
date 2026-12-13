@@ -1,6 +1,6 @@
 //! Bounded ASCII log snapshots on USB-MIDI cable zero.
 
-use super::{EventPacket, MAX_EVENTS, MidiDevice};
+use super::{EventPacket, MAX_EVENTS, MidiDevice, SysExPackets};
 use core::{fmt, iter::once};
 use heapless::{Deque, Vec};
 
@@ -90,15 +90,13 @@ impl UsbLog {
             return;
         }
         if self.pending.is_empty() && received.contains(&REQUEST) {
-            let (chunks, tail) = self.text.make_contiguous().as_chunks::<3>();
-            let end = match tail {
-                [a, b] => [7, *a, *b, 0xf7],
-                [a] => [6, *a, 0xf7, 0],
-                _ => [5, 0xf7, 0, 0],
-            };
-            self.pending = once([4, 0xf0, 0x7d, 1])
-                .chain(chunks.iter().map(|&[a, b, c]| [4, a, b, c]))
-                .chain([end])
+            let mut wire = [0xf7; MAX_EVENTS * 3];
+            let text = self.text.make_contiguous();
+            wire[..3].copy_from_slice(&[0xf0, 0x7d, 1]);
+            wire[3..][..text.len()].copy_from_slice(text);
+            let len = text.len().saturating_add(4);
+            self.pending = SysExPackets::new(&wire[..len])
+                .expect("ASCII log frame")
                 .collect();
         }
         if !self.pending.is_empty() {

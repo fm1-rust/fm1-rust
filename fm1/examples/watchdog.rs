@@ -26,13 +26,6 @@ mod target {
         time::{Timers, cycles},
     };
 
-    #[link(name = "fm1_cpu1_probe", kind = "static")]
-    unsafe extern "C" {
-        fn fm1_cpu1_probe_run(persistent: u32) -> u32;
-        fn fm1_cpu1_audio_ready(reply: u32);
-        fn fm1_cpu1_probe_stop();
-    }
-
     static JOB: AtomicU32 = AtomicU32::new(0);
     static DONE: AtomicU32 = AtomicU32::new(0);
     const STALL: u32 = u32::MAX;
@@ -42,7 +35,7 @@ mod target {
     #[unsafe(link_section = ".cpu1.text.watchdog")]
     extern "C" fn fm1_cpu1_probe_word(challenge: u32) -> ! {
         // SAFETY: CPU1 alone writes the probe's boot acknowledgement.
-        unsafe { fm1_cpu1_audio_ready(challenge.rotate_left(7) ^ 0x000a_c791) };
+        unsafe { fm1::cpu1::ready(challenge) };
         loop {
             let job = JOB.load(Ordering::Acquire);
             if job != DONE.load(Ordering::Relaxed) {
@@ -103,7 +96,7 @@ mod target {
     extern "C" fn start() -> ! {
         // SAFETY: the probe reset entry held CPU1 before RAM setup. IRQs remain
         // masked. The peer owns its stack and only shares the two atomic words.
-        let boot = unsafe { fm1_cpu1_probe_run(1) };
+        let boot = unsafe { fm1::cpu1::start() };
         // SAFETY: CPU0 still exclusively owns the board peripherals and startup.
         let mut board = unsafe { Board::from_reset() };
         let mut power = board.take_power().expect("P33");
@@ -147,7 +140,7 @@ mod target {
         line(72, "SAVE   Normal reboot");
         line(
             88,
-            if boot == 1 {
+            if boot == fm1::cpu1::BootStatus::Passed {
                 "REC    Stall CPU1"
             } else {
                 "CPU1 startup failed"
@@ -162,14 +155,14 @@ mod target {
             };
             if scan.released(Button::Play) {
                 // SAFETY: CPU0 owns the terminal shutdown of this probe.
-                unsafe { fm1_cpu1_probe_stop() };
+                unsafe { fm1::cpu1::stop() };
                 fm1::enter_download_mode();
             }
             if scan.released(Button::Save) {
                 power.reboot();
             }
             if scan.released(Button::Rec)
-                && boot == 1
+                && boot == fm1::cpu1::BootStatus::Passed
                 && let Err(reason) = exercise(&mut power, &mut board.timers, &mut line)
             {
                 line(128, reason);
@@ -184,6 +177,11 @@ mod target {
 #[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    if fm1::identity::core_id() == Some(1) {
+        // SAFETY: the IRQ-masked worker shares only atomic counters. CPU0
+        // times out if a job stalls and never reclaims the worker's memory.
+        unsafe { fm1::cpu1::fault_and_park() }
+    }
     loop {
         core::hint::spin_loop();
     }

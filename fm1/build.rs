@@ -88,7 +88,13 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
         &bin,
         &out,
         "libfm1_rt.a",
-        &["crt0.S", "shim.c", "trs_midi.c", "cpu1_hold.c"],
+        &[
+            "crt0.S",
+            "shim.c",
+            "trs_midi.c",
+            "cpu1_hold.c",
+            "watermark.S",
+        ],
     )?;
     if env::var_os("CARGO_FEATURE_FLASH_STORAGE").is_some() {
         archive(&bin, &out, "libfm1_storage.a", &["storage.c"])?;
@@ -104,7 +110,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
         )?;
     }
     if env::var_os("CARGO_FEATURE_CPU1_PROBE").is_some() {
-        // Only the CPU1 examples explicitly link this archive, even with --all-features.
+        // Only references to the CPU1 bootstrap or native mailbox pull in the reset prefix.
         archive(
             &bin,
             &out,
@@ -127,7 +133,9 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
         )?;
         fs::copy("runtime/stack-test/stack-test.x", out.join("stack-test.x"))?;
     }
-    fs::copy("runtime/fm1-cpu1-stack.x", out.join("fm1-cpu1-stack.x"))?;
+    for script in ["fm1-cpu1-stack.x", "fm1-stack-watermark.x", "fm1-xip-ram.x"] {
+        fs::copy(PathBuf::from("runtime").join(script), out.join(script))?;
+    }
     fs::copy("runtime/fm1.ld", out.join("fm1.ld"))?;
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=fm1_rt");

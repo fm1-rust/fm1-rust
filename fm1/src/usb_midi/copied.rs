@@ -5,7 +5,7 @@ use crate::{
     registers::{bus_address, read, write},
     time::{Timers, cycles},
 };
-use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, compiler_fence};
 
 const CON: usize = 0x41300;
 const TASK_ADDRESS: usize = 0x41304;
@@ -36,8 +36,144 @@ struct Aligned<T>(T);
 // USB0 is never given either private address. Both outlive a failed job.
 static mut STAGE: Aligned<[u8; STAGE_BYTES]> = Aligned([0; STAGE_BYTES]);
 static mut TASK: Aligned<[u32; 8]> = Aligned([0; 8]);
-static POISONED: AtomicBool = AtomicBool::new(false);
+static FAULT: FaultLatch = FaultLatch::new();
 static SEEDED: AtomicBool = AtomicBool::new(false);
+
+/// Reason USB0's copy engine was quarantined.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum CopyFaultKind {
+    /// The engine reported a bus error.
+    BusError,
+    /// Clearing the previous completion failed.
+    CompletionStuck,
+    /// No completion before the deadline.
+    Timeout,
+    /// The startup calibration pattern did not round trip.
+    Calibration,
+    /// A byte in the EP0 receive guard changed.
+    ControlGuard,
+    /// A byte in the EP1 OUT receive guard changed.
+    OutGuard,
+}
+
+impl CopyFaultKind {
+    const ALL: [Self; 6] = [
+        Self::BusError,
+        Self::CompletionStuck,
+        Self::Timeout,
+        Self::Calibration,
+        Self::ControlGuard,
+        Self::OutGuard,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::BusError => "copy bus error",
+            Self::CompletionStuck => "copy completion stuck",
+            Self::Timeout => "copy timeout",
+            Self::Calibration => "copy calibration",
+            Self::ControlGuard => "EP0 copy guard",
+            Self::OutGuard => "EP1 copy guard",
+        }
+    }
+}
+
+/// The first terminal USB copy fault since startup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CopyFault {
+    /// Failure observed by the driver.
+    pub kind: CopyFaultKind,
+    /// Original CON register for engine failures, calibration pattern for
+    /// calibration failures, or the first changed byte offset for a guard.
+    pub value: u32,
+}
+
+impl core::fmt::Display for CopyFault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "USB0 {} {:#x}", self.kind.label(), self.value)
+    }
+}
+
+// Claim before detaching, then publish both fields after the bus fence.
+// A panic handler may inspect the snapshot without borrowing the device.
+struct FaultLatch {
+    poisoned: AtomicBool,
+    kind: AtomicU32,
+    value: AtomicU32,
+}
+
+impl FaultLatch {
+    const fn new() -> Self {
+        Self {
+            poisoned: AtomicBool::new(false),
+            kind: AtomicU32::new(u32::MAX),
+            value: AtomicU32::new(0),
+        }
+    }
+
+    fn report(&self, fault: CopyFault, detach: impl FnOnce()) {
+        let first = !self.poisoned.swap(true, Ordering::AcqRel);
+        detach();
+        if first {
+            self.value.store(fault.value, Ordering::Relaxed);
+            self.kind.store(fault.kind as u32, Ordering::Release);
+        }
+    }
+
+    fn get(&self) -> Option<CopyFault> {
+        let index = self.kind.load(Ordering::Acquire);
+        let kind = *CopyFaultKind::ALL.get(index as usize)?;
+        Some(CopyFault {
+            kind,
+            value: self.value.load(Ordering::Relaxed),
+        })
+    }
+}
+
+/// Read the first terminal fault, published after USB detach and before panic.
+/// This never clears quarantine. The record is lost on reset.
+#[must_use]
+pub fn copy_fault() -> Option<CopyFault> {
+    FAULT.get()
+}
+
+/// One observation of the copy engine after USB detach.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CopyStatus {
+    /// Unmodified DMA CON register for diagnostics.
+    pub control: u32,
+    /// DONE was set with no ERROR and the receive barrier has executed.
+    /// The storage stays quarantined until reset.
+    pub completed: bool,
+}
+
+impl CopyStatus {
+    fn observe(control: u32) -> Self {
+        let completed = control & (DONE | ERROR) == DONE;
+        if completed {
+            acquire_copy();
+        }
+        Self { control, completed }
+    }
+}
+
+fn acquire_copy() {
+    hw::sync_rx();
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// Sample the live DMA CON register on CPU0 after a reported copy fault.
+/// A late completion can change it. Sampling never clears the register
+/// or restarts the engine. Preserve the DMA contract through any reset.
+#[must_use]
+pub fn copy_fault_status() -> Option<CopyStatus> {
+    if !crate::cpu0::on_cpu0() {
+        return None;
+    }
+    copy_fault()?;
+    Some(CopyStatus::observe(read(CON)))
+}
 
 #[derive(Clone, Copy)]
 enum Area {
@@ -84,19 +220,19 @@ impl Engine {
     // A panic may be caught, and a safe caller may drop or forget the device.
     // Check the sticky fault before touching either private DMA allocation.
     fn idle(&mut self) {
-        if POISONED.load(Ordering::Acquire) {
-            fault("copy engine quarantined", 0);
+        if FAULT.poisoned.load(Ordering::Acquire) {
+            quarantined();
         }
         let status = read(CON);
         if status & ERROR != 0 {
-            fault("copy bus error", status);
+            fault(CopyFaultKind::BusError, status);
         }
         if status & DONE != 0 {
             write(CON, (status & !2) | 0x40);
             hw::sync_tx();
             let cleared = read(CON);
             if cleared & (ERROR | DONE) != 0 {
-                fault("copy completion stuck", cleared);
+                fault(CopyFaultKind::CompletionStuck, cleared);
             }
         }
     }
@@ -130,17 +266,16 @@ impl Engine {
             let expired = cycles().wrapping_sub(start) >= Timers::CRYSTAL_HZ / 500;
             let s = read(CON);
             if s & ERROR != 0 {
-                fault("copy bus error", s);
+                fault(CopyFaultKind::BusError, s);
             }
             if s & DONE != 0 {
                 break;
             }
             if expired {
-                fault("copy timeout", s);
+                fault(CopyFaultKind::Timeout, s);
             }
         }
-        hw::sync_rx();
-        compiler_fence(Ordering::SeqCst);
+        acquire_copy();
     }
 
     fn store(&mut self, area: Area, data: [u8; BLOCK]) {
@@ -175,7 +310,7 @@ impl Engine {
                     .write_volatile(data.map(|b| !b))
             };
             if self.load(calibration) != data {
-                fault("copy calibration", pattern.into());
+                fault(CopyFaultKind::Calibration, pattern.into());
             }
         }
         if !SEEDED.load(Ordering::Relaxed) {
@@ -188,8 +323,8 @@ impl Engine {
     }
     pub(super) fn guards(&mut self) {
         for (area, why) in [
-            (Area::ControlGuard, "EP0 copy guard"),
-            (Area::OutGuard, "EP1 copy guard"),
+            (Area::ControlGuard, CopyFaultKind::ControlGuard),
+            (Area::OutGuard, CopyFaultKind::OutGuard),
         ] {
             let got = self.load(area);
             if let Some(i) = GUARD[..GUARD_BYTES]
@@ -253,16 +388,70 @@ fn valid_crc(data: &[u8; BLOCK], count: usize) -> bool {
     clippy::panic,
     reason = "Release no storage to Rust after an uncertain DMA completion."
 )]
-fn fault(why: &str, value: u32) -> ! {
-    POISONED.store(true, Ordering::Release);
+fn fault(kind: CopyFaultKind, value: u32) -> ! {
+    let report = CopyFault { kind, value };
+    FAULT.report(report, detach);
+    panic!("{report}");
+}
+fn detach() {
     hw::detach();
     hw::sync_tx();
-    panic!("USB0 {why} {value:#x}");
+}
+#[cold]
+#[allow(
+    clippy::panic,
+    reason = "An earlier uncertain DMA completion is terminal."
+)]
+fn quarantined() -> ! {
+    detach();
+    panic!("USB0 copy engine quarantined 0x0");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCK, valid_crc};
+    use super::*;
+
+    #[test]
+    fn late_completion_requires_done_without_error() {
+        for (flags, completed) in [
+            (0, false),
+            (ERROR, false),
+            (DONE | ERROR, false),
+            (DONE, true),
+        ] {
+            let control = flags | 0x103;
+            assert_eq!(
+                CopyStatus::observe(control),
+                CopyStatus { control, completed }
+            );
+        }
+        assert_eq!(copy_fault_status(), None);
+    }
+
+    #[test]
+    fn first_fault_survives_reentry_and_is_visible_only_after_detach() {
+        for kind in CopyFaultKind::ALL {
+            let latch = FaultLatch::new();
+            let first = CopyFault {
+                kind,
+                value: u32::MAX,
+            };
+            latch.report(first, || {
+                assert!(latch.poisoned.load(Ordering::Acquire));
+                assert_eq!(latch.get(), None);
+                latch.report(
+                    CopyFault {
+                        kind: CopyFaultKind::Timeout,
+                        value: 0,
+                    },
+                    || {},
+                );
+            });
+            assert_eq!(latch.get(), Some(first));
+            latch.report(CopyFault { kind, value: 1 }, || {});
+            assert_eq!(latch.get(), Some(first));
+        }
+    }
 
     #[test]
     fn a_torn_setup_fails_the_wire_crc_check() {

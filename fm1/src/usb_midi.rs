@@ -20,7 +20,11 @@ mod controller;
 pub use capture::{CaptureBuffer, CaptureWriter};
 #[cfg(feature = "usb-midi-copy")]
 mod copied;
+#[cfg(feature = "usb-midi-copy")]
+pub use copied::{CopyFault, CopyFaultKind, CopyStatus, copy_fault, copy_fault_status};
 mod status;
+mod sysex;
+pub use sysex::{SysEx, SysExPackets, SysExTx};
 #[cfg(feature = "firmware-update")]
 pub mod update;
 #[cfg(feature = "usb-window-probe")]

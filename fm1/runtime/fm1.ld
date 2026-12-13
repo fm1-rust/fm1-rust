@@ -13,8 +13,14 @@ MEMORY {
 }
 SECTIONS {
   /* Only the CPU1 probe images pull the early hold routine from the archive. */
-  .entry : { KEEP(*(.entry.cpu1_probe)) KEEP(*(.entry)) } > flash
-  __fm1_image_entry = DEFINED(fm1_cpu1_probe_reset) ? fm1_cpu1_probe_reset : _start;
+  .entry : {
+    KEEP(*(.entry.cpu1_probe))
+    KEEP(*(.entry.stack_paint))
+    KEEP(*(.entry))
+  } > flash
+  /* A direct reference to the optional symbol extracts the worker from
+     the archive even when only a dependency enabled cpu1-probe. */
+  __fm1_image_entry = DEFINED(fm1_cpu1_probe_reset) ? ADDR(.entry) : _start;
   .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > flash
   .fm1_product_id : { KEEP(*(.fm1_product_id)) } > flash
   .data : ALIGN(4) {
@@ -37,6 +43,10 @@ SECTIONS {
 /* Reserve 8 KiB each for the supervisor and application stacks. */
 ASSERT(__fm1_statics_end <= __sstack_top - 0x2000, "FM-1 statics overlap reserved stacks")
 ASSERT(__fm1_image_entry == ORIGIN(flash), "FM-1 reset entry must be first in flash")
+ASSERT((SIZEOF(.fm1_stage) == 0 || ADDR(.fm1_stage) < ORIGIN(ram)) &&
+       (SIZEOF(.fm1_plugins) == 0 || ADDR(.fm1_plugins) < ORIGIN(ram)) &&
+       (SIZEOF(.fm1_app) == 0 || ADDR(.fm1_app) < ORIGIN(ram)),
+       "include fm1-xip-ram.x to place extra SRAM sections")
 
 /* A worker image can select a BSP-managed user stack with fm1-cpu1-stack.x. */
 PROVIDE(__fm1_cpu1_boot_entry = fm1_cpu1_entry);
