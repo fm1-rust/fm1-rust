@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-audio"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "fm1",
  "fm1-graphics",
@@ -1684,9 +1684,9 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-sample"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d7e04476790adc2ad2e2fbcddd8de74b81959cad3d15a4e19c59edbeecc77b4"
+checksum = "59d3a304afc131e4ba6d4042ce8163ce3347ff258ccc24990b3e35754d4af139"
 
 [[package]]
 name = "web-sys"

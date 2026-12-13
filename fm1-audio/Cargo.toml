@@ -1,6 +1,6 @@
 [package]
 name = "fm1-audio"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 rust-version.workspace = true
 description = "Allocation-free stereo output and mixing for the M-VAVE FM-1"
@@ -15,7 +15,7 @@ dsp = []
 
 [dependencies]
 fm1 = { workspace = true, features = ["audio"] }
-wavegraph-sample = { version = "0.1", default-features = false }
+wavegraph-sample.workspace = true
 
 [dev-dependencies]
 fm1-graphics.workspace = true

@@ -2,7 +2,7 @@
 #![cfg(feature = "flac")]
 
 use fm1_assets::flac::{Decoder, Error, FlacDecoder, Mono16, decode_as};
-use wavegraph_sample::{I24, Sample};
+use wavegraph_sample::{FromSample, I24};
 
 const PCM16: &[u8] = &[
     0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 0x22, 0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x10, 0x00,

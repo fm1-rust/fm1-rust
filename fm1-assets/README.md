@@ -99,7 +99,7 @@ The optional adapter accepts a conversion function for other outputs:
 # fn render(input: &[u8], bus: &mut [wavegraph_sample::I24],
 #           decoder: &mut fm1_assets::flac::Mono16<128>) -> fm1_assets::flac::Result<()> {
 use fm1_assets::flac::decode_as;
-use wavegraph_sample::{I24, Sample};
+use wavegraph_sample::{FromSample, I24};
 let mut scratch = [0_i16; 32];
 let step = decode_as(decoder, input, &mut scratch, bus, I24::from_sample)?;
 // Advance input by step.consumed and output by step.produced.
