@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! Channel maps, access addresses, and little-endian packet fields.
+//! Channel maps and access addresses.
+
+#![forbid(unsafe_code)]
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -8,27 +10,27 @@ pub(super) struct ble_chmap {
     pub(super) n: u8,
 }
 
-unsafe fn ble_chmap_has(chm: *const u8, ch: u8) -> i32 {
+fn ble_chmap_has(chm: &[u8; 5], ch: u8) -> i32 {
     // Data channels occupy bits 0 through 36 of five little-endian octets.
     // Ignore the three reserved bits even when the peer sets them.
     if ch >= 37 {
         return 0;
     }
-    let byte = *chm.add(usize::from(ch / 8));
+    let byte = chm[usize::from(ch / 8)];
     i32::from((byte >> (ch % 8)) & 1)
 }
 
-pub(super) unsafe fn ble_chmap_set(m: *mut ble_chmap, chm: *const u8) -> i32 {
+pub(super) fn ble_chmap_set(m: &mut ble_chmap, chm: &[u8; 5]) -> i32 {
     // Collect enabled channels in ascending order for channel remapping.
     // A usable connection must hop between at least two channels.
     let mut n = 0u8;
     for ch in 0..37 {
         if ble_chmap_has(chm, ch) != 0 {
-            (*m).used[usize::from(n)] = ch;
+            m.used[usize::from(n)] = ch;
             n += 1;
         }
     }
-    (*m).n = n;
+    m.n = n;
     i32::from(n >= 2)
 }
 
@@ -70,58 +72,6 @@ pub(super) fn ble_aa_valid(aa: u32) -> i32 {
     i32::from(transitions <= 24 && high_transitions >= 2)
 }
 
-// Packet fields can start at odd offsets. Byte arrays have alignment one,
-// including on the WL82. A 24-bit field must never read a fourth byte.
-#[inline]
-pub(super) unsafe fn ble_rd16(p: *const u8) -> u16 {
-    u16::from_le_bytes(p.cast::<[u8; 2]>().read())
-}
-
-#[inline]
-pub(super) unsafe fn ble_rd24(p: *const u8) -> u32 {
-    let [a, b, c] = p.cast::<[u8; 3]>().read();
-    u32::from_le_bytes([a, b, c, 0])
-}
-
-#[inline]
-pub(super) unsafe fn ble_rd32(p: *const u8) -> u32 {
-    u32::from_le_bytes(p.cast::<[u8; 4]>().read())
-}
-
-#[inline]
-pub(super) unsafe fn ble_wr16(p: *mut u8, v: u32) {
-    let [lo, hi, ..] = v.to_le_bytes();
-    p.cast::<[u8; 2]>().write([lo, hi]);
-}
-
-#[inline]
-pub(super) unsafe fn ble_copy(d: *mut u8, s: *const u8, n: u32) {
-    // Preserve the original forward copy, including calls with a null
-    // source and zero length when clearing the advertising payload.
-    for i in 0..n as usize {
-        *d.add(i) = *s.add(i);
-    }
-}
-
-#[inline]
-pub(super) unsafe fn ble_zero(d: *mut u8, n: u32) {
-    for i in 0..n as usize {
-        *d.add(i) = 0;
-    }
-}
-
-#[inline]
-pub(super) unsafe fn ble_eq(a: *const u8, b: *const u8, n: u32) -> i32 {
-    for i in 0..n as usize {
-        if *a.add(i) != *b.add(i) {
-            return 0;
-        }
-    }
-    1
-}
-
-pub(super) use core::cmp::min as ble_min;
-
 // Channel map and access address vectors from fm1-base.
 // <https://github.com/charlesvestal/fm1-base/blob/a62027dd80f663e1bec8e22662c8343872d76cb8/tests/bt/ble_prim_test.c#L243-L291>
 #[cfg(test)]
@@ -139,23 +89,20 @@ mod tests {
 
         // Bits 37 to 39 are reserved. A connection needs at least two data
         // channels, even when the reserved bits in the last octet are set.
-        // SAFETY: Each input has five octets and map is exclusively owned.
-        unsafe {
-            assert_eq!(ble_chmap_set(&mut map, all.as_ptr()), 1);
-            assert_eq!(map.n, 37);
-            assert!(map.used.into_iter().eq(0..37));
-            for ch in 37..40 {
-                assert_eq!(ble_chmap_has(all.as_ptr(), ch), 0);
-            }
-
-            assert_eq!(ble_chmap_set(&mut map, sparse.as_ptr()), 1);
-            assert_eq!(&map.used[..usize::from(map.n)], [0, 2, 36]);
-
-            assert_eq!(ble_chmap_set(&mut map, [0, 0, 0, 0, 0xe0].as_ptr()), 0);
-            assert_eq!(ble_chmap_set(&mut map, [1, 0, 0, 0, 0xe0].as_ptr()), 0);
-            assert_eq!(ble_chmap_set(&mut map, [1, 0, 0, 0, 0xf0].as_ptr()), 1);
-            assert_eq!(&map.used[..usize::from(map.n)], [0, 36]);
+        assert_eq!(ble_chmap_set(&mut map, &all), 1);
+        assert_eq!(map.n, 37);
+        assert!(map.used.into_iter().eq(0..37));
+        for ch in 37..40 {
+            assert_eq!(ble_chmap_has(&all, ch), 0);
         }
+
+        assert_eq!(ble_chmap_set(&mut map, &sparse), 1);
+        assert_eq!(&map.used[..usize::from(map.n)], [0, 2, 36]);
+
+        assert_eq!(ble_chmap_set(&mut map, &[0, 0, 0, 0, 0xe0]), 0);
+        assert_eq!(ble_chmap_set(&mut map, &[1, 0, 0, 0, 0xe0]), 0);
+        assert_eq!(ble_chmap_set(&mut map, &[1, 0, 0, 0, 0xf0]), 1);
+        assert_eq!(&map.used[..usize::from(map.n)], [0, 36]);
     }
 
     #[test]
@@ -183,19 +130,5 @@ mod tests {
         for address in [0x5065_4a6b, 0xaf9a_9d2b, 0x7176_4129] {
             assert_eq!(ble_aa_valid(address), 1, "{address:#010x}");
         }
-    }
-
-    #[test]
-    fn little_endian_fields_can_start_at_odd_offsets() {
-        let mut bytes = [0xff, 0x12, 0x34, 0x56, 0xab];
-        // SAFETY: Four octets follow the prefix. The two-octet write
-        // starts at the same offset after all reads have finished.
-        unsafe {
-            assert_eq!(ble_rd16(bytes[1..].as_ptr()), 0x3412);
-            assert_eq!(ble_rd24(bytes[1..].as_ptr()), 0x56_3412);
-            assert_eq!(ble_rd32(bytes[1..].as_ptr()), 0xab56_3412);
-            ble_wr16(bytes[1..].as_mut_ptr(), 0xdead_beef);
-        }
-        assert_eq!(bytes, [0xff, 0xef, 0xbe, 0x56, 0xab]);
     }
 }

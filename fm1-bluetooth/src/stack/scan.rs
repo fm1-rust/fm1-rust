@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Advertising reports and the queue shared by the scanner and foreground.
 
+use core::ptr::{read_volatile, write_volatile};
+
 use super::baseband::ble_hw_scan;
 use super::link::{LL_ADV, LL_OFF, LL_SCAN, bll, ll_adv_start};
-use super::prim::ble_copy;
 use super::radio::{ble_hw_adv_stop, ble_hw_scan_start, ble_hw_scan_stop};
 use crate::platform::fm1_ble_compiler_barrier;
 
@@ -26,90 +27,76 @@ pub(super) static mut bscan: ScanQueue = ScanQueue {
 };
 
 pub(super) unsafe fn ll_scan_start() {
-    let mut s: ble_hw_scan = ble_hw_scan {
-        interval: 0,
-        window: 0,
-        active: 0,
-        own_rand: 0,
-        own: core::ptr::null::<u8>(),
+    let scan = ble_hw_scan {
+        interval: 64,
+        window: 60,
+        active: 1,
+        own_rand: bll.addr_rand,
+        own: (&raw const bll.addr).cast(),
     };
-    s.interval = 64;
-    s.window = 60;
-    s.active = 1;
-    s.own = &raw mut bll.addr as *mut u8;
-    s.own_rand = bll.addr_rand;
     bll.state = LL_SCAN as u8;
-    ble_hw_scan_start(&raw mut s);
+    ble_hw_scan_start(&scan);
 }
 
 pub(super) unsafe fn ble_ll_scanning() -> i32 {
-    return (bll.state as i32 == LL_SCAN as i32) as i32;
+    i32::from(u32::from(bll.state) == LL_SCAN)
 }
 
-pub(super) unsafe fn ble_ll_hw_adv_report(pdu: *const u8, len: u8, rssi: u16, ch: u8) {
-    let mut i: u32 = 0;
-    let t: u32 = *pdu as u32 & 0xfu32;
-    if bll.state as i32 != LL_SCAN as i32 || (len as u32) < 8 || len as u32 > 2u32.wrapping_add(37)
+pub(super) unsafe fn ble_ll_hw_adv_report(packet: &[u8], rssi: u16) {
+    // Both ADV_IND and SCAN_RSP carry a two-byte header, a six-byte
+    // advertiser address, and up to 31 bytes of data.
+    if u32::from(bll.state) != LL_SCAN
+        || !(8..=39).contains(&packet.len())
+        || !matches!(packet[0] & 0x0f, 0 | 4)
     {
         return;
     }
-    if t != 0 && t != 0x4 {
-        return;
-    }
-    if core::ptr::read_volatile(&raw const bscan.w)
-        .wrapping_sub(core::ptr::read_volatile(&raw const bscan.r))
-        >= 16
-    {
+    let w = read_volatile(&raw const bscan.w);
+    let r = read_volatile(&raw const bscan.r);
+    if w.wrapping_sub(r) >= 16 {
         return;
     }
 
-    i = core::ptr::read_volatile(&raw const bscan.w) & 16u32.wrapping_sub(1);
-    ble_copy(
-        &raw mut *(&raw mut bscan.pdu as *mut [u8; 39]).offset(i as isize) as *mut u8,
-        pdu,
-        len as u32,
-    );
-    bscan.len[i as usize] = len;
-    bscan.rssi[i as usize] = rssi;
+    // Only the radio interrupt writes this slot. Publish it to the
+    // foreground after the packet and its metadata are complete.
+    let i = (w & 15) as usize;
+    let slot = &mut *(&raw mut bscan.pdu[i]);
+    slot[..packet.len()].copy_from_slice(packet);
+    bscan.len[i] = packet.len() as u8;
+    bscan.rssi[i] = rssi;
     fm1_ble_compiler_barrier();
-    core::ptr::write_volatile(
-        &raw mut bscan.w,
-        core::ptr::read_volatile::<u32>(&raw const bscan.w).wrapping_add(1),
-    );
+    write_volatile(&raw mut bscan.w, w.wrapping_add(1));
 }
 
-pub(super) unsafe fn ble_ll_scan_take(pdu: *mut u8, rssi: *mut u16) -> u8 {
-    let mut i: u32 = 0;
-    let mut n: u8 = 0;
-    if core::ptr::read_volatile(&raw const bscan.r) == core::ptr::read_volatile(&raw const bscan.w)
-    {
-        return 0;
+pub(super) unsafe fn ble_ll_scan_take(pdu: &mut [u8; 39]) -> Option<(usize, u16)> {
+    let r = read_volatile(&raw const bscan.r);
+    let w = read_volatile(&raw const bscan.w);
+    if r == w {
+        return None;
     }
+
+    // Borrow only the oldest unread slot. The interrupt can fill other
+    // slots while we copy, but cannot reuse this one until we advance r.
     fm1_ble_compiler_barrier();
-    i = core::ptr::read_volatile(&raw const bscan.r) & 16u32.wrapping_sub(1);
-    n = bscan.len[i as usize];
-    ble_copy(
-        pdu,
-        &raw mut *(&raw mut bscan.pdu as *mut [u8; 39]).offset(i as isize) as *mut u8,
-        n as u32,
-    );
-    *rssi = bscan.rssi[i as usize];
+    let i = (r & 15) as usize;
+    let len = usize::from(bscan.len[i]);
+    let slot = &*(&raw const bscan.pdu[i]);
+    pdu[..len].copy_from_slice(&slot[..len]);
+    let rssi = bscan.rssi[i];
     fm1_ble_compiler_barrier();
-    core::ptr::write_volatile(
-        &raw mut bscan.r,
-        core::ptr::read_volatile::<u32>(&raw const bscan.r).wrapping_add(1),
-    );
-    return n;
+    write_volatile(&raw mut bscan.r, r.wrapping_add(1));
+    Some((len, rssi))
 }
 
 pub(super) unsafe fn ble_ll_scan(on: i32) {
-    bll.scan_want = (if on != 0 { 1u32 } else { 0u32 }) as u8;
-    if on != 0 && bll.enabled != 0 && bll.state as i32 == LL_ADV as i32 {
-        ble_hw_adv_stop();
+    bll.scan_want = u8::from(on != 0);
+    let state = u32::from(bll.state);
+    if on != 0 && bll.enabled != 0 && matches!(state, LL_ADV | LL_OFF) {
+        if state == LL_ADV {
+            ble_hw_adv_stop();
+        }
         ll_scan_start();
-    } else if on != 0 && bll.enabled != 0 && bll.state as i32 == LL_OFF as i32 {
-        ll_scan_start();
-    } else if on == 0 && bll.state as i32 == LL_SCAN as i32 {
+    } else if on == 0 && state == LL_SCAN {
         ble_hw_scan_stop();
         bll.state = LL_OFF as u8;
         if bll.enabled != 0 {
@@ -128,9 +115,7 @@ mod tests {
         let _peer = Peer::new();
         let mut packet = [0x40, 6, 0, 1, 2, 3, 4, 0xc0];
         let mut output = [0; 39];
-        let mut strength = 0;
-        // SAFETY: The peer serializes all queue access. The report has
-        // eight readable bytes and output can hold the longest scan PDU.
+        // SAFETY: The peer serializes all queue access.
         unsafe {
             ble_ll_scan(1);
             ble_enable(1);
@@ -141,15 +126,35 @@ mod tests {
             // without overwriting the oldest unread address or its RSSI.
             for i in 0..17u8 {
                 packet[2] = i;
-                ble_ll_hw_adv_report(packet.as_ptr(), 8, 200 + u16::from(i), 37);
+                ble_ll_hw_adv_report(&packet, 200 + u16::from(i));
             }
             for i in 0..16u8 {
                 packet[2] = i;
-                assert_eq!(ble_ll_scan_take(output.as_mut_ptr(), &mut strength), 8);
+                assert_eq!(ble_ll_scan_take(&mut output), Some((8, 200 + u16::from(i))));
                 assert_eq!(&output[..8], &packet);
-                assert_eq!(strength, 200 + u16::from(i));
             }
-            assert_eq!(ble_ll_scan_take(output.as_mut_ptr(), &mut strength), 0);
+            assert_eq!(ble_ll_scan_take(&mut output), None);
+        }
+    }
+
+    #[test]
+    fn only_queue_legacy_advertisements_and_scan_responses_that_fit() {
+        let _peer = Peer::new();
+        let mut packet = [0x55; 39];
+        packet[..2].copy_from_slice(&[0x44, 37]);
+        let mut output = [0; 39];
+        // SAFETY: The peer serializes all queue access.
+        unsafe {
+            ble_ll_scan(1);
+            ble_enable(1);
+            ble_ll_hw_adv_report(&[], 1);
+            ble_ll_hw_adv_report(&packet[..7], 2);
+            ble_ll_hw_adv_report(&[0; 40], 3);
+            ble_ll_hw_adv_report(&[1; 8], 4);
+            assert_eq!(ble_ll_scan_take(&mut output), None);
+            ble_ll_hw_adv_report(&packet, 5);
+            assert_eq!(ble_ll_scan_take(&mut output), Some((39, 5)));
+            assert_eq!(output, packet);
         }
     }
 }

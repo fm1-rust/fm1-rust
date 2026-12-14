@@ -10,7 +10,6 @@ use super::crypto::{ble_aes128, ble_smp_c1, ble_smp_passkey_tk, ble_smp_s1};
 use super::host::{L2CAP_CID_SMP, ble_host_set_key};
 use super::initiator::{ble_ll_central, ble_ll_start_enc};
 use super::link::{ble_ll_addrs, ble_ll_encrypted, ble_ll_send};
-use super::prim::{ble_copy, ble_eq, ble_rd16, ble_zero};
 use super::radio::{ble_hw_rand, ble_hw_time_us};
 use crate::platform::fm1_ble_pairing_allowed;
 
@@ -49,50 +48,39 @@ pub(super) struct ble_keys {
     pub(super) id: [u8; 6],
     pub(super) id_rand: u8,
 }
-const S_IDLE: u32 = 0;
-const S_KEYS: u32 = 4;
-const SMP_SIGN_INFO: u32 = 10;
-const SMP_ID_ADDR: u32 = 9;
-const SMP_MASTER_ID: u32 = 7;
-const SMP_ID_INFO: u32 = 8;
-const SMP_FAILED: u32 = 5;
-const S_ENC: u32 = 3;
-const SMP_RANDOM: u32 = 4;
-const SMP_E_CONFIRM: u32 = 4;
-const S_RANDOM: u32 = 2;
-const SMP_CONFIRM: u32 = 3;
-const SMP_E_UNSPEC: u32 = 8;
-const S_CONFIRM: u32 = 1;
-const SMP_PAIR_RSP: u32 = 2;
-const SMP_E_KEY_SIZE: u32 = 6;
-const SMP_PAIR_REQ: u32 = 1;
-const SMP_E_INVALID: u32 = 10;
-const SMP_E_CMD: u32 = 7;
-const SMP_SEC_REQ: u32 = 11;
-const SMP_ENC_INFO: u32 = 6;
-const I_KEYS: u32 = 14;
-const I_ENC: u32 = 13;
-const I_RANDOM: u32 = 12;
-const I_CONFIRM: u32 = 11;
-const IO_KEYBOARD_DISPLAY: u32 = 4;
-const IO_KEYBOARD_ONLY: u32 = 2;
-const SMP_E_AUTH_REQ: u32 = 3;
-const I_RSP: u32 = 10;
-const IO_DISPLAY_ONLY: u32 = 0;
-const SMP_E_NOT_SUPP: u32 = 5;
+const S_IDLE: u8 = 0;
+const S_KEYS: u8 = 4;
+const SMP_SIGN_INFO: u8 = 10;
+const SMP_ID_ADDR: u8 = 9;
+const SMP_MASTER_ID: u8 = 7;
+const SMP_ID_INFO: u8 = 8;
+const SMP_FAILED: u8 = 5;
+const S_ENC: u8 = 3;
+const SMP_RANDOM: u8 = 4;
+const SMP_E_CONFIRM: u8 = 4;
+const S_RANDOM: u8 = 2;
+const SMP_CONFIRM: u8 = 3;
+const SMP_E_UNSPEC: u8 = 8;
+const S_CONFIRM: u8 = 1;
+const SMP_PAIR_RSP: u8 = 2;
+const SMP_E_KEY_SIZE: u8 = 6;
+const SMP_PAIR_REQ: u8 = 1;
+const SMP_E_INVALID: u8 = 10;
+const SMP_E_CMD: u8 = 7;
+const SMP_SEC_REQ: u8 = 11;
+const SMP_ENC_INFO: u8 = 6;
+const I_KEYS: u8 = 14;
+const I_ENC: u8 = 13;
+const I_RANDOM: u8 = 12;
+const I_CONFIRM: u8 = 11;
+const IO_KEYBOARD_DISPLAY: u8 = 4;
+const IO_KEYBOARD_ONLY: u8 = 2;
+const SMP_E_AUTH_REQ: u8 = 3;
+const I_RSP: u8 = 10;
+const IO_DISPLAY_ONLY: u8 = 0;
+const SMP_E_NOT_SUPP: u8 = 5;
 
-unsafe fn smp_send(p: *const u8, n: u16) {
-    ble_ll_send(L2CAP_CID_SMP as u16, p, n);
-}
-
-unsafe fn smp_fail(why: u8) {
-    let mut f: [u8; 2] = [0; 2];
-    f[0] = SMP_FAILED as u8;
-    f[1] = why;
-    smp_send(&raw mut f as *mut u8, 2);
-}
-
-static mut bsmp: PairingState = PairingState {
+const RESET: PairingState = PairingState {
     st: 0,
     key_size: 0,
     bond: 0,
@@ -122,606 +110,525 @@ static mut bsmp: PairingState = PairingState {
     },
 };
 
-static mut smp_passkey: u32 = 0xffffffffu32;
+static mut bsmp: PairingState = RESET;
+static mut smp_passkey: u32 = u32::MAX;
+
+/// SMP command formats from Bluetooth Core, Vol 3, Part H, section 3.
+/// Check the total length once and carry it in the payload's type.
+/// Pairing requests and responses keep their opcode for c1.
+#[cfg_attr(test, derive(Debug, PartialEq))]
+enum Command<'a> {
+    Request(&'a [u8; 7]),
+    Response(&'a [u8; 7]),
+    Confirm(&'a [u8; 16]),
+    Random(&'a [u8; 16]),
+    Failed(u8),
+    EncryptionInfo(&'a [u8; 16]),
+    MasterId(u16, &'a [u8; 8]),
+    IdentityInfo(&'a [u8; 16]),
+    IdentityAddress(u8, &'a [u8; 6]),
+    SigningInfo,
+    SecurityRequest(u8),
+}
+
+fn decode(packet: &[u8], central: bool) -> Result<Command<'_>, u8> {
+    let (&op, data) = packet.split_first().ok_or(SMP_E_INVALID)?;
+    let invalid = |_| SMP_E_INVALID;
+    Ok(match op {
+        SMP_PAIR_REQ if !central => Command::Request(packet.try_into().map_err(invalid)?),
+        SMP_PAIR_RSP if central => Command::Response(packet.try_into().map_err(invalid)?),
+        SMP_CONFIRM => Command::Confirm(data.try_into().map_err(invalid)?),
+        SMP_RANDOM => Command::Random(data.try_into().map_err(invalid)?),
+        SMP_FAILED => {
+            let [reason] = data else {
+                return Err(SMP_E_INVALID);
+            };
+            Command::Failed(*reason)
+        }
+        SMP_ENC_INFO => Command::EncryptionInfo(data.try_into().map_err(invalid)?),
+        SMP_MASTER_ID => {
+            let [lo, hi, rand @ ..] = data else {
+                return Err(SMP_E_INVALID);
+            };
+            Command::MasterId(
+                u16::from_le_bytes([*lo, *hi]),
+                rand.try_into().map_err(invalid)?,
+            )
+        }
+        SMP_ID_INFO => Command::IdentityInfo(data.try_into().map_err(invalid)?),
+        SMP_ID_ADDR => {
+            let [kind, addr @ ..] = data else {
+                return Err(SMP_E_INVALID);
+            };
+            Command::IdentityAddress(kind & 1, addr.try_into().map_err(invalid)?)
+        }
+        SMP_SIGN_INFO if data.len() == 16 => Command::SigningInfo,
+        SMP_SIGN_INFO => return Err(SMP_E_INVALID),
+        SMP_SEC_REQ if central => {
+            let [auth] = data else {
+                return Err(SMP_E_INVALID);
+            };
+            Command::SecurityRequest(*auth)
+        }
+        _ => return Err(SMP_E_CMD),
+    })
+}
+
+unsafe fn smp_send(packet: &[u8]) {
+    ble_ll_send(L2CAP_CID_SMP as u16, packet);
+}
+
+unsafe fn smp_fail(why: u8) {
+    smp_send(&[SMP_FAILED, why]);
+}
 
 pub(super) unsafe fn ble_smp_reset() {
-    ble_zero(&raw mut bsmp as *mut u8, size_of::<PairingState>() as u32);
-    smp_passkey = 0xffffffff;
+    bsmp = RESET;
+    smp_passkey = u32::MAX;
 }
 
 pub(super) unsafe fn ble_smp_connected() {
     ble_smp_reset();
-    if ble_ll_central() != 0 {
-        return;
-    }
 }
 
-unsafe fn smp_cut(k: *mut u8) {
-    ble_zero(
-        k.offset(bsmp.key_size as isize),
-        16u32.wrapping_sub(bsmp.key_size as u32),
-    );
+// Negotiation accepts key lengths from 7 through 16. Keep only the
+// low octets of the little-endian encryption key.
+fn smp_cut(mut key: [u8; 16], key_size: u8) -> [u8; 16] {
+    key[usize::from(key_size)..].fill(0);
+    key
 }
 
-unsafe fn smp_c1(r: *const u8, out: *mut u8) {
-    static mut tk: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let mut own: [u8; 6] = [0; 6];
-    let mut peer: [u8; 6] = [0; 6];
-    let t: u8 = ble_ll_addrs(&raw mut own as *mut u8, &raw mut peer as *mut u8);
-    if bsmp.init != 0 {
-        ble_smp_c1(
-            &raw mut bsmp.tk as *const u8,
-            r,
-            &raw mut bsmp.preq as *const u8,
-            &raw mut bsmp.pres as *const u8,
-            (t as u32 & 1u32) as u8,
-            &raw mut own as *const u8,
-            ((t as i32 >> 1) as u32 & 1u32) as u8,
-            &raw mut peer as *const u8,
-            out,
-        );
-        return;
-    }
+unsafe fn smp_c1(random: &[u8; 16]) -> [u8; 16] {
+    let mut own = [0; 6];
+    let mut peer = [0; 6];
+    let types = ble_ll_addrs(&mut own, &mut peer);
+    let local = (types & 1, &own);
+    let remote = ((types >> 1) & 1, &peer);
+
+    // The initiator's address always goes first. The responder only
+    // supports Just Works and therefore uses an all-zero temporary key.
+    let (key, initiator, responder) = if bsmp.init != 0 {
+        (bsmp.tk, local, remote)
+    } else {
+        ([0; 16], remote, local)
+    };
     ble_smp_c1(
-        &raw const tk as *const u8,
-        r,
-        &raw mut bsmp.preq as *const u8,
-        &raw mut bsmp.pres as *const u8,
-        ((t as i32 >> 1) as u32 & 1u32) as u8,
-        &raw mut peer as *const u8,
-        (t as u32 & 1u32) as u8,
-        &raw mut own as *const u8,
-        out,
-    );
+        &key,
+        random,
+        &{ bsmp.preq },
+        &{ bsmp.pres },
+        initiator,
+        responder,
+    )
 }
 
-unsafe fn smp_own_irk(irk: *mut u8) {
-    static K: [u8; 16] = *b"Optimist IRK v1\0";
-    let mut own: [u8; 6] = [0; 6];
-    let mut peer: [u8; 6] = [0; 6];
-    let mut in_0: [u8; 16] = [0; 16];
-    ble_ll_addrs(&raw mut own as *mut u8, &raw mut peer as *mut u8);
-    ble_zero(&raw mut in_0 as *mut u8, 16);
-    ble_copy(&raw mut in_0 as *mut u8, &raw mut own as *mut u8, 6);
-    ble_aes128(&raw const K as *const u8, &raw mut in_0 as *const u8, irk);
+fn smp_own_irk(own: &[u8; 6]) -> [u8; 16] {
+    // Preserve the address-based IRK derivation from the original stack.
+    let mut input = [0; 16];
+    input[..6].copy_from_slice(own);
+    ble_aes128(b"Optimist IRK v1\0", &input)
 }
 
-unsafe fn smp_init_busy() -> i32 {
-    return (bsmp.init != 0 && bsmp.st as i32 >= I_RSP as i32) as i32;
+fn command16(op: u8, value: &[u8; 16]) -> [u8; 17] {
+    let mut packet = [0; 17];
+    packet[0] = op;
+    packet[1..].copy_from_slice(value);
+    packet
 }
 
-unsafe fn smp_init_send(p: *const u8, n: u16) {
-    smp_send(p, n);
+unsafe fn smp_init_busy() -> bool {
+    bsmp.init != 0 && bsmp.st >= I_RSP
+}
+
+unsafe fn smp_init_send(packet: &[u8]) {
+    smp_send(packet);
     bsmp.t0 = ble_hw_time_us();
 }
 
-unsafe fn smp_init_fail(why: u8, send: i32) {
-    if send != 0 {
+unsafe fn smp_init_fail(why: u8, send: bool) {
+    if send {
         smp_fail(why);
     }
-    bsmp.st = S_IDLE as u8;
-    smp_passkey = 0xffffffff;
-
+    bsmp.st = S_IDLE;
+    smp_passkey = u32::MAX;
     ble_central_paired(0, why, bsmp.auth);
 }
 
 pub(super) unsafe fn ble_smp_pair(mitm: i32) {
-    let r: *mut u8 = &raw mut bsmp.preq as *mut u8;
-    if smp_init_busy() != 0 {
+    if smp_init_busy() {
         return;
     }
     ble_smp_reset();
     bsmp.init = 1;
-    bsmp.mitm = (mitm != 0) as u8;
-    *r = SMP_PAIR_REQ as u8;
-    *r.offset(1) = IO_DISPLAY_ONLY as u8;
-    *r.offset(2) = 0;
-    *r.offset(3) = (0x1u32 | 0x4u32) as u8;
-    *r.offset(4) = 16;
-    *r.offset(5) = (0x1u32 | 0x2u32) as u8;
-    *r.offset(6) = (0x1u32 | 0x2u32) as u8;
-    smp_init_send(r, 7);
-    bsmp.st = I_RSP as u8;
+    bsmp.mitm = u8::from(mitm != 0);
+    // Request bonding and MITM protection. Both ends can distribute
+    // encryption and identity keys, with a maximum key size of 16 bytes.
+    let request = [SMP_PAIR_REQ, IO_DISPLAY_ONLY, 0, 0x05, 16, 0x03, 0x03];
+    bsmp.preq = request;
+    smp_init_send(&request);
+    bsmp.st = I_RSP;
 }
 
-unsafe fn smp_init_passkey_method(rsp: *const u8) -> i32 {
-    return (*rsp.offset(1) as i32 == IO_KEYBOARD_ONLY as i32
-        || *rsp.offset(1) as i32 == IO_KEYBOARD_DISPLAY as i32) as i32;
-}
-
-unsafe fn smp_init_rsp(p: *const u8) {
-    let mut c: [u8; 17] = [0; 17];
-    let mut k: [u8; 4] = [0; 4];
-    let pk: i32 = smp_init_passkey_method(p);
-    if (*p.offset(4) as u32) < 7 || *p.offset(4) as u32 > 16 {
-        smp_init_fail(SMP_E_KEY_SIZE as u8, 1);
+unsafe fn smp_init_rsp(p: &[u8; 7]) {
+    let passkey = matches!(p[1], IO_KEYBOARD_ONLY | IO_KEYBOARD_DISPLAY);
+    if !(7..=16).contains(&p[4]) {
+        smp_init_fail(SMP_E_KEY_SIZE, true);
         return;
     }
-    if bsmp.mitm != 0 && pk == 0 {
-        smp_init_fail(SMP_E_AUTH_REQ as u8, 1);
+    if bsmp.mitm != 0 && !passkey {
+        smp_init_fail(SMP_E_AUTH_REQ, true);
         return;
     }
-    ble_copy(&raw mut bsmp.pres as *mut u8, p, 7);
-    bsmp.key_size = *p.offset(4);
-    bsmp.bond = (*p.offset(3) as u32 & 3u32 == 0x1) as u8;
-    bsmp.ours = (*p.offset(5) as i32 & bsmp.preq[5] as i32) as u8;
-    bsmp.theirs = (*p.offset(6) as i32 & bsmp.preq[6] as i32) as u8;
-    if pk != 0 {
-        ble_hw_rand(&raw mut k as *mut u8, 4);
-        smp_passkey =
-            (k[0] as u32 | (k[1] as u32) << 8 | (k[2] as u32) << 16 | (k[3] as u32) << 24)
-                .wrapping_rem(1000000);
-        ble_smp_passkey_tk(smp_passkey, &raw mut bsmp.tk as *mut u8);
+    bsmp.pres = *p;
+    bsmp.key_size = p[4];
+    bsmp.bond = u8::from(p[3] & 3 == 1);
+    bsmp.ours = p[5] & bsmp.preq[5];
+    bsmp.theirs = p[6] & bsmp.preq[6];
+    if passkey {
+        let mut bytes = [0; 4];
+        ble_hw_rand(&mut bytes);
+        smp_passkey = u32::from_le_bytes(bytes) % 1_000_000;
+        bsmp.tk = ble_smp_passkey_tk(smp_passkey);
         bsmp.auth = 1;
     }
-    ble_hw_rand(&raw mut bsmp.mrand as *mut u8, 16);
-    c[0] = SMP_CONFIRM as u8;
-    smp_c1(
-        &raw mut bsmp.mrand as *const u8,
-        (&raw mut c as *mut u8).offset(1),
-    );
-    smp_init_send(&raw mut c as *mut u8, 17);
-    bsmp.st = I_CONFIRM as u8;
+    let mut random = [0; 16];
+    ble_hw_rand(&mut random);
+    bsmp.mrand = random;
+    smp_init_send(&command16(SMP_CONFIRM, &smp_c1(&random)));
+    bsmp.st = I_CONFIRM;
 }
 
-unsafe fn smp_init_confirm(p: *const u8) {
-    let mut c: [u8; 17] = [0; 17];
-    ble_copy(&raw mut bsmp.mconf as *mut u8, p.offset(1), 16);
-    c[0] = SMP_RANDOM as u8;
-    ble_copy(
-        (&raw mut c as *mut u8).offset(1),
-        &raw mut bsmp.mrand as *mut u8,
-        16,
-    );
-    smp_init_send(&raw mut c as *mut u8, 17);
-    bsmp.st = I_RANDOM as u8;
+unsafe fn smp_init_confirm(confirm: &[u8; 16]) {
+    bsmp.mconf = *confirm;
+    smp_init_send(&command16(SMP_RANDOM, &{ bsmp.mrand }));
+    bsmp.st = I_RANDOM;
 }
 
-unsafe fn smp_init_random(p: *const u8) {
-    static mut zero: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
-    let mut c: [u8; 16] = [0; 16];
-    smp_c1(p.offset(1), &raw mut c as *mut u8);
-    if ble_eq(&raw mut c as *mut u8, &raw mut bsmp.mconf as *mut u8, 16) == 0 {
-        smp_init_fail(SMP_E_CONFIRM as u8, 1);
+unsafe fn smp_init_random(random: &[u8; 16]) {
+    if smp_c1(random) != bsmp.mconf {
+        smp_init_fail(SMP_E_CONFIRM, true);
         return;
     }
-    smp_passkey = 0xffffffff;
-    ble_smp_s1(
-        &raw mut bsmp.tk as *const u8,
-        p.offset(1),
-        &raw mut bsmp.mrand as *const u8,
-        &raw mut bsmp.stk as *mut u8,
-    );
-    smp_cut(&raw mut bsmp.stk as *mut u8);
-    bsmp.st = I_ENC as u8;
-    ble_ll_start_enc(
-        &raw mut bsmp.stk as *const u8,
-        &raw const zero as *const u8,
-        0,
-    );
+    smp_passkey = u32::MAX;
+    let stk = ble_smp_s1(&{ bsmp.tk }, random, &{ bsmp.mrand });
+    bsmp.stk = smp_cut(stk, bsmp.key_size);
+    bsmp.st = I_ENC;
+    ble_ll_start_enc(&{ bsmp.stk }, &[0; 8], 0);
 }
 
-unsafe fn smp_init_our_keys() {
-    let mut e: [u8; 17] = [0; 17];
-    let mut m: [u8; 11] = [0; 11];
-    if bsmp.ours as u32 & 0x1u32 != 0 {
-        e[0] = SMP_ENC_INFO as u8;
-        ble_hw_rand((&raw mut e as *mut u8).offset(1), 16);
-        smp_cut((&raw mut e as *mut u8).offset(1));
-        m[0] = SMP_MASTER_ID as u8;
-        ble_hw_rand((&raw mut m as *mut u8).offset(1), 10);
-        smp_send(&raw mut e as *mut u8, 17);
-        smp_send(&raw mut m as *mut u8, 11);
+// Send both halves of each negotiated key before clearing our mask.
+// Only the responder saves its own LTK for subsequent reconnections.
+unsafe fn smp_our_keys(responder: bool) {
+    if bsmp.ours & 1 != 0 {
+        let mut key = [0; 16];
+        ble_hw_rand(&mut key);
+        let ltk = smp_cut(key, bsmp.key_size);
+        let mut id = [0; 11];
+        id[0] = SMP_MASTER_ID;
+        ble_hw_rand(&mut id[1..]);
+        smp_send(&command16(SMP_ENC_INFO, &ltk));
+        smp_send(&id);
+        if responder {
+            let [_, lo, hi, rand @ ..] = id;
+            let ediv = u16::from_le_bytes([lo, hi]);
+            ble_host_set_key(&rand, ediv, &ltk);
+            ble_app_bond(&rand, ediv, &ltk);
+        }
     }
-    if bsmp.ours as u32 & 0x2u32 != 0 {
-        let mut own: [u8; 6] = [0; 6];
-        let mut peer: [u8; 6] = [0; 6];
-        let t: u8 = ble_ll_addrs(&raw mut own as *mut u8, &raw mut peer as *mut u8);
-        e[0] = SMP_ID_INFO as u8;
-        smp_own_irk((&raw mut e as *mut u8).offset(1));
-        m[0] = SMP_ID_ADDR as u8;
-        m[1] = (t as u32 & 1u32) as u8;
-        ble_copy(
-            (&raw mut m as *mut u8).offset(2),
-            &raw mut own as *mut u8,
-            6,
-        );
-        smp_send(&raw mut e as *mut u8, 17);
-        smp_send(&raw mut m as *mut u8, 8);
+    if bsmp.ours & 2 != 0 {
+        let mut own = [0; 6];
+        let mut peer = [0; 6];
+        let kind = ble_ll_addrs(&mut own, &mut peer) & 1;
+        let mut id = [0; 8];
+        id[0] = SMP_ID_ADDR;
+        id[1] = kind;
+        id[2..].copy_from_slice(&own);
+        smp_send(&command16(SMP_ID_INFO, &smp_own_irk(&own)));
+        smp_send(&id);
     }
     bsmp.ours = 0;
-    bsmp.st = S_IDLE as u8;
+}
 
+unsafe fn smp_init_keys_if_done() {
+    if bsmp.st != I_KEYS || bsmp.theirs & 7 != 0 {
+        return;
+    }
+    smp_our_keys(false);
+    bsmp.st = S_IDLE;
     if bsmp.bond != 0 && bsmp.keys.has != 0 {
         if bsmp.auth != 0 {
-            bsmp.keys.has = (bsmp.keys.has as u32 | 4u32) as u8;
+            bsmp.keys.has |= 4;
         }
-        ble_app_central_keys(&raw mut bsmp.keys);
+        ble_app_central_keys(&{ bsmp.keys });
     }
     ble_central_paired(1, 0, bsmp.auth);
 }
 
-unsafe fn smp_init_keys_if_done() {
-    if bsmp.st as i32 == I_KEYS as i32 && bsmp.theirs as u32 & (0x1u32 | 0x2u32 | 0x4u32) == 0 {
-        smp_init_our_keys();
-    }
-}
-
-unsafe fn smp_init_encrypted() {
-    if bsmp.init != 0 && bsmp.st as i32 == I_ENC as i32 {
-        bsmp.st = I_KEYS as u8;
-        smp_init_keys_if_done();
-        return;
-    }
-    ble_central_encrypted();
-}
-
-unsafe fn smp_init_their_key(p: *const u8) {
-    let op: u8 = *p;
-    match op as i32 {
-        6 => {
-            ble_copy(&raw mut bsmp.keys.ltk as *mut u8, p.offset(1), 16);
+unsafe fn smp_init_their_key(command: Command<'_>) {
+    match command {
+        Command::EncryptionInfo(ltk) => {
+            bsmp.keys.ltk = *ltk;
             return;
         }
-        7 => {
-            bsmp.keys.ediv = ble_rd16(p.offset(1));
-            ble_copy(&raw mut bsmp.keys.rand as *mut u8, p.offset(3), 8);
-            bsmp.keys.has = (bsmp.keys.has as u32 | 1u32) as u8;
-            bsmp.theirs = (bsmp.theirs as i32 & !0x1u32 as u8 as i32) as u8;
+        Command::MasterId(ediv, rand) => {
+            bsmp.keys.ediv = ediv;
+            bsmp.keys.rand = *rand;
+            bsmp.keys.has |= 1;
+            bsmp.theirs &= !1;
         }
-        8 => {
-            ble_copy(&raw mut bsmp.keys.irk as *mut u8, p.offset(1), 16);
+        Command::IdentityInfo(irk) => {
+            bsmp.keys.irk = *irk;
             return;
         }
-        9 => {
-            ble_copy(&raw mut bsmp.keys.id as *mut u8, p.offset(2), 6);
-            bsmp.keys.id_rand = (*p.offset(1) as u32 & 1u32) as u8;
-            bsmp.keys.has = (bsmp.keys.has as u32 | 2u32) as u8;
-            bsmp.theirs = (bsmp.theirs as i32 & !0x2u32 as u8 as i32) as u8;
+        Command::IdentityAddress(kind, addr) => {
+            bsmp.keys.id = *addr;
+            bsmp.keys.id_rand = kind;
+            bsmp.keys.has |= 2;
+            bsmp.theirs &= !2;
         }
-        _ => {
-            bsmp.theirs = (bsmp.theirs as i32 & !0x4u32 as u8 as i32) as u8;
-        }
+        Command::SigningInfo => bsmp.theirs &= !4,
+        _ => return,
     }
     smp_init_keys_if_done();
 }
 
-unsafe fn smp_init_rx(p: *const u8, n: u16) {
-    static mut LEN: [u8; 12] = [0, 0, 7, 17, 17, 2, 17, 11, 17, 8, 17, 2];
-    let op: u8 = *p;
-    let mut want: u8 = 0;
-    if op as usize >= size_of::<[u8; 12]>() || LEN[op as usize] == 0 {
-        smp_fail(SMP_E_CMD as u8);
-        return;
-    }
-    if n as i32 != LEN[op as usize] as i32 {
-        if smp_init_busy() != 0 {
-            smp_init_fail(SMP_E_INVALID as u8, 1);
-        }
-        return;
-    }
-    match op as i32 {
-        11 => {
-            if smp_init_busy() == 0 {
-                ble_central_sec_req(*p.offset(1));
+unsafe fn smp_init_rx(command: Command<'_>) {
+    let busy = smp_init_busy();
+    match command {
+        Command::SecurityRequest(auth) => {
+            if !busy {
+                ble_central_sec_req(auth);
             }
-            return;
         }
-        5 => {
-            if !(ble_central_late_fail(
-                *p.offset(1),
-                if smp_init_busy() == 0 {
-                    0i32
-                } else if bsmp.st as i32 == I_RSP as i32 {
-                    1i32
-                } else {
-                    2i32
-                },
-            ) != 0)
-            {
-                if smp_init_busy() != 0 {
-                    smp_init_fail(*p.offset(1), 0);
-                }
-            }
-            return;
-        }
-        2 | 3 | 4 => {
-            want = (if op as i32 == SMP_PAIR_RSP as i32 {
-                I_RSP as i32
-            } else if op as i32 == SMP_CONFIRM as i32 {
-                I_CONFIRM as i32
+        Command::Failed(reason) => {
+            let phase = if !busy {
+                0
+            } else if bsmp.st == I_RSP {
+                1
             } else {
-                I_RANDOM as i32
-            }) as u8;
-            if bsmp.init == 0 || bsmp.st as i32 != want as i32 {
-                if smp_init_busy() != 0 {
-                    smp_init_fail(SMP_E_UNSPEC as u8, 1);
-                }
-                return;
+                2
+            };
+            if ble_central_late_fail(reason, phase) == 0 && smp_init_busy() {
+                smp_init_fail(reason, false);
             }
-            if op as i32 == SMP_PAIR_RSP as i32 {
-                smp_init_rsp(p);
-            } else if op as i32 == SMP_CONFIRM as i32 {
-                smp_init_confirm(p);
-            } else {
-                smp_init_random(p);
-            }
-            return;
         }
-        _ => {
-            if bsmp.init != 0 && bsmp.st as i32 == I_KEYS as i32 && ble_ll_encrypted() != 0 {
-                smp_init_their_key(p);
+        Command::Response(response) if busy && bsmp.st == I_RSP => smp_init_rsp(response),
+        Command::Confirm(confirm) if busy && bsmp.st == I_CONFIRM => smp_init_confirm(confirm),
+        Command::Random(random) if busy && bsmp.st == I_RANDOM => smp_init_random(random),
+        Command::Response(_) | Command::Confirm(_) | Command::Random(_) => {
+            if busy {
+                smp_init_fail(SMP_E_UNSPEC, true);
             }
-            return;
         }
-    };
+        _ if bsmp.init != 0 && bsmp.st == I_KEYS && ble_ll_encrypted() != 0 => {
+            smp_init_their_key(command)
+        }
+        _ => {}
+    }
 }
 
 pub(super) unsafe fn smp_init_rsp_late(now: u32) -> i32 {
-    if bsmp.init == 0 || bsmp.st as i32 != I_RSP as i32 || now.wrapping_sub(bsmp.t0) <= 5000000 {
+    if bsmp.init == 0 || bsmp.st != I_RSP || now.wrapping_sub(bsmp.t0) <= 5_000_000 {
         return 0;
     }
-    bsmp.st = S_IDLE as u8;
-    return 1;
+    bsmp.st = S_IDLE;
+    1
 }
 
 pub(super) unsafe fn smp_init_timed_out(now: u32) -> i32 {
-    if smp_init_busy() == 0 || now.wrapping_sub(bsmp.t0) <= 30000000 {
+    if !smp_init_busy() || now.wrapping_sub(bsmp.t0) <= 30_000_000 {
         return 0;
     }
-    bsmp.st = S_IDLE as u8;
-    smp_passkey = 0xffffffff;
-    return 1;
+    bsmp.st = S_IDLE;
+    smp_passkey = u32::MAX;
+    1
 }
 
 pub(super) unsafe fn ble_central_passkey() -> u32 {
-    return if bsmp.init != 0 && smp_init_busy() != 0 {
+    if smp_init_busy() {
         smp_passkey
     } else {
-        0xffffffffu32
-    };
+        u32::MAX
+    }
 }
 
-unsafe fn smp_pair_req(p: *const u8) {
-    let r: *mut u8 = &raw mut bsmp.pres as *mut u8;
+unsafe fn smp_pair_req(p: &[u8; 7]) {
     ble_smp_reset();
-    if (*p.offset(4) as u32) < 7 || *p.offset(4) as u32 > 16 {
-        smp_fail(SMP_E_KEY_SIZE as u8);
+    if !(7..=16).contains(&p[4]) {
+        smp_fail(SMP_E_KEY_SIZE);
         return;
     }
-    bsmp.bond = (*p.offset(3) as u32 & 3u32 == 0x1) as u8;
-    bsmp.key_size = *p.offset(4);
-    ble_copy(&raw mut bsmp.preq as *mut u8, p, 7);
-    *r = SMP_PAIR_RSP as u8;
-    *r.offset(1) = 0x3;
-    *r.offset(2) = 0;
-    *r.offset(3) = (if bsmp.bond != 0 { 0x1u32 } else { 0u32 }) as u8;
-    *r.offset(4) = 16;
-    *r.offset(5) = (if bsmp.bond != 0 {
-        (*p.offset(5) as u32 & (0x1u32 | 0x2u32 | 0x4u32)) as u8 as u32
-    } else {
-        0u32
-    }) as u8;
-    *r.offset(6) = (if bsmp.bond != 0 {
-        (*p.offset(6) as u32 & (0x1u32 | 0x2u32)) as u8 as u32
-    } else {
-        0u32
-    }) as u8;
-    bsmp.theirs = *r.offset(5);
-    bsmp.ours = *r.offset(6);
-    smp_send(r, 7);
-    bsmp.st = S_CONFIRM as u8;
+    bsmp.bond = u8::from(p[3] & 3 == 1);
+    bsmp.key_size = p[4];
+    bsmp.preq = *p;
+    if bsmp.bond != 0 {
+        bsmp.theirs = p[5] & 7;
+        bsmp.ours = p[6] & 3;
+    }
+    let response = [SMP_PAIR_RSP, 3, 0, bsmp.bond, 16, bsmp.theirs, bsmp.ours];
+    bsmp.pres = response;
+    smp_send(&response);
+    bsmp.st = S_CONFIRM;
 }
 
-unsafe fn smp_confirm(p: *const u8) {
-    let mut c: [u8; 17] = [0; 17];
-    ble_copy(&raw mut bsmp.mconf as *mut u8, p.offset(1), 16);
-    ble_hw_rand(&raw mut bsmp.srand as *mut u8, 16);
-    c[0] = SMP_CONFIRM as u8;
-    smp_c1(
-        &raw mut bsmp.srand as *const u8,
-        (&raw mut c as *mut u8).offset(1),
-    );
-    smp_send(&raw mut c as *mut u8, 17);
-    bsmp.st = S_RANDOM as u8;
+unsafe fn smp_confirm(confirm: &[u8; 16]) {
+    bsmp.mconf = *confirm;
+    let mut random = [0; 16];
+    ble_hw_rand(&mut random);
+    bsmp.srand = random;
+    smp_send(&command16(SMP_CONFIRM, &smp_c1(&random)));
+    bsmp.st = S_RANDOM;
 }
 
-unsafe fn smp_random(p: *const u8) {
-    static mut tk: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let mut c: [u8; 17] = [0; 17];
-    smp_c1(p.offset(1), (&raw mut c as *mut u8).offset(1));
-    if ble_eq(
-        (&raw mut c as *mut u8).offset(1),
-        &raw mut bsmp.mconf as *mut u8,
-        16,
-    ) == 0
-    {
-        bsmp.st = S_IDLE as u8;
-        smp_fail(SMP_E_CONFIRM as u8);
+unsafe fn smp_random(random: &[u8; 16]) {
+    if smp_c1(random) != bsmp.mconf {
+        bsmp.st = S_IDLE;
+        smp_fail(SMP_E_CONFIRM);
         return;
     }
-    c[0] = SMP_RANDOM as u8;
-    ble_copy(
-        (&raw mut c as *mut u8).offset(1),
-        &raw mut bsmp.srand as *mut u8,
-        16,
-    );
-    smp_send(&raw mut c as *mut u8, 17);
-    ble_smp_s1(
-        &raw const tk as *const u8,
-        &raw mut bsmp.srand as *const u8,
-        p.offset(1),
-        &raw mut bsmp.stk as *mut u8,
-    );
-    smp_cut(&raw mut bsmp.stk as *mut u8);
-    bsmp.st = S_ENC as u8;
+    smp_send(&command16(SMP_RANDOM, &{ bsmp.srand }));
+    let stk = ble_smp_s1(&[0; 16], &{ bsmp.srand }, random);
+    bsmp.stk = smp_cut(stk, bsmp.key_size);
+    bsmp.st = S_ENC;
 }
 
 unsafe fn smp_done_if() {
-    if bsmp.st as i32 == S_KEYS as i32 && bsmp.theirs == 0 {
-        bsmp.st = S_IDLE as u8;
+    if bsmp.st == S_KEYS && bsmp.theirs == 0 {
+        bsmp.st = S_IDLE;
     }
-}
-
-unsafe fn smp_our_keys() {
-    let mut e: [u8; 17] = [0; 17];
-    let mut m: [u8; 11] = [0; 11];
-    if bsmp.ours as u32 & 0x1u32 != 0 {
-        e[0] = SMP_ENC_INFO as u8;
-        ble_hw_rand((&raw mut e as *mut u8).offset(1), 16);
-        smp_cut((&raw mut e as *mut u8).offset(1));
-        m[0] = SMP_MASTER_ID as u8;
-        ble_hw_rand((&raw mut m as *mut u8).offset(1), 10);
-        smp_send(&raw mut e as *mut u8, 17);
-        smp_send(&raw mut m as *mut u8, 11);
-        ble_host_set_key(
-            (&raw mut m as *mut u8).offset(3) as *const u8,
-            ble_rd16((&raw mut m as *mut u8).offset(1)),
-            (&raw mut e as *mut u8).offset(1) as *const u8,
-        );
-        ble_app_bond(
-            (&raw mut m as *mut u8).offset(3) as *const u8,
-            ble_rd16((&raw mut m as *mut u8).offset(1)),
-            (&raw mut e as *mut u8).offset(1) as *const u8,
-        );
-    }
-    if bsmp.ours as u32 & 0x2u32 != 0 {
-        let mut own: [u8; 6] = [0; 6];
-        let mut peer: [u8; 6] = [0; 6];
-        let t: u8 = ble_ll_addrs(&raw mut own as *mut u8, &raw mut peer as *mut u8);
-        e[0] = SMP_ID_INFO as u8;
-        smp_own_irk((&raw mut e as *mut u8).offset(1));
-        m[0] = SMP_ID_ADDR as u8;
-        m[1] = (t as u32 & 1u32) as u8;
-        ble_copy(
-            (&raw mut m as *mut u8).offset(2),
-            &raw mut own as *mut u8,
-            6,
-        );
-        smp_send(&raw mut e as *mut u8, 17);
-        smp_send(&raw mut m as *mut u8, 8);
-    }
-    bsmp.ours = 0;
 }
 
 pub(super) unsafe fn ble_host_encrypted() {
     if ble_ll_central() != 0 {
-        smp_init_encrypted();
-        return;
+        if bsmp.init != 0 && bsmp.st == I_ENC {
+            bsmp.st = I_KEYS;
+            smp_init_keys_if_done();
+        } else {
+            ble_central_encrypted();
+        }
+    } else if bsmp.st == S_ENC {
+        bsmp.st = S_KEYS;
+        smp_our_keys(true);
+        smp_done_if();
     }
-    if bsmp.st as i32 != S_ENC as i32 {
-        return;
-    }
-    bsmp.st = S_KEYS as u8;
-    smp_our_keys();
-    smp_done_if();
 }
 
-pub(super) unsafe fn ble_smp_stk(rand: *const u8, ediv: u16, ltk: *mut u8) -> i32 {
-    static mut zero: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
-    if bsmp.st as i32 != S_ENC as i32
-        || ediv != 0
-        || ble_eq(rand, &raw const zero as *const u8, 8) == 0
-    {
+pub(super) unsafe fn ble_smp_stk(rand: &[u8; 8], ediv: u16, ltk: &mut [u8; 16]) -> i32 {
+    if bsmp.st != S_ENC || ediv != 0 || *rand != [0; 8] {
         return 0;
     }
-    ble_copy(ltk, &raw mut bsmp.stk as *mut u8, 16);
-    return 1;
+    *ltk = bsmp.stk;
+    1
 }
 
-unsafe fn smp_their_key(p: *const u8) {
-    let op: u8 = *p;
-    if bsmp.st as i32 != S_KEYS as i32 {
+unsafe fn smp_their_key(command: Command<'_>) {
+    if bsmp.st != S_KEYS {
         return;
     }
-    if op as i32 == SMP_ID_INFO as i32 {
-        ble_copy(&raw mut bsmp.irk as *mut u8, p.offset(1), 16);
-        bsmp.has_irk = 1;
-    } else if op as i32 == SMP_ID_ADDR as i32
-        && bsmp.has_irk != 0
-        && bsmp.theirs as u32 & 0x2u32 != 0
-    {
-        ble_app_peer_id(
-            &raw mut bsmp.irk as *const u8,
-            p.offset(2),
-            (*p.offset(1) as u32 & 1u32) as u8,
-        );
-    }
-    if op as i32 == SMP_MASTER_ID as i32 {
-        bsmp.theirs = (bsmp.theirs as i32 & !0x1u32 as u8 as i32) as u8;
-    } else if op as i32 == SMP_ID_ADDR as i32 {
-        bsmp.theirs = (bsmp.theirs as i32 & !0x2u32 as u8 as i32) as u8;
-    } else if op as i32 == SMP_SIGN_INFO as i32 {
-        bsmp.theirs = (bsmp.theirs as i32 & !0x4u32 as u8 as i32) as u8;
+    match command {
+        Command::IdentityInfo(irk) => {
+            bsmp.irk = *irk;
+            bsmp.has_irk = 1;
+        }
+        Command::IdentityAddress(kind, addr) => {
+            if bsmp.has_irk != 0 && bsmp.theirs & 2 != 0 {
+                ble_app_peer_id(&{ bsmp.irk }, addr, kind);
+            }
+            bsmp.theirs &= !2;
+        }
+        Command::MasterId(_, _) => bsmp.theirs &= !1,
+        Command::SigningInfo => bsmp.theirs &= !4,
+        _ => {}
     }
     smp_done_if();
 }
 
-static SMP_LEN: [u8; 12] = [0, 7, 0, 17, 17, 2, 17, 11, 17, 8, 17, 0];
-
-pub(super) unsafe fn ble_smp_rx(p: *const u8, n: u16) {
-    let mut op: u8 = 0;
-    if n == 0 {
-        return;
-    }
-    op = *p;
+pub(super) unsafe fn ble_smp_rx(packet: &[u8]) {
+    let Some(&op) = packet.first() else { return };
+    let central = ble_ll_central() != 0;
     if fm1_ble_pairing_allowed() == 0 {
-        if ble_ll_central() != 0 {
-            if op as i32 == SMP_SEC_REQ as i32 {
-                smp_fail(SMP_E_NOT_SUPP as u8);
-                fm1_ble_need_pair();
+        if central && op == SMP_SEC_REQ {
+            smp_fail(SMP_E_NOT_SUPP);
+            fm1_ble_need_pair();
+        } else if !central && op == SMP_PAIR_REQ {
+            smp_fail(SMP_E_NOT_SUPP);
+        }
+        return;
+    }
+    match decode(packet, central) {
+        // The responder ignores initiator-only commands. The initiator
+        // rejects an unsupported opcode even if it is not pairing.
+        Err(SMP_E_CMD) if !central && matches!(op, SMP_SEC_REQ | SMP_PAIR_RSP) => {}
+        Err(SMP_E_CMD) => smp_fail(SMP_E_CMD),
+        Err(reason) if central => {
+            if smp_init_busy() {
+                smp_init_fail(reason, true);
             }
-        } else if op as i32 == SMP_PAIR_REQ as i32 {
-            smp_fail(SMP_E_NOT_SUPP as u8);
         }
-        return;
-    }
-    if ble_ll_central() != 0 {
-        smp_init_rx(p, n);
-        return;
-    }
-    if op as usize >= size_of::<[u8; 12]>() || SMP_LEN[op as usize] == 0 {
-        if op as i32 != SMP_SEC_REQ as i32 && op as i32 != SMP_PAIR_RSP as i32 {
-            smp_fail(SMP_E_CMD as u8);
+        Err(reason) => {
+            bsmp.st = S_IDLE;
+            smp_fail(reason);
         }
-        return;
-    }
-    if n as i32 != SMP_LEN[op as usize] as i32 {
-        bsmp.st = S_IDLE as u8;
-        smp_fail(SMP_E_INVALID as u8);
-        return;
-    }
-    match op as i32 {
-        1 => {
-            smp_pair_req(p);
-            return;
+        Ok(command) if central => smp_init_rx(command),
+        Ok(Command::Request(request)) => smp_pair_req(request),
+        Ok(Command::Confirm(confirm)) if bsmp.st == S_CONFIRM => smp_confirm(confirm),
+        Ok(Command::Random(random)) if bsmp.st == S_RANDOM => smp_random(random),
+        Ok(Command::Confirm(_) | Command::Random(_)) => {
+            bsmp.st = S_IDLE;
+            smp_fail(SMP_E_UNSPEC);
         }
-        3 | 4 => {
-            if bsmp.st as i32
-                != (if op as i32 == SMP_CONFIRM as i32 {
-                    S_CONFIRM as i32
-                } else {
-                    S_RANDOM as i32
-                })
-            {
-                bsmp.st = S_IDLE as u8;
-                smp_fail(SMP_E_UNSPEC as u8);
-                return;
+        Ok(Command::Failed(_)) => bsmp.st = S_IDLE,
+        Ok(command) => smp_their_key(command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_commands_have_role_specific_lengths() {
+        // Each row is indexed by the SMP opcode. Zero means the peer
+        // cannot send this command in the corresponding role.
+        for (central, lengths) in [
+            (false, [0, 7, 0, 17, 17, 2, 17, 11, 17, 8, 17, 0]),
+            (true, [0, 0, 7, 17, 17, 2, 17, 11, 17, 8, 17, 2]),
+        ] {
+            for op in 0..=u8::MAX {
+                let n = lengths.get(usize::from(op)).copied().unwrap_or(0);
+                let mut packet = [0; 18];
+                packet[0] = op;
+                for len in 1..=packet.len() {
+                    let result = decode(&packet[..len], central);
+                    if n == 0 {
+                        assert_eq!(result, Err(SMP_E_CMD));
+                    } else if len == n {
+                        assert!(result.is_ok(), "opcode {op}, length {len}");
+                    } else {
+                        assert_eq!(result, Err(SMP_E_INVALID));
+                    }
+                }
             }
-            if op as i32 == SMP_CONFIRM as i32 {
-                smp_confirm(p);
-            } else {
-                smp_random(p);
-            }
-            return;
         }
-        5 => {
-            bsmp.st = S_IDLE as u8;
-            return;
+    }
+
+    #[test]
+    fn key_distribution_preserves_little_endian_fields() {
+        let id = [SMP_MASTER_ID, 0x34, 0x12, 1, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(
+            decode(&id, true),
+            Ok(Command::MasterId(0x1234, &[1, 2, 3, 4, 5, 6, 7, 8]))
+        );
+        let addr = [SMP_ID_ADDR, 1, 1, 2, 3, 4, 5, 6];
+        assert_eq!(
+            decode(&addr, false),
+            Ok(Command::IdentityAddress(1, &[1, 2, 3, 4, 5, 6]))
+        );
+        for size in 7..=16 {
+            let key = smp_cut([0x5a; 16], size);
+            let (low, high) = key.split_at(usize::from(size));
+            assert!(low.iter().all(|&byte| byte == 0x5a));
+            assert!(high.iter().all(|&byte| byte == 0));
         }
-        _ => {
-            smp_their_key(p);
-            return;
-        }
-    };
+    }
 }

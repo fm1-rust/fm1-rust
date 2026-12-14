@@ -146,14 +146,10 @@ mod callbacks {
     }
 
     #[unsafe(no_mangle)]
-    unsafe fn fm1_ble_tx_peek(time_ms: *mut u32) -> u32 {
+    fn fm1_ble_tx_peek() -> Option<(u32, u32)> {
         with(|q| {
-            let Some(&(packet, ms)) = q.tx.front() else {
-                return 0;
-            };
-            // SAFETY: ble_app_midi_peek supplies a writable local uint32_t.
-            unsafe { time_ms.write(u32::from(ms)) };
-            u32::from_le_bytes(packet)
+            let &(packet, ms) = q.tx.front()?;
+            Some((u32::from_le_bytes(packet), u32::from(ms)))
         })
     }
 

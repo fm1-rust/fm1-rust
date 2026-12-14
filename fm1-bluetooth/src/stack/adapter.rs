@@ -13,7 +13,6 @@ use super::driver::{ble_hw_rand, ble_hw_wl82_attach, ble_hw_wl82_start};
 use super::host::{ble_connected, ble_enable, ble_init};
 use super::initiator::ble_ll_initiating;
 use super::link::{BDC_LOCAL, BLE_ERR_LOCAL_HOST, ble_ll_encrypted, ll_close_by};
-use super::prim::{ble_copy, ble_eq};
 use super::registers::{FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX, fm1_ble_irqs_hold};
 use super::rf::{ble_rf_trims, fm1_ble_rf_stat};
 use super::scan::{ble_ll_scan, ble_ll_scan_take, ble_ll_scanning, bscan};
@@ -23,9 +22,8 @@ use crate::platform::{
     restore_interrupts, save_interrupts,
 };
 
-pub(super) unsafe fn ble_app_midi_peek(pkt: *mut u32, time_ms: *mut u32) -> i32 {
-    *pkt = fm1_ble_tx_peek(time_ms);
-    return (*pkt != 0u32) as i32;
+pub(super) unsafe fn ble_app_midi_peek() -> Option<(u32, u32)> {
+    fm1_ble_tx_peek()
 }
 
 pub(super) unsafe fn ble_app_midi_pop() {
@@ -54,29 +52,19 @@ static mut remembered: ble_peer = ble_peer {
     ediv: 0,
 };
 
-pub(super) unsafe fn ble_app_bond(rand: *const u8, ediv: u16, ltk: *const u8) {}
+pub(super) fn ble_app_bond(_rand: &[u8; 8], _ediv: u16, _ltk: &[u8; 16]) {}
 
-pub(super) unsafe fn ble_app_peer_id(irk: *const u8, addr: *const u8, random: u8) {}
+pub(super) fn ble_app_peer_id(_irk: &[u8; 16], _addr: &[u8; 6], _random: u8) {}
 
-pub(super) unsafe fn ble_app_central_keys(keys: *const ble_keys) {
-    remembered = bcen.peer;
-    remembered.bonded = ((*keys).has as u32 & 1u32 != 0) as u8;
-    remembered.sec = (if (*keys).has as u32 & 4u32 != 0 {
-        1u32
-    } else {
-        0u32
-    }) as u8;
-    remembered.ediv = (*keys).ediv;
-    ble_copy(
-        &raw mut remembered.rand as *mut u8,
-        &raw const (*keys).rand as *const u8,
-        size_of::<[u8; 8]>() as u32,
-    );
-    ble_copy(
-        &raw mut remembered.ltk as *mut u8,
-        &raw const (*keys).ltk as *const u8,
-        size_of::<[u8; 16]>() as u32,
-    );
+pub(super) unsafe fn ble_app_central_keys(keys: &ble_keys) {
+    remembered = ble_peer {
+        bonded: u8::from(keys.has & 1 != 0),
+        sec: u8::from(keys.has & 4 != 0),
+        ediv: keys.ediv,
+        rand: keys.rand,
+        ltk: keys.ltk,
+        ..bcen.peer
+    };
 }
 
 unsafe fn assigned(irq: u32) -> i32 {
@@ -92,7 +80,7 @@ unsafe fn hold_radio(hold: i32) {
     restore_interrupts(saved);
 }
 
-pub(crate) unsafe fn fm1_ble_start(addr: *mut u8, central: u32) -> u32 {
+pub(crate) unsafe fn fm1_ble_start(addr: &mut [u8; 6], central: bool) -> u32 {
     static mut trims: ble_rf_trims = ble_rf_trims {
         x106: [11, 11],
         x107: [1, 7, 4, 7, 11, 1, 7],
@@ -125,28 +113,23 @@ pub(crate) unsafe fn fm1_ble_start(addr: *mut u8, central: u32) -> u32 {
     {
         return 3;
     }
-    let mut i: u32 = 0;
-    while i < 8 {
-        ble_hw_rand(addr, 6);
-        let ref mut fresh87 = *addr.offset(5);
-        *fresh87 = (*fresh87 as i32 | 0xc0i32) as u8;
-        static mut zero: [u8; 6] = [0, 0, 0, 0, 0, 0xc0];
-        static mut ones: [u8; 6] = [255, 255, 255, 255, 255, 255];
-        if ble_eq(addr as *const u8, &raw const zero as *const u8, 6) != 0
-            || ble_eq(addr as *const u8, &raw const ones as *const u8, 6) != 0
-        {
-            i = i.wrapping_add(1);
-        } else {
-            ble_init(addr as *const u8, 1);
-            if central != 0 {
-                ble_ll_scan(1);
-            }
-            ble_enable(1);
-            hold_radio(0);
-            return 0;
+    // A static random address has both high bits set. The remaining
+    // 46 bits must include both a set bit and a clear bit.
+    for _ in 0..8 {
+        ble_hw_rand(addr);
+        addr[5] |= 0xc0;
+        if *addr == [0, 0, 0, 0, 0, 0xc0] || *addr == [0xff; 6] {
+            continue;
         }
+        ble_init(addr, 1);
+        if central {
+            ble_ll_scan(1);
+        }
+        ble_enable(1);
+        hold_radio(0);
+        return 0;
     }
-    return 4;
+    4
 }
 
 pub(crate) unsafe fn fm1_ble_stop() {
@@ -157,38 +140,30 @@ pub(crate) unsafe fn fm1_ble_stop() {
     }
 }
 
-pub(crate) unsafe fn fm1_ble_report(pdu: *mut u8) -> u32 {
-    let mut rssi: u16 = 0;
-    return ble_ll_scan_take(pdu, &raw mut rssi) as u32;
+pub(crate) unsafe fn fm1_ble_report(pdu: &mut [u8; 39]) -> usize {
+    ble_ll_scan_take(pdu).map_or(0, |(n, _)| n)
 }
 
-pub(crate) unsafe fn fm1_ble_connect(addr: *const u8, random: u32) -> u32 {
-    let mut peer: ble_peer = ble_peer {
-        addr: [0; 6],
-        addr_rand: (random != 0) as u8,
+pub(crate) unsafe fn fm1_ble_connect(addr: &[u8; 6], random: bool) -> bool {
+    let mut peer = ble_peer {
+        addr: *addr,
+        addr_rand: u8::from(random),
         bonded: 0,
         sec: 0,
         ltk: [0; 16],
         rand: [0; 8],
         ediv: 0,
     };
-    ble_copy(&raw mut peer.addr as *mut u8, addr, 6);
     hold_radio(1);
-    if ble_central_fail() as i32 == BLE_CF_KEY as i32 {
+    if u32::from(ble_central_fail()) == BLE_CF_KEY {
         remembered.bonded = 0;
     }
-    if remembered.bonded != 0
-        && remembered.addr_rand as i32 == peer.addr_rand as i32
-        && ble_eq(
-            &raw mut remembered.addr as *mut u8,
-            &raw mut peer.addr as *mut u8,
-            6,
-        ) != 0
-    {
-        peer = remembered;
+    let saved = remembered;
+    if saved.bonded != 0 && saved.addr_rand == peer.addr_rand && saved.addr == *addr {
+        peer = saved;
     }
-    let started: i32 = (ble_ll_scanning() != 0 && ble_central_connect(&raw mut peer) != 0) as i32;
-    if started != 0 {
+    let started = ble_ll_scanning() != 0 && ble_central_connect(&peer) != 0;
+    if started {
         core::ptr::write_volatile(
             &raw mut bscan.r,
             core::ptr::read_volatile(&raw const bscan.w),
@@ -196,7 +171,7 @@ pub(crate) unsafe fn fm1_ble_connect(addr: *const u8, random: u32) -> u32 {
         ble_app_state();
     }
     hold_radio(0);
-    return started as u32;
+    started
 }
 
 pub(crate) unsafe fn fm1_ble_cancel() {

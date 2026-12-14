@@ -37,24 +37,21 @@ impl Peer {
             scan::bscan.r = 0;
             scan::bscan.w = 0;
             gatt::ble_gattc_reset();
-            host::ble_init(address.as_ptr(), 1);
+            host::ble_init(&address, 1);
         }
         Self(guard)
     }
 
     pub(super) fn rx(&mut self, packet: &[u8]) {
-        assert!(packet.len() >= 2);
-        let len = u16::try_from(packet.len()).expect("link packet length");
-        // SAFETY: The input includes the header and remains live until the
-        // synchronous receiver returns. The peer owns the stack.
-        unsafe { link::ble_ll_hw_rx(packet.as_ptr(), len) };
+        // SAFETY: The peer owns the stack until synchronous dispatch returns.
+        unsafe { link::ble_ll_hw_rx(packet) };
     }
 
     pub(super) fn tx(&mut self) -> Vec<u8> {
         // Two link header octets plus at most 255 payload and MIC octets.
         let mut packet = [0; 257];
         // SAFETY: The peer owns the stack and provides a full output buffer.
-        let n = unsafe { link::ble_ll_hw_tx(packet.as_mut_ptr()) };
+        let n = unsafe { link::ble_ll_hw_tx(&mut packet) };
         if n != 0 {
             // SAFETY: Acknowledge this packet exactly once before the next.
             unsafe { link::ble_ll_hw_tx_acked() };
@@ -81,13 +78,8 @@ pub(crate) fn fm1_ble_rx(packet: u32, time_ms: u16, last_ms: u16) {
         .with_borrow_mut(|events| events.push(Event::Midi(packet.to_le_bytes(), time_ms, last_ms)));
 }
 
-pub(crate) unsafe fn fm1_ble_tx_peek(time: *mut u32) -> u32 {
-    let Some((packet, timestamp)) = OUTGOING.get() else {
-        return 0;
-    };
-    // SAFETY: ble_app_midi_peek passes a live output slot for the timestamp.
-    unsafe { time.write(timestamp) };
-    packet
+pub(crate) fn fm1_ble_tx_peek() -> Option<(u32, u32)> {
+    OUTGOING.get()
 }
 
 pub(crate) fn fm1_ble_tx_pop() {
@@ -102,12 +94,11 @@ pub(super) fn ble_hw_time_us() -> u32 {
     1_000_000
 }
 
-pub(super) unsafe fn ble_hw_rand(out: *mut u8, len: u8) {
+pub(super) fn ble_hw_rand(out: &mut [u8]) {
     // Use a fixed valid access address for repeatable connection requests.
     let bytes = 0x5065_4a6b_u32.to_le_bytes();
-    for i in 0..usize::from(len) {
-        // SAFETY: The caller provides len writable bytes.
-        unsafe { out.add(i).write(bytes[i % bytes.len()]) };
+    for chunk in out.chunks_mut(4) {
+        chunk.copy_from_slice(&bytes[..chunk.len()]);
     }
 }
 
