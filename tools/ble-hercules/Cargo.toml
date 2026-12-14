@@ -1,0 +1,25 @@
+[package]
+name = "ble-hercules"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0 AND Apache-2.0"
+publish = false
+
+# Keep the temporary platform adapter out of the library's public API.
+[workspace]
+
+[features]
+default = ["pairing"]
+pairing = []
+
+[dependencies]
+fm1 = { path = "../../fm1", features = ["embedded-graphics"] }
+heapless = { version = "0.9.4", default-features = false }
+
+[profile.firmware]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

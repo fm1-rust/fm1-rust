@@ -1,0 +1,211 @@
+//! Receive BLE MIDI from a DJControl Mix Ultra. USB stays unused.
+//! Hold PLAY for two seconds to return to M-Flasher.
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(target_os = "none", no_main)]
+
+use ble_hercules::{BluetoothPort, Failure, Link, MidiCentral, ReceiveError, StartError};
+use core::fmt::Write;
+use fm1::display::graphics::embedded_graphics::{
+    mono_font::{MonoTextStyleBuilder, ascii::FONT_9X18_BOLD},
+    pixelcolor::Rgb565,
+    prelude::*,
+    text::{Baseline, Text},
+};
+use fm1::{
+    Board,
+    display::{SpiClock, graphics::MipidsiDisplay},
+    enter_download_mode, entry,
+};
+use heapless::String;
+
+entry!(run);
+
+fn hercules(name: &[u8]) -> bool {
+    let compact = name
+        .iter()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(u8::to_ascii_lowercase);
+    compact.clone().eq(b"djcontrolmixultra".iter().copied())
+        || compact.eq(b"herculesdjcontrolmixultra".iter().copied())
+}
+
+#[derive(Default)]
+struct Monitor {
+    since: u32,
+    previous: Option<Link>,
+    attempts: u32,
+    reports: u32,
+    messages: u32,
+    overruns: u32,
+    last: Option<[u8; 4]>,
+    reason: &'static str,
+    paused: bool,
+}
+
+impl Monitor {
+    fn poll(&mut self, central: &mut MidiCentral, now: u32) {
+        let link = central.link();
+        if self.previous != Some(link) {
+            self.since = now;
+            self.previous = Some(link);
+            if link == Link::Scanning {
+                self.last = None;
+                let failure = central.failure();
+                // Do not repeat pairing prompts without a deliberate retry.
+                self.paused = matches!(
+                    failure,
+                    Some(Failure::Pairing(_) | Failure::PairingRequired)
+                );
+                self.reason = match failure {
+                    Some(Failure::PairingRequired) => "PAIRING REQUIRED",
+                    Some(Failure::Pairing(_)) => "PAIRING FAILED",
+                    Some(Failure::NoMidi) => "NO MIDI SERVICE",
+                    Some(Failure::Disconnected(_)) => "LINK LOST",
+                    Some(_) => "DISCOVERY FAILED",
+                    None => self.reason,
+                };
+            }
+        }
+        let elapsed = now.wrapping_sub(self.since);
+        match link {
+            Link::Scanning => {
+                // Consume even during the one-second retry delay. A fresh
+                // report is required before each attempt.
+                if let Some(report) = central.try_scan() {
+                    self.reports = self.reports.wrapping_add(1);
+                    if !self.paused
+                        && (self.attempts == 0 || elapsed >= 100)
+                        && hercules(&report.name)
+                        && central.connect(report.peer)
+                    {
+                        self.attempts = self.attempts.wrapping_add(1);
+                    }
+                }
+            }
+            Link::Connecting if elapsed >= 300 => {
+                self.reason = "CONNECT TIMEOUT";
+                central.cancel();
+            }
+            Link::Ready => {
+                self.reason = "";
+                match central.midi().try_receive() {
+                    Ok(Some(event)) => {
+                        self.last = Some(event.packet);
+                        self.messages = self.messages.wrapping_add(1);
+                    }
+                    Err(ReceiveError::Overrun) => self.overruns = self.overruns.wrapping_add(1),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(&self, lcd: &mut MipidsiDisplay, central: &mut MidiCentral) {
+        let status = match self.previous {
+            _ if self.paused => "TAP PLAY TO RETRY",
+            Some(Link::Connecting) => "CONNECTING",
+            Some(Link::Connected) => "DISCOVERING MIDI",
+            Some(Link::Ready) if central.midi().encrypted() => "READY  /  ENCRYPTED",
+            Some(Link::Ready) => "READY  /  OPEN",
+            _ => "SCANNING",
+        };
+        let color = if self.previous == Some(Link::Ready) {
+            Rgb565::GREEN
+        } else {
+            Rgb565::CYAN
+        };
+        line(lcd, 66, status, color);
+        let mut text = String::<48>::new();
+        if let Some(key) = central.passkey() {
+            let _ = write!(text, "PASSKEY {key:06}");
+            line(lcd, 86, &text, Rgb565::YELLOW);
+            text.clear();
+        } else {
+            line(lcd, 86, self.reason, Rgb565::YELLOW);
+        }
+        let _ = write!(text, "ADV {}  TRY {}", self.reports, self.attempts);
+        line(lcd, 118, &text, Rgb565::WHITE);
+        text.clear();
+        let _ = write!(text, "RX {}  OVF {}", self.messages, self.overruns);
+        line(lcd, 140, &text, Rgb565::WHITE);
+        text.clear();
+        if let Some([_, a, b, c]) = self.last {
+            let _ = write!(text, "MIDI   {a:02X} {b:02X} {c:02X}");
+        } else {
+            let _ = text.write_str("MIDI   -- -- --");
+        }
+        line(lcd, 162, &text, Rgb565::GREEN);
+    }
+}
+
+fn line(lcd: &mut MipidsiDisplay, y: i32, text: &str, color: Rgb565) {
+    let style = MonoTextStyleBuilder::new()
+        .font(&FONT_9X18_BOLD)
+        .text_color(color)
+        .background_color(Rgb565::BLACK)
+        .build();
+    let mut row = String::<48>::new();
+    let _ = write!(row, "{text:<24.24}");
+    let _ = Text::with_baseline(&row, Point::new(12, y), style, Baseline::Top).draw(lcd);
+}
+
+fn run(mut board: Board) -> ! {
+    let mut lcd = board
+        .display
+        .init_mipidsi(SpiClock::Div1, &mut board.timers)
+        .expect("LCD");
+    lcd.clear(Rgb565::BLACK).expect("clear LCD");
+    line(&mut lcd, 10, "FM-1  /  BLE MIDI", Rgb565::MAGENTA);
+    line(&mut lcd, 30, "DJControl Mix Ultra", Rgb565::WHITE);
+    line(&mut lcd, 66, "STARTING RADIO", Rgb565::CYAN);
+    line(&mut lcd, 210, "HOLD PLAY 2s TO EXIT", Rgb565::CYAN);
+    // SAFETY: Board startup has enabled TIMER4 on CPU0. This demo owns
+    // both radio interrupts and never starts CPU1 or writes flash.
+    let port = unsafe { BluetoothPort::from_reset() };
+    let mut radio = port.start_midi_central();
+    if let Err(error) = &radio {
+        let message = match error {
+            StartError::Calibration => "CALIBRATION FAILED",
+            StartError::InterruptInUse => "IRQ IN USE",
+            StartError::Address => "ADDRESS ERROR",
+            StartError::Cpu1Active => "CPU1 BUSY",
+            _ => "RADIO UNAVAILABLE",
+        };
+        line(&mut lcd, 66, message, Rgb565::RED);
+    }
+    let mut monitor = Monitor::default();
+    let mut pressed_since = None;
+    let mut last_draw = 0;
+    let mut last_tick = None;
+    loop {
+        let now = board.timers.ticks();
+        if last_tick != Some(now) {
+            last_tick = Some(now);
+            if board.panel.button().is_pressed() {
+                if now.wrapping_sub(*pressed_since.get_or_insert(now)) >= 200 {
+                    enter_download_mode();
+                }
+            } else if let Some(start) = pressed_since.take()
+                && now.wrapping_sub(start) >= 4
+                && monitor.paused
+            {
+                monitor.paused = false;
+                monitor.reason = "";
+            }
+        }
+        if let Ok(central) = &mut radio {
+            monitor.poll(central, now);
+            if now.wrapping_sub(last_draw) >= 10 {
+                last_draw = now;
+                monitor.draw(&mut lcd, central);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "none")]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    enter_download_mode()
+}
