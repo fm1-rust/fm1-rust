@@ -17,6 +17,8 @@ mod bsp;
 #[cfg(feature = "fm1")]
 pub use bsp::*;
 
+#[cfg(feature = "hci")]
+pub mod hci;
 pub mod midi;
 mod radio;
 mod stack;

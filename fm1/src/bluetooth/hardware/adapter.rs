@@ -189,6 +189,13 @@ impl<C: Handler> Dispatch for Storage<C> {
                 driver::hw_event_irq(&mut *device);
             }
         }
+        // A waker belongs to the executor. Do not call it with the
+        // device borrowed or while the driver is handling a packet.
+        let wake = device.stack.take_waker();
+        drop(device);
+        if let Some(waker) = wake {
+            waker.wake();
+        }
     }
 }
 

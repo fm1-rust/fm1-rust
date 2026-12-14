@@ -20,13 +20,13 @@ struct Report {
     rssi: u16,
 }
 
-pub(super) struct ScanQueue {
+pub(crate) struct ScanQueue {
     reports: [Report; CAPACITY],
     write: usize,
     read: usize,
 }
 
-pub(super) const INITIAL: ScanQueue = ScanQueue {
+pub(crate) const INITIAL: ScanQueue = ScanQueue {
     reports: [const {
         Report {
             packet: [0; 39],
@@ -39,19 +39,31 @@ pub(super) const INITIAL: ScanQueue = ScanQueue {
 };
 
 impl ScanQueue {
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.read = self.write;
     }
 
     fn push(&mut self, packet: &[u8], rssi: u16) {
-        // Both ADV_IND and SCAN_RSP carry a two-byte header, a six-byte
-        // advertiser address, and up to 31 bytes of data.
+        // The MIDI central only needs ADV_IND and SCAN_RSP. An HCI
+        // observer can also report nonconnectable advertisers.
+        if packet
+            .first()
+            .is_some_and(|header| matches!(header & 0x0f, 0 | 4))
+        {
+            self.enqueue(packet, rssi);
+        }
+    }
+
+    #[cfg(feature = "hci")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.read == self.write
+    }
+
+    pub(crate) fn enqueue(&mut self, packet: &[u8], rssi: u16) {
+        // Two-byte header, six-byte address, up to 31 bytes of data.
         let Ok(len @ 8..=39) = u8::try_from(packet.len()) else {
             return;
         };
-        if !matches!(packet[0] & 0x0f, 0 | 4) {
-            return;
-        }
 
         // The producer never laps the consumer. Wrapping subtraction
         // therefore gives the number of queued reports even across zero.
@@ -65,7 +77,7 @@ impl ScanQueue {
         self.write = self.write.wrapping_add(1);
     }
 
-    fn take(&mut self, pdu: &mut [u8; 39]) -> Option<(usize, u16)> {
+    pub(crate) fn take(&mut self, pdu: &mut [u8; 39]) -> Option<(usize, u16)> {
         if self.read == self.write {
             return None;
         }

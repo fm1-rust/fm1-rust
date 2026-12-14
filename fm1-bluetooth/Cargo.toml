@@ -12,15 +12,21 @@ categories = ["embedded", "no-std"]
 [features]
 default = ["fm1"]
 fm1 = ["dep:fm1", "dep:heapless"]
+hci = ["dep:bt-hci", "dep:embedded-io"]
 
 [dependencies]
 fm1 = { workspace = true, features = ["bluetooth"], optional = true }
 heapless = { version = "0.9.4", default-features = false, optional = true }
 aes = { version = "0.9.4", default-features = false }
 ccm = { version = "0.6.1", default-features = false }
+bt-hci = { version = "0.10.1", default-features = false, optional = true }
+embedded-io = { version = "0.7.1", default-features = false, optional = true }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
-trouble-host = { version = "0.8.0", default-features = false, features = ["central"] }
+trouble-host = { version = "0.8.0", default-features = false, features = ["central", "scan", "default-packet-pool"] }
+embassy-time = { version = "0.5.2", default-features = false }
+embassy-time-driver = { version = "0.2.3", default-features = false }
+critical-section = { version = "1.2", features = ["std"] }
 zmidi-ble = "=0.1.0-alpha.1"
 
 [lints]

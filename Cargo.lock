@@ -727,7 +727,12 @@ name = "fm1-bluetooth"
 version = "0.2.0-pre"
 dependencies = [
  "aes",
+ "bt-hci",
  "ccm",
+ "critical-section",
+ "embassy-time",
+ "embassy-time-driver",
+ "embedded-io",
  "fm1",
  "heapless 0.9.4",
  "trouble-host",

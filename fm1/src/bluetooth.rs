@@ -119,6 +119,13 @@ pub struct ConnectionUpdate {
 /// The driver owns DMA storage. Received packets are snapshots, and a
 /// transmit packet is copied to the available slot after the callback.
 pub trait Handler: Send + 'static {
+    /// Return a pending foreground notification after an interrupt.
+    /// The BSP releases its device borrow before waking the task. Executors
+    /// must support wakeups from an interrupt on CPU0.
+    fn take_waker(&mut self) -> Option<core::task::Waker> {
+        None
+    }
+
     /// Finish an active link or scan when the foreground handle is dropped.
     fn stop(&mut self, radio: &mut Radio);
     /// A received advertisement or scan response and its raw signal strength.

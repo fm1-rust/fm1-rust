@@ -55,6 +55,39 @@ in milliseconds modulo 8192. Running status ends at a packet boundary.
 Only System Exclusive messages may span packets. The [module example]
 shows a two-note packet that crosses the timestamp wrap.
 
+## Scanning with a different host
+
+The optional `hci` feature exposes an experimental
+[`bt-hci` 0.10](https://docs.rs/bt-hci/0.10.1/bt_hci/controller/trait.Controller.html)
+controller for legacy LE scanning. It runs in process. The controller
+uses the link layer's report queue without starting the MIDI host.
+Choose one owner for the radio at startup.
+
+With the default `fm1` feature, pass the board's Bluetooth port to
+`hci::Controller::start` on CPU0. With [TrouBLE 0.8](https://docs.rs/trouble-host/0.8.0/trouble_host/),
+pass the controller's `address()` to `Address::random` before moving
+the controller into `trouble_host::new`. Call `set_random_address` on
+the builder. Run the host runner alongside the scanner, including while
+stopping a scan. The executor must accept wakeups from radio interrupts.
+
+Use a 37.5 ms window every 40 ms. The WL82 needs a 2.5 ms gap and
+supports windows up to 37.5 ms with the current stop timeout. TrouBLE's
+default continuous scan therefore needs explicit timing overrides.
+Leave duplicate filtering disabled and the filter accept list empty.
+Use active scanning to retrieve names sent in scan responses.
+
+The queue holds 16 reports and drops new arrivals when full. RSSI is
+reported as unavailable until the WL82 readings can be calibrated.
+Directed and extended advertising, connections, ACL data, and pairing
+are outside this observer's scope. Use the existing BLE MIDI central for
+an encrypted connection.
+
+Without the BSP, create a `hci::SimulatedRadio`, claim it with
+`hci::Controller::simulated`, and feed it raw legacy advertisements.
+The [host test](src/hci/tests/trouble.rs) drives the published TrouBLE
+runner through startup, a rejected scan, discovery, cancellation, and
+restart. The same controller code handles commands on the board.
+
 ## Protocol stack
 
 Set `default-features = false` on the `fm1-bluetooth` dependency to use the
@@ -77,9 +110,11 @@ Run the host tests with and without the BSP integration.
 ```sh
 cargo test -p fm1-bluetooth --all-features --locked
 cargo test -p fm1-bluetooth --no-default-features --locked
+cargo test -p fm1-bluetooth --no-default-features --features hci --locked
 ```
 
-Tests live beside the code they exercise in `src/stack/` and `src/midi/`. Each peer in
+Tests live beside the code they exercise in `src/stack/`, `src/midi/`,
+and `src/hci/`. Each peer in
 `simulation.rs` has its own simulated radio, clock, and queues. One test
 pairs a central and a peripheral, subscribes to MIDI notifications, and
 exchanges encrypted MIDI in both directions. It then corrupts a message
@@ -91,7 +126,8 @@ codec from [TrouBLE](https://crates.io/crates/trouble-host). The MIDI
 tests send packets in both directions between this stack and
 [`zmidi-ble`](https://crates.io/crates/zmidi-ble). They compare messages
 and sender timestamps because running status and packet boundaries can
-differ. Both reference codecs are host-only test dependencies.
+differ. Both crates are host-only test dependencies of `fm1-bluetooth`.
+Applications select their own host when using the HCI controller.
 
 The tests cover selected cases from the [upstream suite][tests], including
 packet primitives, cryptography, and MIDI encoding. Use the
