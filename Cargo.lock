@@ -532,6 +532,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fm1-bluetooth"
+version = "0.2.0-pre"
+
+[[package]]
 name = "fm1-cli"
 version = "0.2.3"
 dependencies = [
