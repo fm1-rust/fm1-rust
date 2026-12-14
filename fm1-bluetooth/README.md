@@ -86,7 +86,8 @@ Without the BSP, create a `hci::SimulatedRadio`, claim it with
 `hci::Controller::simulated`, and feed it raw legacy advertisements.
 The [host test](src/hci/tests/trouble.rs) drives the published TrouBLE
 runner through startup, a rejected scan, discovery, cancellation, and
-restart. The same controller code handles commands on the board.
+restart. The [scan monitor](../tools/ble-scan/README.md) exercises the
+same controller on the board and displays the results of each scan.
 
 ## Protocol stack
 
