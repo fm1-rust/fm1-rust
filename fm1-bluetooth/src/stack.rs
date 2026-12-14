@@ -14,7 +14,7 @@ mod host;
 mod initiator;
 mod link;
 mod prim;
-mod scan;
+pub(crate) mod scan;
 mod security;
 #[cfg(test)]
 mod simulation;
