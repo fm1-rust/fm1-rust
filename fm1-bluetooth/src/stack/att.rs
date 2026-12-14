@@ -6,7 +6,7 @@
 //! that change during a connection (Bluetooth Core, Vol 3, Part F, 3.4).
 
 use super::host::L2CAP_CID_ATT;
-use super::midi::{Decoder, Encode, Encoder, MIDI_IO, MIDI_SERVICE, last_timestamp};
+use crate::midi::{Decoder, Encode, Encoder, MIDI_IO, MIDI_SERVICE};
 
 pub(super) const MAX_MTU: u16 = 247;
 const ATT_ERR_HANDLE: u8 = 1;
@@ -335,9 +335,12 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     pub(super) fn ble_att_midi_packet(&mut self, value: &[u8]) {
-        let last = last_timestamp(value);
-        self.state.att.dec.decode(value, |packet, time| {
-            self.radio.midi_in(u32::from_le_bytes(packet), time, last);
+        self.state.att.dec.decode(value, |event| {
+            self.radio.midi_in(
+                u32::from_le_bytes(event.packet),
+                event.timestamp_ms,
+                event.last_timestamp_ms,
+            );
         });
     }
 
@@ -445,7 +448,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 }
                 self.radio.midi_pop();
             }
-            let len = packet.len();
+            let len = packet.as_bytes().len();
             if len == 0 {
                 return;
             }

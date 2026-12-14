@@ -37,7 +37,7 @@ fn zmidi_reads_fm1_packets() {
             assert_eq!(result, Encode::Added);
             pending.next();
         }
-        let len = packet.len();
+        let len = packet.as_bytes().len();
         assert_ne!(len, 0);
         reader.read_words(&bytes[..len], |result| {
             let msg = result.expect("valid FM-1 packet");
@@ -68,7 +68,8 @@ fn fm1_reads_zmidi_packets() {
             .expect("encode UMP");
         assert_ne!(len, 0);
         let mut last = None;
-        assert!(decoder.decode(&bytes[..len], |event, timestamp| {
+        assert!(decoder.decode(&bytes[..len], |message| {
+            let (event, timestamp) = (message.packet, message.timestamp_ms);
             let &(usb, _, time) = expected.next().expect("unexpected USB event");
             assert_eq!((event, timestamp), (usb, time & 0x1fff));
             last = Some(timestamp);
@@ -91,7 +92,7 @@ fn zmidi_reassembles_one_sysex_from_two_fm1_packets() {
     assert_eq!(packet.add([4, 3, 4, 5], 10), Encode::Added);
     let end = [5, 0xf7, 0, 0];
     assert_eq!(packet.add(end, 11), Encode::Deferred);
-    let len = packet.len();
+    let len = packet.as_bytes().len();
     let mut messages = alloc::vec::Vec::new();
     let mut collect = |msg: Result<zmidi_ble::ReceivedWords<'_>, _>| {
         let msg = msg.expect("valid SysEx");
@@ -101,7 +102,7 @@ fn zmidi_reassembles_one_sysex_from_two_fm1_packets() {
     assert!(reader.in_sysex());
     let mut packet = encoder.begin(&mut bytes);
     assert_eq!(packet.add(end, 11), Encode::Added);
-    let len = packet.len();
+    let len = packet.as_bytes().len();
     reader.read_words(&bytes[..len], collect);
     assert!(!reader.in_sysex());
     assert_eq!(messages, [(alloc::vec![0x3005_0102, 0x0304_0500], 11)]);
