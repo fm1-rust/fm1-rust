@@ -3,9 +3,9 @@
 
 use super::midi::MIDI_SERVICE;
 
-pub(super) const L2CAP_CID_ATT: u32 = 4;
-pub(super) const L2CAP_CID_SMP: u32 = 6;
-const L2CAP_CID_SIG: u32 = 5;
+pub(super) const L2CAP_CID_ATT: u16 = 4;
+const L2CAP_CID_SIG: u16 = 5;
+pub(super) const L2CAP_CID_SMP: u16 = 6;
 
 const NAME_LEN: u8 = 9;
 
@@ -73,15 +73,11 @@ impl<R: crate::Radio> super::Session<'_, R> {
         self.ble_att_reset();
     }
 
-    pub(super) fn ble_enable(&mut self, on: i32) {
-        self.ble_ll_enable(on);
-    }
-
     pub(super) fn ble_host_connected(&mut self) {
         self.state.host.rx.need = 0;
         self.state.host.interval = Interval::Idle;
         self.ble_att_reset();
-        self.ble_smp_connected();
+        self.ble_smp_reset();
         self.ble_central_connected();
         self.ble_app_state();
     }
@@ -94,31 +90,22 @@ impl<R: crate::Radio> super::Session<'_, R> {
         self.ble_app_state();
     }
 
-    fn sig_send(&mut self, code: u8, id: u8, data: &[u8]) {
-        let mut packet = [0; 12];
-        let Some(body) = packet[4..].get_mut(..data.len()) else {
-            return;
-        };
-        body.copy_from_slice(data);
-        packet[..4].copy_from_slice(&[code, id, data.len() as u8, 0]);
-        self.ble_ll_send(L2CAP_CID_SIG as u16, &packet[..4 + data.len()]);
-    }
-
     fn sig_conn_params(&mut self, lo: u16, hi: u16, timeout: u16) {
-        // The third word is peripheral latency in skipped connection events.
-        // Zero latency asks the controller to attend every event.
-        let mut data = [0; 8];
-        data[..2].copy_from_slice(&lo.to_le_bytes());
-        data[2..4].copy_from_slice(&hi.to_le_bytes());
-        data[6..].copy_from_slice(&timeout.to_le_bytes());
+        // L2CAP signalling identifiers skip zero. The four payload words
+        // specify an interval range, zero peripheral latency (attend every
+        // connection event), and the supervision timeout.
         self.state.host.sig_id = self.state.host.sig_id.wrapping_add(1).max(1);
-        self.sig_send(0x12, self.state.host.sig_id, &data);
+        let mut request = [0; 12];
+        request[..4].copy_from_slice(&[0x12, self.state.host.sig_id, 8, 0]);
+        request[4..6].copy_from_slice(&lo.to_le_bytes());
+        request[6..8].copy_from_slice(&hi.to_le_bytes());
+        request[10..].copy_from_slice(&timeout.to_le_bytes());
+        self.state.link.send(L2CAP_CID_SIG, &request);
     }
 
     pub(super) fn ble_sig_want_fast(&mut self) {
         let interval = self.ble_ll_interval();
-        if self.ble_ll_central() != 0 || self.state.host.interval != Interval::Idle || interval == 0
-        {
+        if self.ble_ll_central() || self.state.host.interval != Interval::Idle || interval == 0 {
             return;
         }
 
@@ -130,11 +117,6 @@ impl<R: crate::Radio> super::Session<'_, R> {
             self.state.host.interval = Interval::Requested;
             self.sig_conn_params(6, 9, 100);
         }
-    }
-
-    pub(super) fn ble_host_audio(&self) -> i32 {
-        // The MIDI-only host never enables the original audio mode.
-        0
     }
 
     fn sig_rx(&mut self, packet: &[u8]) {
@@ -163,11 +145,16 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 }
             }
             7 | 21 | 22 | 24 | 26 => (),
-            0x12 if self.ble_ll_central() != 0 => {
+            0x12 if self.ble_ll_central() => {
                 let result = self.ble_central_sig(data);
-                self.sig_send(0x13, id, &[result, 0]);
+                self.state
+                    .link
+                    .send(L2CAP_CID_SIG, &[0x13, id, 2, 0, result, 0]);
             }
-            _ => self.sig_send(1, id, &[0, 0]),
+            _ => {
+                // Command Reject with reason "command not understood".
+                self.state.link.send(L2CAP_CID_SIG, &[1, id, 2, 0, 0, 0]);
+            }
         }
     }
 
@@ -175,7 +162,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         let &[_, _, lo, hi, ref data @ ..] = frame else {
             return;
         };
-        match u32::from(u16::from_le_bytes([lo, hi])) {
+        match u16::from_le_bytes([lo, hi]) {
             L2CAP_CID_ATT => self.ble_att_rx(data),
             L2CAP_CID_SIG => self.sig_rx(data),
             L2CAP_CID_SMP => self.ble_smp_rx(data),
@@ -216,18 +203,17 @@ impl<R: crate::Radio> super::Session<'_, R> {
         });
     }
 
-    pub(super) fn ble_host_ltk(&self, rand: &[u8; 8], ediv: u16, ltk: &mut [u8; 16]) -> i32 {
-        if self.ble_smp_stk(rand, ediv, ltk) != 0 {
-            return 1;
-        }
-        if let Some(key) = &self.state.host.key
-            && key.ediv == ediv
-            && key.rand == *rand
-        {
-            *ltk = key.ltk;
-            return 1;
-        }
-        0
+    pub(super) fn ble_host_ltk(&self, rand: &[u8; 8], ediv: u16) -> Option<[u8; 16]> {
+        // During initial pairing, the short-term key takes precedence
+        // over any bond retained from the previous connection.
+        self.ble_smp_stk(rand, ediv).or_else(|| {
+            self.state
+                .host
+                .key
+                .as_ref()
+                .filter(|key| key.ediv == ediv && key.rand == *rand)
+                .map(|key| key.ltk)
+        })
     }
 }
 
@@ -279,9 +265,10 @@ impl Reassembly {
         if self.need == 0 {
             return None;
         }
-        let take = bytes.len().min(self.need - self.have);
-        self.buf[self.have..][..take].copy_from_slice(&bytes[..take]);
-        self.have += take;
+        let end = self.have.saturating_add(bytes.len()).min(self.need);
+        let dst = &mut self.buf[self.have..end];
+        dst.copy_from_slice(&bytes[..dst.len()]);
+        self.have = end;
         if self.have != self.need {
             return None;
         }

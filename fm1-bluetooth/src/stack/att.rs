@@ -8,7 +8,7 @@
 use super::host::L2CAP_CID_ATT;
 use super::midi::{Decoder, Encode, Encoder, MIDI_IO, MIDI_SERVICE, last_timestamp};
 
-const MAX_MTU: u16 = 247;
+pub(super) const MAX_MTU: u16 = 247;
 const ATT_ERR_HANDLE: u8 = 1;
 const ATT_ERR_READ: u8 = 2;
 const ATT_ERR_WRITE: u8 = 3;
@@ -51,17 +51,22 @@ impl Attribute {
     }
 }
 
-const V_SC: [u8; 4] = [1, 0, 0xff, 0xff];
+// A characteristic declaration records the properties, the value handle,
+// and the value UUID (Bluetooth Core, Vol 3, Part G, 3.3.1).
+const fn declaration(properties: u8, handle: u16, uuid: u16) -> [u8; 5] {
+    let [h0, h1] = handle.to_le_bytes();
+    let [u0, u1] = uuid.to_le_bytes();
+    [properties, h0, h1, u0, u1]
+}
+
 const V_MIDI_D: [u8; 19] = {
     // Read, write without response, and notify on the MIDI I/O handle.
     let mut declaration = [0; 19];
     declaration[0] = 0x16;
-    declaration[1] = H_MIDI_IO as u8;
-    let mut i = 0;
-    while i < 16 {
-        declaration[3 + i] = MIDI_IO[i];
-        i += 1;
-    }
+    let (_, fields) = declaration.split_at_mut(1);
+    let (handle, uuid) = fields.split_at_mut(2);
+    handle.copy_from_slice(&H_MIDI_IO.to_le_bytes());
+    uuid.copy_from_slice(&MIDI_IO);
     declaration
 };
 
@@ -72,16 +77,16 @@ static ATT_DB: [Attribute; H_LAST as usize + 1] = [
     // Generic Access. Preferred intervals are 6..=9 units of 1.25 ms,
     // zero latency, and a supervision timeout of 100 units of 10 ms.
     Attribute::new(0x2800, A_R | A_SVC, &[0, 0x18]),
-    Attribute::new(0x2803, A_R, &[2, H_NAME as u8, 0, 0, 0x2a]),
+    Attribute::new(0x2803, A_R, &declaration(2, H_NAME, 0x2a00)),
     Attribute::new(0x2a00, A_R, &[]),
-    Attribute::new(0x2803, A_R, &[2, 5, 0, 1, 0x2a]),
+    Attribute::new(0x2803, A_R, &declaration(2, 5, 0x2a01)),
     Attribute::new(0x2a01, A_R, &[0, 0]),
-    Attribute::new(0x2803, A_R, &[2, 7, 0, 4, 0x2a]),
+    Attribute::new(0x2803, A_R, &declaration(2, 7, 0x2a04)),
     Attribute::new(0x2a04, A_R, &[6, 0, 9, 0, 0, 0, 100, 0]),
     // Generic Attribute, Service Changed, and its client configuration.
     Attribute::new(0x2800, A_R | A_SVC, &[1, 0x18]),
-    Attribute::new(0x2803, A_R, &[0x20, H_SC as u8, 0, 5, 0x2a]),
-    Attribute::new(0x2a05, 0, &V_SC),
+    Attribute::new(0x2803, A_R, &declaration(0x20, H_SC, 0x2a05)),
+    Attribute::new(0x2a05, 0, &[1, 0, 0xff, 0xff]),
     Attribute::new(0x2902, A_R | A_W, &[]),
     // MIDI service, characteristic declaration, I/O, and subscription.
     Attribute::new(0x2800, A_R | A_SVC, &MIDI_SERVICE),
@@ -111,8 +116,6 @@ pub(super) struct AttState {
     mtu: u16,
     ccc_sc: u8,
     ccc_midi: u8,
-    sc_due: bool,
-    ind_wait: bool,
     enc: Encoder,
     dec: Decoder,
     buf: [u8; MAX_MTU as usize],
@@ -124,8 +127,6 @@ pub(super) const INITIAL: AttState = AttState {
     mtu: 0,
     ccc_sc: 0,
     ccc_midi: 0,
-    sc_due: false,
-    ind_wait: false,
     enc: Encoder::new(),
     dec: Decoder::new(),
     buf: [0; MAX_MTU as usize],
@@ -143,20 +144,27 @@ fn uuid16(uuid: &[u8]) -> Option<u16> {
 }
 
 fn group_end(mut handle: u16) -> u16 {
-    while handle < H_LAST && ATT_DB[usize::from(handle + 1)].flags & A_SVC == 0 {
-        handle += 1;
+    for next in (handle..=H_LAST).skip(1) {
+        if ATT_DB[usize::from(next)].flags & A_SVC != 0 {
+            break;
+        }
+        handle = next;
     }
     handle
 }
 
 type Reply = Result<usize, (u16, u8)>;
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the value length is bounded by the buffer after the one-byte opcode"
+)]
 fn read(pdu: &[u8], values: &Values, out: &mut [u8]) -> Reply {
     // Only Read Blob carries an offset. Check that the request includes
     // both octets of each field before inspecting the attribute table.
-    let (handle, offset) = match *pdu {
-        [0x0a, a, b, ..] => (u16::from_le_bytes([a, b]), 0),
-        [0x0c, a, b, c, d, ..] => (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])),
+    let (op, handle, offset) = match *pdu {
+        [0x0a, a, b, ..] => (0x0b, u16::from_le_bytes([a, b]), 0),
+        [0x0c, a, b, c, d, ..] => (0x0d, u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])),
         _ => return Err((0, ATT_ERR_PDU)),
     };
     if !(1..=H_LAST).contains(&handle) {
@@ -169,22 +177,28 @@ fn read(pdu: &[u8], values: &Values, out: &mut [u8]) -> Reply {
         .get(handle)
         .get(usize::from(offset)..)
         .ok_or((handle, ATT_ERR_OFFSET))?;
-    let len = value.len().min(out.len() - 1);
-    out[0] = pdu[0] + 1;
-    out[1..][..len].copy_from_slice(&value[..len]);
+    let (opcode, data) = out.split_first_mut().ok_or((handle, ATT_ERR_PDU))?;
+    let len = value.len().min(data.len());
+    *opcode = op;
+    data[..len].copy_from_slice(&value[..len]);
     Ok(1 + len)
 }
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "ATT MTUs range from 23 to 247 bytes, headers need at most six bytes, and each entry fits the remaining slice"
+)]
 fn discover(pdu: &[u8], values: &Values, out: &mut [u8]) -> Reply {
     let &[op, a, b, c, d, ref args @ ..] = pdu else {
         return Err((0, ATT_ERR_PDU));
     };
-    match op {
-        0x04 if args.is_empty() => (),
-        0x06 if args.len() >= 2 => (),
-        0x08 | 0x10 if matches!(args.len(), 2 | 16) => (),
+    let (response, header) = match op {
+        0x04 if args.is_empty() => (0x05, 2),
+        0x06 if args.len() >= 2 => (0x07, 1),
+        0x08 if matches!(args.len(), 2 | 16) => (0x09, 2),
+        0x10 if matches!(args.len(), 2 | 16) => (0x11, 2),
         _ => return Err((0, ATT_ERR_PDU)),
-    }
+    };
     let start = u16::from_le_bytes([a, b]);
     let end = u16::from_le_bytes([c, d]);
     if start == 0 || start > end {
@@ -197,8 +211,7 @@ fn discover(pdu: &[u8], values: &Values, out: &mut [u8]) -> Reply {
     // Responses to Find Information, Read By Type, and Read By Group
     // have one shared format or record length. End the response when
     // that would change, so the client can continue at the next handle.
-    let header = if op == 0x06 { 1 } else { 2 };
-    out[0] = op + 1;
+    out[0] = response;
     let mut pos = header;
     for handle in start..=end.min(H_LAST) {
         let attribute = &ATT_DB[usize::from(handle)];
@@ -261,7 +274,7 @@ fn discover(pdu: &[u8], values: &Values, out: &mut [u8]) -> Reply {
                 if pos != header && usize::from(out[1]) != len {
                     break;
                 }
-                out[1] = len as u8;
+                out[1] = u8::try_from(len).map_err(|_| (handle, ATT_ERR_PDU))?;
                 let Some(entry) = out[pos..].get_mut(..len) else {
                     break;
                 };
@@ -286,20 +299,26 @@ impl<R: crate::Radio> super::Session<'_, R> {
         // Each response overwrites its entire transmitted prefix, so resetting
         // a link need not clear the MTU-sized scratch buffer.
         self.state.att.mtu = 23;
-        self.state.att.ind_wait = false;
-        self.state.att.sc_due = false;
         self.state.att.ccc_midi = 0;
         self.state.att.ccc_sc = 0;
         self.state.att.enc = Encoder::new();
         self.state.att.dec = Decoder::new();
     }
 
-    pub(super) fn ble_midi_ready(&self) -> i32 {
-        i32::from(if self.ble_ll_central() != 0 {
-            self.ble_gattc_midi() != 0
+    // A central writes to the discovered handle. A peripheral notifies
+    // on its local handle while the client has an active subscription.
+    fn midi_destination(&self) -> Option<(u8, u16)> {
+        if self.ble_ll_central() {
+            self.ble_gattc_midi().map(|handle| (0x52, handle))
+        } else if self.state.connected() && self.state.att.ccc_midi & 1 != 0 {
+            Some((0x1b, H_MIDI_IO))
         } else {
-            self.state.connected() && self.state.att.ccc_midi & 1 != 0
-        })
+            None
+        }
+    }
+
+    pub(super) fn ble_midi_ready(&self) -> bool {
+        self.midi_destination().is_some()
     }
 
     pub(super) fn ble_att_set_mtu(&mut self, client_mtu: u16) {
@@ -307,7 +326,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     fn att_send(&mut self, bytes: &[u8]) {
-        self.ble_ll_send(L2CAP_CID_ATT as u16, bytes);
+        self.state.link.send(L2CAP_CID_ATT, bytes);
     }
 
     fn att_error(&mut self, op: u8, handle: u16, err: u8) {
@@ -337,9 +356,9 @@ impl<R: crate::Radio> super::Session<'_, R> {
             return Err(ATT_ERR_VAL_LEN);
         };
         if handle == H_SC_CCC {
+            // The database is static. Retain the Service Changed subscription
+            // for readback, but there are no changes to indicate.
             self.state.att.ccc_sc = flags & 2;
-            // This configuration never sends a Service Changed indication.
-            self.state.att.sc_due = false;
         } else {
             let was = self.state.att.ccc_midi;
             self.state.att.ccc_midi = flags & 1;
@@ -356,13 +375,14 @@ impl<R: crate::Radio> super::Session<'_, R> {
 
     pub(super) fn ble_att_rx(&mut self, pdu: &[u8]) {
         let Some(&op) = pdu.first() else { return };
-        if self.ble_ll_central() != 0 && self.ble_gattc_rx(pdu) {
+        if self.ble_ll_central() && self.ble_gattc_rx(pdu) {
             return;
         }
         match *pdu {
             [2, a, b] => {
                 self.ble_att_set_mtu(u16::from_le_bytes([a, b]));
-                self.att_send(&[3, MAX_MTU as u8, 0]);
+                let [lo, hi] = MAX_MTU.to_le_bytes();
+                self.att_send(&[3, lo, hi]);
             }
             [0x04 | 0x06 | 0x08 | 0x0a | 0x0c | 0x10, ..] => {
                 let values = Values {
@@ -378,7 +398,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 };
                 match result {
                     Ok(len) => {
-                        self.state.link.send(L2CAP_CID_ATT as u16, &out[..len]);
+                        self.state.link.send(L2CAP_CID_ATT, &out[..len]);
                     }
                     Err((handle, error)) => self.att_error(op, handle, error),
                 }
@@ -394,37 +414,25 @@ impl<R: crate::Radio> super::Session<'_, R> {
                     }
                 }
             }
-            [0x1e, ..] => self.state.att.ind_wait = false,
+            [0x1e, ..] => (), // Handle Value Confirmation
             [2 | 0x12 | 0x52, ..] => self.att_error(op, 0, ATT_ERR_PDU),
             _ if op & 0x41 == 0 => self.att_error(op, 0, ATT_ERR_NOT_SUPP),
             _ => (),
         }
     }
 
-    fn att_midi_out(&mut self) {
-        // The central writes to the discovered handle. A peripheral sends
-        // notifications only while its peer has a subscription.
-        let (op, handle) = if self.ble_ll_central() != 0 {
-            (0x52, self.ble_gattc_midi())
-        } else {
-            (
-                0x1b,
-                if self.state.att.ccc_midi & 1 != 0 {
-                    H_MIDI_IO
-                } else {
-                    0
-                },
-            )
-        };
-        if handle == 0 {
+    pub(super) fn ble_att_event(&mut self) {
+        let Some((op, handle)) = self.midi_destination() else {
             while self.radio.midi_peek().is_some() {
                 self.radio.midi_pop();
             }
             return;
-        }
+        };
         for _ in 0..2 {
             let mtu = self.state.att.mtu;
-            if self.radio.midi_peek().is_none() || self.ble_ll_tx_room() < u32::from(mtu) + 255 {
+            if self.radio.midi_peek().is_none()
+                || self.state.link.tx_room() < usize::from(mtu) + 255
+            {
                 return;
             }
 
@@ -443,31 +451,29 @@ impl<R: crate::Radio> super::Session<'_, R> {
             }
             buf[0] = op;
             buf[1..3].copy_from_slice(&handle.to_le_bytes());
-            self.state.link.send(L2CAP_CID_ATT as u16, &buf[..3 + len]);
+            #[expect(
+                clippy::arithmetic_side_effects,
+                reason = "the packet borrows at most the MTU minus the three reserved bytes"
+            )]
+            let pdu = &buf[..3 + len];
+            self.state.link.send(L2CAP_CID_ATT, pdu);
         }
-    }
-
-    pub(super) fn ble_att_event(&mut self) {
-        if self.state.att.sc_due && !self.state.att.ind_wait && self.ble_ll_tx_room() >= 7 + 255 {
-            let mut indication = [0x1d, H_SC as u8, 0, 0, 0, 0, 0];
-            indication[3..].copy_from_slice(&V_SC);
-            self.att_send(&indication);
-            self.state.att.sc_due = false;
-            self.state.att.ind_wait = true;
-        }
-        self.att_midi_out();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::stack::link::LL_ADV;
+    use crate::stack::link::State;
     use crate::stack::simulation::{Event, Peer};
 
     fn connect(peer: &mut Peer) {
+        connect_at_interval(peer, 6);
+    }
+
+    fn connect_at_interval(peer: &mut Peer, interval: u8) {
         peer.stack().start(&Peer::ADDR, false);
         let link = &peer.state.link;
-        assert_eq!(u32::from(link.state), LL_ADV);
+        assert_eq!(link.state, State::Advertising);
         // The advertisement lists the 128-bit MIDI service in wire order.
         // The scan response carries a complete name derived from the address.
         assert_eq!(
@@ -481,7 +487,7 @@ mod tests {
 
         let request: [u8; 36] = [
             0xc5, 34, 1, 2, 3, 4, 5, 0xc0, 0xcd, 0xab, 3, 4, 5, 0xc0, 0x6b, 0x4a, 0x65, 0x50, 0x56,
-            0x34, 0x12, 2, 0, 0, 6, 0, 0, 0, 72, 0, 255, 255, 255, 255, 31, 7,
+            0x34, 0x12, 2, 0, 0, interval, 0, 0, 0, 72, 0, 255, 255, 255, 255, 31, 7,
         ];
         assert!(peer.stack().connection_request(&request));
         assert_eq!(peer.events(), [Event::Link(1, 0, 0)]);
@@ -501,6 +507,47 @@ mod tests {
         peer.rx(&tail);
         peer.rx(&tail);
         assert_eq!(peer.events(), [Event::Midi([9, 0x90, 60, 100], 1, 1)]);
+    }
+
+    #[test]
+    fn service_changed_subscription_is_readable_but_never_triggers_an_indication() {
+        let mut peer = Peer::new();
+        connect(&mut peer);
+
+        peer.rx(&[2, 9, 5, 0, 4, 0, 0x12, 11, 0, 2, 0]);
+        assert_eq!(peer.tx(), [2, 5, 1, 0, 4, 0, 0x13]);
+        peer.rx(&[2, 7, 3, 0, 4, 0, 0x0a, 11, 0]);
+        assert_eq!(peer.tx(), [2, 7, 3, 0, 4, 0, 0x0b, 2, 0]);
+        peer.stack().ble_att_event();
+        assert!(peer.tx().is_empty());
+        assert!(peer.events().is_empty());
+    }
+
+    #[test]
+    fn midi_subscription_requests_a_faster_interval_and_retries_once() {
+        let mut peer = Peer::new();
+        connect_at_interval(&mut peer, 24);
+
+        // Subscribe without a write response. A 30 ms connection prompts
+        // an L2CAP request for an interval between 7.5 and 11.25 ms.
+        peer.rx(&[2, 9, 5, 0, 4, 0, 0x52, 15, 0, 1, 0]);
+        assert_eq!(
+            peer.tx(),
+            [2, 16, 12, 0, 5, 0, 0x12, 1, 8, 0, 6, 0, 9, 0, 0, 0, 100, 0]
+        );
+        // Only rejection of the matching identifier triggers the fallback
+        // request for 15 ms. Rejection of that request ends negotiation.
+        peer.rx(&[2, 10, 6, 0, 5, 0, 0x13, 9, 2, 0, 1, 0]);
+        assert!(peer.tx().is_empty());
+        peer.rx(&[2, 10, 6, 0, 5, 0, 0x13, 1, 2, 0, 1, 0]);
+        assert_eq!(
+            peer.tx(),
+            [
+                2, 16, 12, 0, 5, 0, 0x12, 2, 8, 0, 12, 0, 12, 0, 0, 0, 100, 0
+            ]
+        );
+        peer.rx(&[2, 10, 6, 0, 5, 0, 0x13, 2, 2, 0, 1, 0]);
+        assert!(peer.tx().is_empty());
     }
 
     #[test]
@@ -538,7 +585,7 @@ mod tests {
         peer.rx(&[3, 2, 2, 0x13]);
         peer.stack().event_end(0, true);
         assert_eq!(peer.events(), [Event::Link(0, 0, 0)]);
-        assert_eq!(u32::from(peer.state.link.state), LL_ADV);
+        assert_eq!(peer.state.link.state, State::Advertising);
     }
 
     /// Read the first handle beyond the service database, as in [fm1-base].
@@ -559,8 +606,8 @@ mod tests {
         connect(&mut peer);
         for request in [&[0x0a][..], &[0x0a, 3], &[0x0c, 3, 0, 4]] {
             let mut packet = [2, 0, 0, 0, 4, 0, 0, 0, 0, 0];
-            packet[1] = (request.len() + 4) as u8;
-            packet[2] = request.len() as u8;
+            packet[1] = u8::try_from(request.len() + 4).expect("short test frame");
+            packet[2] = u8::try_from(request.len()).expect("short test request");
             packet[6..][..request.len()].copy_from_slice(request);
             peer.rx(&packet[..6 + request.len()]);
             assert_eq!(peer.tx(), [2, 9, 5, 0, 4, 0, 1, request[0], 0, 0, 4]);

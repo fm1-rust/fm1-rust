@@ -1,73 +1,42 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Channel maps and access addresses.
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub(super) struct ble_chmap {
-    pub(super) used: [u8; 37],
-    pub(super) n: u8,
-}
-
-fn ble_chmap_has(chm: &[u8; 5], ch: u8) -> i32 {
-    // Data channels occupy bits 0 through 36 of five little-endian octets.
-    // Ignore the three reserved bits even when the peer sets them.
-    if ch >= 37 {
-        return 0;
-    }
-    let byte = chm[usize::from(ch / 8)];
-    i32::from((byte >> (ch % 8)) & 1)
-}
-
-pub(super) fn ble_chmap_set(m: &mut ble_chmap, chm: &[u8; 5]) -> i32 {
-    // Collect enabled channels in ascending order for channel remapping.
-    // A usable connection must hop between at least two channels.
-    let mut n = 0u8;
-    for ch in 0..37 {
-        if ble_chmap_has(chm, ch) != 0 {
-            m.used[usize::from(n)] = ch;
-            n += 1;
-        }
-    }
-    m.n = n;
-    i32::from(n >= 2)
+/// A channel map needs at least two usable data channels (Core, Vol 6,
+/// Part B, section 2.3.3.1). The radio builds its own remapping table.
+pub(super) fn valid_channel_map(map: &[u8; 5]) -> bool {
+    // Channels 0..=36 occupy 37 bits, least significant bit first. Exclude
+    // the reserved high three bits even if the peer has set them.
+    (0..37)
+        .filter(|ch| map[ch / 8] & (1 << (ch % 8)) != 0)
+        .nth(1)
+        .is_some()
 }
 
 /// Check a data access address for the LE 1M PHY as in Bluetooth Core,
 /// Vol 6, Part B, section 2.1.2.
-pub(super) fn ble_aa_valid(aa: u32) -> i32 {
+pub(super) fn ble_aa_valid(aa: u32) -> bool {
     // Each set bit in the XOR marks one difference from the advertising
     // address. Reject zero or one difference and four identical octets.
     let difference = aa ^ 0x8e89_bed6;
     if difference == 0 || difference.is_power_of_two() {
-        return 0;
+        return false;
     }
     let [a, b, c, d] = aa.to_le_bytes();
     if a == b && b == c && c == d {
-        return 0;
+        return false;
     }
 
-    // Compare each bit to the preceding bit. Six adjacent equalities
-    // mean seven equal bits, one longer than the allowed maximum run.
-    let mut run = 1;
-    let mut transitions = 0;
-    let mut high_transitions = 0;
-    for bit in 1..32 {
-        if (aa >> bit ^ aa >> (bit - 1)) & 1 != 0 {
-            transitions += 1;
-            run = 1;
-            // Bits 26 through 31 contain five adjacent pairs. The higher
-            // bit of the first pair is bit 27.
-            if bit >= 27 {
-                high_transitions += 1;
-            }
-        } else {
-            run += 1;
-            if run > 6 {
-                return 0;
-            }
-        }
+    // Bit i of transitions compares bits i and i+1 of the address. Mask
+    // off bit 31 because it has no neighbor. There must be at most 24
+    // transitions in all and at least two among the six high bits.
+    let transitions = (aa ^ (aa >> 1)) & 0x7fff_ffff;
+    if transitions.count_ones() > 24 || (transitions >> 26).count_ones() < 2 {
+        return false;
     }
-    i32::from(transitions <= 24 && high_transitions >= 2)
+
+    // Six consecutive zero transitions mean seven equal bits. The 26
+    // possible runs start at bits 0 through 25 of a 32-bit address.
+    (0..26).all(|start| (transitions >> start) & 0x3f != 0)
 }
 
 // Channel map and access address vectors from fm1-base.
@@ -77,30 +46,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn channel_map_lists_data_channels_in_ascending_order() {
-        let mut map = ble_chmap {
-            used: [0; 37],
-            n: 0,
-        };
-        let all = [0xff; 5];
-        let sparse = [0x05, 0, 0, 0, 0x10];
-
-        // Bits 37 to 39 are reserved. A connection needs at least two data
-        // channels, even when the reserved bits in the last octet are set.
-        assert_eq!(ble_chmap_set(&mut map, &all), 1);
-        assert_eq!(map.n, 37);
-        assert!(map.used.into_iter().eq(0..37));
-        for ch in 37..40 {
-            assert_eq!(ble_chmap_has(&all, ch), 0);
-        }
-
-        assert_eq!(ble_chmap_set(&mut map, &sparse), 1);
-        assert_eq!(&map.used[..usize::from(map.n)], [0, 2, 36]);
-
-        assert_eq!(ble_chmap_set(&mut map, &[0, 0, 0, 0, 0xe0]), 0);
-        assert_eq!(ble_chmap_set(&mut map, &[1, 0, 0, 0, 0xe0]), 0);
-        assert_eq!(ble_chmap_set(&mut map, &[1, 0, 0, 0, 0xf0]), 1);
-        assert_eq!(&map.used[..usize::from(map.n)], [0, 36]);
+    fn only_data_channels_count_toward_the_minimum() {
+        assert!(valid_channel_map(&[0xff; 5]));
+        assert!(valid_channel_map(&[0x05, 0, 0, 0, 0x10]));
+        assert!(!valid_channel_map(&[0, 0, 0, 0, 0xe0]));
+        assert!(!valid_channel_map(&[1, 0, 0, 0, 0xe0]));
+        assert!(valid_channel_map(&[1, 0, 0, 0, 0xf0]));
     }
 
     #[test]
@@ -109,9 +60,9 @@ mod tests {
         // advertising address and any address one bit away from it.
         const ADV: u32 = 0x8e89_bed6;
 
-        assert_eq!(ble_aa_valid(ADV), 0);
+        assert!(!ble_aa_valid(ADV));
         for bit in 0..32 {
-            assert_eq!(ble_aa_valid(ADV ^ (1 << bit)), 0, "bit {bit}");
+            assert!(!ble_aa_valid(ADV ^ (1 << bit)), "bit {bit}");
         }
 
         for address in [
@@ -123,10 +74,10 @@ mod tests {
             0x03a9_c66b,
             0xfda9_c66b, // Fewer than two in the top six bits.
         ] {
-            assert_eq!(ble_aa_valid(address), 0, "{address:#010x}");
+            assert!(!ble_aa_valid(address), "{address:#010x}");
         }
         for address in [0x5065_4a6b, 0xaf9a_9d2b, 0x7176_4129] {
-            assert_eq!(ble_aa_valid(address), 1, "{address:#010x}");
+            assert!(ble_aa_valid(address), "{address:#010x}");
         }
     }
 }

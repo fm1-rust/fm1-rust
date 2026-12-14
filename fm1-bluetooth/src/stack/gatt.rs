@@ -6,7 +6,8 @@
 //! send without restarting discovery. The parser borrows only the response
 //! and the client. It releases both before calling back into the stack.
 
-use super::central::{BLE_CF_AUTH, BLE_CF_GATT, BLE_CF_NO_MIDI};
+use super::att::MAX_MTU;
+use super::central::Failure;
 use super::host::L2CAP_CID_ATT;
 use super::midi::{MIDI_IO, MIDI_SERVICE};
 
@@ -26,43 +27,60 @@ enum State {
 enum Action {
     Send,
     Authenticate(u8),
-    Fail(u8, u8),
+    Fail(Failure, u8),
     Ready,
     Wait,
 }
+
+// Only one ATT request can be outstanding. A request held for security
+// or queue space has no response deadline. Every clock tick, including
+// zero immediately after wraparound, is a valid send time.
+#[derive(Clone, Copy)]
+enum Pending {
+    Queue,
+    Response(u32),
+    Security,
+    Retry(u32),
+}
+
+const RETRY_US: u32 = 700_000;
+const RESPONSE_TIMEOUT_US: u32 = 30_000_000;
 
 const NOT_FOUND: u8 = 0x0a;
 const NOT_SUPPORTED: u8 = 0x06;
 const ENCRYPTION: u8 = 0x0f;
 const KEY_SIZE: u8 = 0x0c;
-const AUTHENTICATION: u8 = 0x05;
+pub(super) const AUTHENTICATION: u8 = 0x05;
 
 pub(super) struct GattClient {
     state: State,
-    waiting_for_security: bool,
-    due: bool,
-    retries: u8,
-    retry_at: u32,
+    pending: Pending,
+    retries_left: u8,
     // The largest request searches the entire handle range by 128-bit UUID.
     request: [u8; 23],
     len: usize,
-    sent_at: u32,
     service_end: u16,
     value: u16,
     descriptor_end: u16,
+}
+
+// Handle zero is reserved, and the final handle of a page may be 0xffff.
+// Stop at the search boundary instead of wrapping the next request to zero.
+fn next_handle(last: u16, end: u16) -> Option<u16> {
+    if last == 0 {
+        return None;
+    }
+    last.checked_add(1).filter(|&next| next <= end)
 }
 
 impl GattClient {
     pub(super) const fn new() -> Self {
         Self {
             state: State::Idle,
-            waiting_for_security: false,
-            due: false,
-            retries: 0,
-            retry_at: 0,
+            pending: Pending::Queue,
+            retries_left: 0,
             request: [0; 23],
             len: 0,
-            sent_at: 0,
             service_end: 0,
             value: 0,
             descriptor_end: 0,
@@ -71,7 +89,6 @@ impl GattClient {
 
     fn discovering(&self) -> bool {
         !matches!(self.state, State::Idle | State::Ready | State::Failed)
-            && !self.waiting_for_security
     }
 
     // ATT handles are little-endian. Range requests share a five-byte prefix
@@ -100,10 +117,10 @@ impl GattClient {
         self.characteristics(first)
     }
 
-    fn descriptors(&mut self, first: u16) -> Action {
-        if first > self.descriptor_end {
-            return Action::Fail(BLE_CF_NO_MIDI as u8, 0);
-        }
+    fn descriptors_after(&mut self, last: u16) -> Action {
+        let Some(first) = next_handle(last, self.descriptor_end) else {
+            return Action::Fail(Failure::NoMidi, 0);
+        };
         self.state = State::Descriptors;
         self.range(0x04, first, self.descriptor_end, None);
         Action::Send
@@ -122,22 +139,22 @@ impl GattClient {
             // The next declaration bounds the descriptor search. A later
             // characteristic may have its own notification descriptor.
             if self.value != 0 && last > self.value {
-                self.descriptor_end = last - 1;
-                return self.descriptors(self.value.wrapping_add(1));
+                self.descriptor_end = last.saturating_sub(1);
+                return self.descriptors_after(self.value);
             }
             if self.value == 0 && record[2] & 0x10 != 0 && record[5..] == MIDI_IO {
                 self.value = u16::from_le_bytes([record[3], record[4]]);
             }
         }
 
-        if last != 0 && last < self.service_end {
-            return self.characteristics(last + 1);
+        if let Some(first) = next_handle(last, self.service_end) {
+            return self.characteristics(first);
         }
         if self.value == 0 {
-            return Action::Fail(BLE_CF_NO_MIDI as u8, 0);
+            return Action::Fail(Failure::NoMidi, 0);
         }
         self.descriptor_end = self.service_end;
-        self.descriptors(self.value.wrapping_add(1))
+        self.descriptors_after(self.value)
     }
 
     fn descriptor_response(&mut self, format: u8, records: &[u8]) -> Action {
@@ -154,14 +171,14 @@ impl GattClient {
                 return Action::Send;
             }
         }
-        self.descriptors(last.wrapping_add(1))
+        self.descriptors_after(last)
     }
 
     fn group_response(&mut self, width: u8, records: &[u8]) -> Action {
         // Read By Group Type prefixes each service UUID with its start and
         // end handles. Resume after the last group if this page has no match.
         if width < 6 {
-            return Action::Fail(BLE_CF_GATT as u8, 0);
+            return Action::Fail(Failure::Gatt, 0);
         }
         let mut last = 0;
         for record in records.chunks_exact(usize::from(width)) {
@@ -170,10 +187,10 @@ impl GattClient {
                 return self.service(u16::from_le_bytes([record[0], record[1]]), last);
             }
         }
-        if last == 0 || last == u16::MAX {
-            return Action::Fail(BLE_CF_NO_MIDI as u8, 0);
-        }
-        self.range(0x10, last + 1, u16::MAX, Some(0x2800));
+        let Some(first) = next_handle(last, u16::MAX) else {
+            return Action::Fail(Failure::NoMidi, 0);
+        };
+        self.range(0x10, first, u16::MAX, Some(0x2800));
         Action::Send
     }
 
@@ -189,18 +206,18 @@ impl GattClient {
             }
             (State::Characteristics, NOT_FOUND) if self.value != 0 => {
                 self.descriptor_end = self.service_end;
-                self.descriptors(self.value.wrapping_add(1))
+                self.descriptors_after(self.value)
             }
             (
                 State::Service | State::Groups | State::Characteristics | State::Descriptors,
                 NOT_FOUND,
-            ) => Action::Fail(BLE_CF_NO_MIDI as u8, code),
-            _ => Action::Fail(BLE_CF_GATT as u8, code),
+            ) => Action::Fail(Failure::NoMidi, code),
+            _ => Action::Fail(Failure::Gatt, code),
         }
     }
 
     fn response(&mut self, opcode: u8, body: &[u8]) -> Action {
-        if !self.discovering() || self.retry_at != 0 {
+        if !self.discovering() || !matches!(self.pending, Pending::Response(_)) {
             return Action::Wait;
         }
 
@@ -210,7 +227,6 @@ impl GattClient {
             if let [request, _, _, code] = body
                 && *request == self.request[0]
             {
-                self.sent_at = 0;
                 return self.error(*code);
             }
             return Action::Wait;
@@ -218,7 +234,6 @@ impl GattClient {
         if opcode != self.request[0].wrapping_add(1) {
             return Action::Wait;
         }
-        self.sent_at = 0;
         match (self.state, body) {
             (State::Mtu, _) => {
                 self.state = State::Service;
@@ -230,7 +245,7 @@ impl GattClient {
             (State::Service, &[a, b, c, d, ..]) => {
                 self.service(u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))
             }
-            (State::Service, _) => Action::Fail(BLE_CF_GATT as u8, 0),
+            (State::Service, _) => Action::Fail(Failure::Gatt, 0),
             (State::Groups, [width, records @ ..]) => self.group_response(*width, records),
             (State::Characteristics, [width, records @ ..]) => {
                 self.characteristic_response(*width, records)
@@ -250,19 +265,20 @@ impl GattClient {
 impl<R: crate::Radio> super::Session<'_, R> {
     fn gatt_send(&mut self) {
         let client = &mut self.state.gatt;
-        client.due = self
+        client.pending = if self
             .state
             .link
-            .send(L2CAP_CID_ATT as u16, &client.request[..client.len])
-            == 0;
-        if !client.due {
-            client.sent_at = self.radio.time_us();
-        }
+            .send(L2CAP_CID_ATT, &client.request[..client.len])
+        {
+            Pending::Response(self.radio.time_us())
+        } else {
+            Pending::Queue
+        };
     }
 
-    fn gatt_fail(&mut self, why: u8, code: u8) {
+    fn gatt_fail(&mut self, why: Failure, code: u8) {
         self.state.gatt.state = State::Failed;
-        self.ble_central_gattc_fail(why, code);
+        self.central_fail(why, code);
     }
 
     pub(super) fn ble_gattc_reset(&mut self) {
@@ -272,25 +288,22 @@ impl<R: crate::Radio> super::Session<'_, R> {
     pub(super) fn ble_gattc_start(&mut self) {
         let mut client = GattClient::new();
         client.state = State::Mtu;
-        client.request[..3].copy_from_slice(&[0x02, 247, 0]);
+        client.retries_left = 5;
+        let [lo, hi] = MAX_MTU.to_le_bytes();
+        client.request[..3].copy_from_slice(&[0x02, lo, hi]);
         client.len = 3;
         self.state.gatt = client;
         self.gatt_send();
     }
 
     pub(super) fn ble_gattc_retry(&mut self) {
-        if self.state.gatt.waiting_for_security {
-            self.state.gatt.waiting_for_security = false;
+        if matches!(self.state.gatt.pending, Pending::Security) {
             self.gatt_send();
         }
     }
 
-    pub(super) fn ble_gattc_midi(&self) -> u16 {
-        if self.state.gatt.state == State::Ready {
-            self.state.gatt.value
-        } else {
-            0
-        }
+    pub(super) fn ble_gattc_midi(&self) -> Option<u16> {
+        (self.state.gatt.state == State::Ready).then_some(self.state.gatt.value)
     }
 
     pub(super) fn ble_gattc_rx(&mut self, pdu: &[u8]) -> bool {
@@ -301,11 +314,10 @@ impl<R: crate::Radio> super::Session<'_, R> {
         if matches!(opcode, 0x1b | 0x1d) {
             // Confirm indications even for characteristics unrelated to MIDI.
             if opcode == 0x1d {
-                self.ble_ll_send(L2CAP_CID_ATT as u16, &[0x1e]);
+                self.state.link.send(L2CAP_CID_ATT, &[0x1e]);
             }
             if let [a, b, value @ ..] = body
-                && self.state.gatt.state == State::Ready
-                && u16::from_le_bytes([*a, *b]) == self.state.gatt.value
+                && self.ble_gattc_midi() == Some(u16::from_le_bytes([*a, *b]))
             {
                 self.ble_att_midi_packet(value);
             }
@@ -320,25 +332,24 @@ impl<R: crate::Radio> super::Session<'_, R> {
         match self.state.gatt.response(opcode, body) {
             Action::Send => {
                 if let &[0x03, a, b] = pdu {
-                    self.ble_att_set_mtu(u16::from_le_bytes([a, b]).max(23));
+                    self.ble_att_set_mtu(u16::from_le_bytes([a, b]));
                 }
                 self.gatt_send();
             }
             Action::Ready => self.ble_central_gattc_ready(),
             Action::Fail(why, code) => self.gatt_fail(why, code),
             Action::Authenticate(code) => {
-                if self.ble_central_gattc_auth(code) != 0 {
-                    self.state.gatt.waiting_for_security = true;
+                if self.secure(code) {
+                    self.state.gatt.pending = Pending::Security;
                 } else if code == ENCRYPTION
                     && self.state.encrypted()
-                    && self.state.gatt.retries < 5
+                    && let Some(remaining) = self.state.gatt.retries_left.checked_sub(1)
                 {
                     // An encrypted link may become visible at the peer later.
-                    // Reserve zero as the sentinel for no scheduled retry.
-                    self.state.gatt.retries += 1;
-                    self.state.gatt.retry_at = self.radio.time_us().wrapping_add(700_000).max(1);
+                    self.state.gatt.retries_left = remaining;
+                    self.state.gatt.pending = Pending::Retry(self.radio.time_us());
                 } else {
-                    self.gatt_fail(BLE_CF_AUTH as u8, code);
+                    self.gatt_fail(Failure::Auth, code);
                 }
             }
             Action::Wait => {}
@@ -351,17 +362,13 @@ impl<R: crate::Radio> super::Session<'_, R> {
             return;
         }
         // The radio's 32-bit microsecond timer can roll over while waiting.
-        if self.state.gatt.retry_at != 0 {
-            if now.wrapping_sub(self.state.gatt.retry_at) as i32 >= 0 {
-                self.state.gatt.retry_at = 0;
-                self.gatt_send();
+        match self.state.gatt.pending {
+            Pending::Queue => self.gatt_send(),
+            Pending::Retry(since) if now.wrapping_sub(since) >= RETRY_US => self.gatt_send(),
+            Pending::Response(sent) if now.wrapping_sub(sent) > RESPONSE_TIMEOUT_US => {
+                self.gatt_fail(Failure::Gatt, 0xff);
             }
-        } else if self.state.gatt.due {
-            self.gatt_send();
-        } else if self.state.gatt.sent_at != 0
-            && now.wrapping_sub(self.state.gatt.sent_at) > 30_000_000
-        {
-            self.gatt_fail(BLE_CF_GATT as u8, 0xff);
+            _ => (),
         }
     }
 }
@@ -374,7 +381,7 @@ mod tests {
 
     mod trouble;
 
-    use crate::stack::central::{BLE_CF_GATT, BLE_CF_NO_MIDI};
+    use crate::stack::central::Failure;
     use crate::stack::simulation::{Event, Peer};
 
     // L2CAP on the ATT and SMP fixed channels, respectively.
@@ -515,7 +522,7 @@ mod tests {
         // is waiting for the MIDI service. Only the second clock advances.
         let mut stalled = connect();
         stalled.central_event(30_000_001);
-        assert_eq!(u32::from(stalled.state.failure().0), BLE_CF_GATT);
+        assert_eq!(stalled.state.failure().0, Failure::Gatt as u8);
 
         active.central_event(1);
         assert_eq!(active.state.failure().0, 0);
@@ -525,10 +532,11 @@ mod tests {
 
     #[test]
     fn paged_discovery_limits_descriptors_to_the_midi_characteristic() {
-        use super::{Action, GattClient, MIDI_IO, MIDI_SERVICE, NOT_SUPPORTED, State};
+        use super::{Action, GattClient, MIDI_IO, MIDI_SERVICE, NOT_SUPPORTED, Pending, State};
 
         let mut client = GattClient::new();
         client.state = State::Service;
+        client.pending = Pending::Response(1);
         assert!(matches!(client.error(NOT_SUPPORTED), Action::Send));
         assert_eq!(
             &client.request[..client.len],
@@ -565,6 +573,45 @@ mod tests {
             Action::Send
         ));
         assert_eq!(&client.request[..client.len], &[0x04, 10, 0, 11, 0]);
+    }
+
+    #[test]
+    fn descriptor_search_can_finish_at_the_last_handle_without_wrapping() {
+        use super::{Action, GattClient};
+
+        // A MIDI value at 0xfffe leaves exactly one possible CCCD handle.
+        let mut client = GattClient::new();
+        client.descriptor_end = u16::MAX;
+        assert!(matches!(client.descriptors_after(0xfffe), Action::Send));
+        assert_eq!(&client.request[..client.len], &[4, 0xff, 0xff, 0xff, 0xff]);
+        assert!(matches!(
+            client.descriptor_response(1, &[0xff, 0xff, 1, 0x29]),
+            Action::Fail(Failure::NoMidi, 0)
+        ));
+
+        // A matching descriptor at the same handle is still usable.
+        assert!(matches!(
+            client.descriptor_response(1, &[0xff, 0xff, 2, 0x29]),
+            Action::Send
+        ));
+        assert_eq!(&client.request[..client.len], &[0x12, 0xff, 0xff, 1, 0]);
+    }
+
+    #[test]
+    fn mtu_request_sent_at_clock_rollover_still_times_out() {
+        use crate::Radio;
+
+        let mut peer = Peer::new();
+        let now = peer.stack().radio.time_us();
+        peer.central_event(0u32.wrapping_sub(now));
+        peer.stack().start(&Peer::ADDR, true);
+        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        peer.stack().central_connected();
+        assert_eq!(peer.tx(), EXCHANGE_MTU);
+        peer.central_event(30_000_000);
+        assert_eq!(peer.state.failure().0, 0);
+        peer.central_event(1);
+        assert_eq!(peer.state.failure(), (Failure::Gatt as u8, 0xff));
     }
 
     #[test]
@@ -617,7 +664,7 @@ mod tests {
         // outstanding MTU request. Late replies cannot make the link ready.
         peer.rx(&[3, 2, 2, 0x13]);
         peer.stack().event_end(0, true);
-        assert_eq!(peer.stack().ble_ll_scanning(), 1);
+        assert!(peer.stack().ble_ll_scanning());
         assert_eq!(peer.state.failure().1, 0x13);
         assert_eq!(peer.events(), [Event::Link(0, 0, 0)]);
         peer.rx(&[2, 7, 3, 0, 4, 0, 0x03, 185, 0]);
@@ -630,7 +677,7 @@ mod tests {
         let mut peer = connect();
         exchange_mtu(&mut peer);
         peer.rx(&[2, 9, 5, 0, 4, 0, 1, 6, 1, 0, 0x0a]);
-        assert_eq!(u32::from(peer.state.failure().0), BLE_CF_NO_MIDI);
+        assert_eq!(peer.state.failure().0, Failure::NoMidi as u8);
     }
 
     #[test]
@@ -645,7 +692,7 @@ mod tests {
             [2, 11, 7, 0, 4, 0, 0x10, 1, 0, 0xff, 0xff, 0, 0x28]
         );
         peer.rx(&[2, 6, 2, 0, 4, 0, 0x11, 0]);
-        assert_eq!(u32::from(peer.state.failure().0), BLE_CF_GATT);
+        assert_eq!(peer.state.failure().0, Failure::Gatt as u8);
     }
 
     #[test]
@@ -656,7 +703,7 @@ mod tests {
         peer.central_event(30_000_000);
         assert_eq!(peer.state.failure().0, 0);
         peer.central_event(1);
-        assert_eq!(u32::from(peer.state.failure().0), BLE_CF_GATT);
+        assert_eq!(peer.state.failure().0, Failure::Gatt as u8);
         assert_eq!(peer.state.failure().1, 0xff);
     }
 }

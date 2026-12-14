@@ -5,9 +5,14 @@
 //! interrupts before borrowing the stack, so each operation has exclusive
 //! access to the queue, including its read and write cursors.
 
-use super::link::{LL_ADV, LL_OFF, LL_SCAN};
+use super::link::State;
 
 const CAPACITY: usize = 16;
+
+// Scan for 37.5 ms every 40 ms, both while discovering an advertiser and
+// while waiting to send it CONNECT_IND. The radio uses 625 us units.
+pub(super) const INTERVAL: u16 = 64;
+pub(super) const WINDOW: u16 = 60;
 
 struct Report {
     packet: [u8; 39],
@@ -17,8 +22,8 @@ struct Report {
 
 pub(super) struct ScanQueue {
     reports: [Report; CAPACITY],
-    write: u32,
-    read: u32,
+    write: usize,
+    read: usize,
 }
 
 pub(super) const INITIAL: ScanQueue = ScanQueue {
@@ -41,18 +46,21 @@ impl ScanQueue {
     fn push(&mut self, packet: &[u8], rssi: u16) {
         // Both ADV_IND and SCAN_RSP carry a two-byte header, a six-byte
         // advertiser address, and up to 31 bytes of data.
-        if !(8..=39).contains(&packet.len()) || !matches!(packet[0] & 0x0f, 0 | 4) {
+        let Ok(len @ 8..=39) = u8::try_from(packet.len()) else {
+            return;
+        };
+        if !matches!(packet[0] & 0x0f, 0 | 4) {
             return;
         }
 
         // The producer never laps the consumer. Wrapping subtraction
         // therefore gives the number of queued reports even across zero.
-        if self.write.wrapping_sub(self.read) >= CAPACITY as u32 {
+        if self.write.wrapping_sub(self.read) >= CAPACITY {
             return;
         }
-        let report = &mut self.reports[self.write as usize % CAPACITY];
+        let report = &mut self.reports[self.write % CAPACITY];
         report.packet[..packet.len()].copy_from_slice(packet);
-        report.len = packet.len() as u8;
+        report.len = len;
         report.rssi = rssi;
         self.write = self.write.wrapping_add(1);
     }
@@ -61,7 +69,7 @@ impl ScanQueue {
         if self.read == self.write {
             return None;
         }
-        let report = &self.reports[self.read as usize % CAPACITY];
+        let report = &self.reports[self.read % CAPACITY];
         let len = usize::from(report.len);
         pdu[..len].copy_from_slice(&report.packet[..len]);
         self.read = self.read.wrapping_add(1);
@@ -78,35 +86,23 @@ impl super::Stack {
 
 impl<R: crate::Radio> super::Session<'_, R> {
     pub(super) fn ll_scan_start(&mut self) {
-        self.state.link.state = LL_SCAN as u8;
-        self.radio
-            .scan_start(64, 60, 1, self.state.link.addr_rand, &self.state.link.addr);
+        self.state.link.state = State::Scanning;
+        self.radio.scan_start(
+            INTERVAL,
+            WINDOW,
+            1,
+            self.state.link.addr_rand,
+            &self.state.link.addr,
+        );
     }
 
-    pub(super) fn ble_ll_scanning(&self) -> i32 {
-        i32::from(u32::from(self.state.link.state) == LL_SCAN)
+    pub(super) fn ble_ll_scanning(&self) -> bool {
+        self.state.link.state == State::Scanning
     }
 
     pub(super) fn ble_ll_hw_adv_report(&mut self, packet: &[u8], rssi: u16) {
-        if self.ble_ll_scanning() != 0 {
+        if self.ble_ll_scanning() {
             self.state.scan.push(packet, rssi);
-        }
-    }
-
-    pub(super) fn ble_ll_scan(&mut self, on: i32) {
-        self.state.link.scan_want = u8::from(on != 0);
-        let state = u32::from(self.state.link.state);
-        if on != 0 && self.state.link.enabled != 0 && matches!(state, LL_ADV | LL_OFF) {
-            if state == LL_ADV {
-                self.radio.adv_stop();
-            }
-            self.ll_scan_start();
-        } else if on == 0 && state == LL_SCAN {
-            self.radio.scan_stop();
-            self.state.link.state = LL_OFF as u8;
-            if self.state.link.enabled != 0 {
-                self.ll_adv_start();
-            }
         }
     }
 }
@@ -121,7 +117,7 @@ mod tests {
         let mut queue = INITIAL;
         let mut packet = [0x40, 6, 0, 1, 2, 3, 4, 0xc0];
         let mut output = [0; 39];
-        queue.read = u32::MAX - 7;
+        queue.read = usize::MAX - 7;
         queue.write = queue.read;
 
         // The ring holds 16 entries. Drop the seventeenth report

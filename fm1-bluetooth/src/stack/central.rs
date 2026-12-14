@@ -1,81 +1,101 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Connection, pairing, discovery, and disconnect policy for a central.
 
+use super::PairingStage;
+use super::gatt::AUTHENTICATION;
 use super::link::{
     BLE_ERR_MIC_FAILURE, BLE_ERR_PIN_KEY_MISSING, BLE_ERR_REMOTE_USER, ll_params_ok,
 };
-
-const BLE_CF_NEED_PAIR: u8 = 8;
-const BLE_CF_PAIR_LOST: u8 = 9;
+use super::security::{AUTH_MITM, SMP_E_AUTH_REQ, SMP_E_UNSPEC};
 
 // A missing feature report should not block an otherwise usable MIDI
 // connection. This bounds only the wait for features, never pairing.
 const FEATURE_WAIT_US: u32 = 2_000_000;
 
+#[repr(u8)]
+enum Phase {
+    Idle,
+    Connecting { prefer_encryption: bool },
+    // The link is up. Wait for feature exchange and any resulting key
+    // distribution to finish before sending the first ATT request.
+    Deferred { connected_at: u32 },
+    Discovering,
+    Ready,
+}
+
+// The central only learns the authentication level once encryption
+// succeeds. The link layer separately tracks the actual cipher state.
+// Explicit tags keep the inactive variants zero even with bool payloads.
+#[repr(u8)]
+enum Encryption {
+    Open,
+    Resuming,
+    Encrypted { authenticated: bool },
+}
+
+// Each link gets one attempt to upgrade an unauthenticated key if the
+// peer requires authentication during GATT discovery.
+#[derive(PartialEq, Eq)]
+enum Upgrade {
+    Available,
+    Pairing,
+    Complete,
+}
+
+// Keep the diagnostic numbers returned by Stack::failure() stable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Failure {
+    Lost = 1,
+    NoMidi = 2,
+    Pairing = 3,
+    Auth = 4,
+    Gatt = 5,
+    NeedMitm = 6,
+    Key = 7,
+    NeedPair = 8,
+    PairLost = 9,
+}
+
 pub(super) struct CentralState {
-    st: u8,
-    fail: u8,
-    code: u8,
-    pub(super) enc_tried: u8,
-    pub(super) pairing: u8,
-    pub(super) encrypted: u8,
-    mitm: u8,
-    auth: u8,
-    leave: u8,
-    repair: u8,
-    gatt_after_keys: u8,
-    late_due: u8,
-    pub(super) defer_discovery: bool,
-    connected_at: u32,
-    leave_t: u32,
-    pub(super) peer: ble_peer,
+    phase: Phase,
+    failure: Option<(Failure, u8)>,
+    disconnect_requested_at: Option<u32>,
+    encryption: Encryption,
+    pairing: bool,
+    require_mitm: bool,
+    upgrade: Upgrade,
+    wait_for_keys: bool,
+    expect_late_failure: bool,
+    pub(super) peer: Peer,
 }
 
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub(super) struct ble_peer {
+pub(super) struct Peer {
     pub(super) addr: [u8; 6],
-    pub(super) addr_rand: u8,
-    pub(super) bonded: u8,
-    pub(super) sec: u8,
+    pub(super) random: bool,
+    pub(super) bonded: bool,
+    pub(super) authenticated: bool,
     pub(super) ltk: [u8; 16],
     pub(super) rand: [u8; 8],
     pub(super) ediv: u16,
 }
-const BLE_CF_NONE: u8 = 0;
-const BLE_CS_SETUP: u8 = 2;
-const BLE_CS_IDLE: u8 = 0;
-pub(super) const BLE_CF_KEY: u32 = 7;
-const BLE_CF_LOST: u8 = 1;
-const BLE_CS_READY: u8 = 3;
-const BLE_CF_PAIRING: u8 = 3;
-pub(super) const BLE_CF_AUTH: u32 = 4;
-const BLE_CF_NEED_MITM: u8 = 6;
-pub(super) const BLE_CF_NO_MIDI: u32 = 2;
-pub(super) const BLE_CF_GATT: u32 = 5;
-const BLE_CS_CONNECTING: u8 = 1;
 
 pub(super) const INITIAL: CentralState = CentralState {
-    st: BLE_CS_IDLE,
-    fail: BLE_CF_NONE,
-    code: 0,
-    enc_tried: 0,
-    pairing: 0,
-    encrypted: 0,
-    mitm: 0,
-    auth: 0,
-    leave: 0,
-    repair: 0,
-    gatt_after_keys: 0,
-    late_due: 0,
-    defer_discovery: false,
-    connected_at: 0,
-    leave_t: 0,
-    peer: ble_peer {
+    phase: Phase::Idle,
+    failure: None,
+    disconnect_requested_at: None,
+    encryption: Encryption::Open,
+    pairing: false,
+    require_mitm: false,
+    upgrade: Upgrade::Available,
+    wait_for_keys: false,
+    expect_late_failure: false,
+    peer: Peer {
         addr: [0; 6],
-        addr_rand: 0,
-        bonded: 0,
-        sec: 0,
+        random: false,
+        bonded: false,
+        authenticated: false,
         ltk: [0; 16],
         rand: [0; 8],
         ediv: 0,
@@ -85,29 +105,32 @@ pub(super) const INITIAL: CentralState = CentralState {
 impl super::Stack {
     /// Return active encryption, mutual support, and the current pairing stage.
     #[must_use]
-    pub fn encryption(&self) -> (bool, Option<bool>, Option<super::PairingStage>) {
-        use super::PairingStage;
-
-        let active = self.encrypted();
-        let supported = self.encryption_support();
+    pub fn encryption(&self) -> (bool, Option<bool>, Option<PairingStage>) {
         let stage = if !self.connected() {
             None
-        } else if self.central.pairing != 0 {
+        } else if self.central.pairing {
             self.pairing_stage()
-        } else if self.central.enc_tried != 0 && self.central.encrypted == 0 {
-            Some(PairingStage::Resume)
-        } else if self.central.defer_discovery && self.central.encrypted == 0 {
-            Some(PairingStage::Features)
         } else {
-            None
+            match self.central.encryption {
+                Encryption::Resuming => Some(PairingStage::Resume),
+                Encryption::Open if matches!(self.central.phase, Phase::Deferred { .. }) => {
+                    Some(PairingStage::Features)
+                }
+                _ => None,
+            }
         };
-        (active, supported, stage)
+        (self.encrypted(), self.encryption_support(), stage)
+    }
+
+    pub(crate) fn central_failure(&self) -> Option<(Failure, u8)> {
+        self.central.failure
     }
 
     /// The last central failure and its protocol-specific reason, or zeros.
     #[must_use]
     pub fn failure(&self) -> (u8, u8) {
-        (self.central.fail, self.central.code)
+        self.central_failure()
+            .map_or((0, 0), |(failure, reason)| (failure as u8, reason))
     }
 }
 
@@ -117,286 +140,269 @@ impl<R: crate::Radio> super::Session<'_, R> {
     pub fn connect(&mut self, addr: &[u8; 6], random: bool, prefer_encryption: bool) -> bool {
         // A failed resume invalidates the saved bond. A different address
         // or address type only prevents us from using it for this attempt.
-        if u32::from(self.state.central.fail) == BLE_CF_KEY {
-            self.state.remembered = None;
+        if matches!(self.state.central.failure, Some((Failure::Key, _))) {
+            self.state.remembered = INITIAL.peer;
         }
-        let addr_rand = u8::from(random);
-        let peer = self
-            .state
-            .remembered
-            .filter(|p| p.bonded != 0 && p.addr_rand == addr_rand && p.addr == *addr)
-            .unwrap_or(ble_peer {
-                addr: *addr,
-                addr_rand,
-                ..INITIAL.peer
-            });
-        if self.ble_ll_scanning() == 0 || self.ble_central_connect(&peer, prefer_encryption) == 0 {
+        if !self.ble_ll_connect(addr, random) {
             return false;
         }
+        let saved = self.state.remembered;
+        let peer = if saved.bonded && saved.random == random && saved.addr == *addr {
+            saved
+        } else {
+            Peer {
+                addr: *addr,
+                random,
+                ..INITIAL.peer
+            }
+        };
+        self.state.central = CentralState {
+            phase: Phase::Connecting {
+                prefer_encryption: prefer_encryption && self.radio.pairing_allowed(),
+            },
+            peer,
+            ..INITIAL
+        };
         self.state.scan.clear();
         self.ble_app_state();
         true
     }
 
-    pub(super) fn ble_central_connect(&mut self, peer: &ble_peer, prefer_encryption: bool) -> i32 {
-        if self.ble_ll_connect(&peer.addr, peer.addr_rand) == 0 {
-            return 0;
-        }
-        self.state.central.defer_discovery = prefer_encryption && self.pairing_allowed() != 0;
-        self.state.central.peer = *peer;
-        self.state.central.st = BLE_CS_CONNECTING;
-        self.state.central.fail = BLE_CF_NONE;
-        self.state.central.code = 0;
-        1
-    }
-
     pub(super) fn ble_central_cancel(&mut self) {
-        if self.ble_ll_initiating() != 0 {
+        if self.ble_ll_initiating() {
             self.ble_ll_connect_cancel();
-            self.state.central.st = BLE_CS_IDLE;
-        } else if self.ble_ll_central() != 0 {
-            self.ble_ll_disconnect(BLE_ERR_REMOTE_USER as u8);
+            self.state.central.phase = Phase::Idle;
+        } else if self.ble_ll_central() {
+            self.ble_ll_disconnect(BLE_ERR_REMOTE_USER);
         }
     }
 
-    fn bcen_fail(&mut self, why: u8, code: u8) {
-        if self.state.central.fail == BLE_CF_NONE {
-            self.state.central.fail = why;
-            self.state.central.code = code;
-        }
-        if self.state.central.leave == 0 {
-            self.state.central.leave = 1;
-            self.state.central.leave_t = self.radio.time_us();
-        }
+    pub(super) fn central_fail(&mut self, why: Failure, code: u8) {
+        // Keep the original reason and deadline if another failure arrives
+        // while the final outgoing packets drain.
+        self.state.central.failure.get_or_insert((why, code));
+        self.state
+            .central
+            .disconnect_requested_at
+            .get_or_insert_with(|| self.radio.time_us());
     }
 
     pub(super) fn ble_central_connected(&mut self) {
-        if self.ble_ll_central() == 0 {
+        if !self.ble_ll_central() {
             return;
         }
-        self.state.central.st = BLE_CS_SETUP;
-        self.state.central.auth = 0;
-        self.state.central.leave = 0;
-        self.state.central.encrypted = 0;
-        self.state.central.pairing = 0;
-        self.state.central.enc_tried = 0;
-        self.state.central.late_due = 0;
-        self.state.central.gatt_after_keys = 0;
-        self.state.central.repair = 0;
-        self.state.central.mitm = u8::from(self.state.central.peer.sec & 2 != 0);
-        if self.state.central.defer_discovery {
-            self.state.central.connected_at = self.radio.time_us();
+        if matches!(
+            self.state.central.phase,
+            Phase::Connecting {
+                prefer_encryption: true
+            }
+        ) {
+            self.state.central.phase = Phase::Deferred {
+                connected_at: self.radio.time_us(),
+            };
             return;
         }
+        self.state.central.phase = Phase::Discovering;
         self.ble_gattc_start();
-        if self.state.central.peer.bonded != 0 {
+        if self.state.central.peer.bonded {
             self.start_bond_encryption();
         }
     }
 
     fn start_bond_encryption(&mut self) {
-        self.state.central.enc_tried = 1;
-        let ble_peer {
+        self.state.central.encryption = Encryption::Resuming;
+        let Peer {
             ltk, rand, ediv, ..
         } = self.state.central.peer;
         self.ble_ll_start_enc(&ltk, &rand, ediv);
     }
 
     pub(super) fn ble_central_disconnected(&mut self, reason: u8) {
-        if matches!(self.state.central.st, BLE_CS_SETUP | BLE_CS_READY) {
-            if self.state.central.fail == BLE_CF_NONE {
-                self.state.central.fail = if self.state.central.pairing != 0 {
-                    BLE_CF_PAIR_LOST
-                } else {
-                    BLE_CF_LOST
-                };
-                self.state.central.code = reason;
-                if self.state.central.peer.bonded != 0
-                    && self.state.central.enc_tried != 0
-                    && self.state.central.encrypted == 0
-                    && self.state.central.pairing == 0
-                    && matches!(
-                        u32::from(reason),
-                        BLE_ERR_MIC_FAILURE | BLE_ERR_PIN_KEY_MISSING
-                    )
-                {
-                    self.state.central.fail = BLE_CF_KEY as u8;
-                }
-            }
-            self.state.central.st = BLE_CS_IDLE;
+        let central = &mut self.state.central;
+        if matches!(
+            central.phase,
+            Phase::Deferred { .. } | Phase::Discovering | Phase::Ready
+        ) {
+            // Only forget a saved key when resuming that particular bond
+            // failed. A disconnect after successful encryption keeps it.
+            let failure = if central.pairing {
+                Failure::PairLost
+            } else if central.peer.bonded
+                && matches!(central.encryption, Encryption::Resuming)
+                && matches!(reason, BLE_ERR_MIC_FAILURE | BLE_ERR_PIN_KEY_MISSING)
+            {
+                Failure::Key
+            } else {
+                Failure::Lost
+            };
+            central.failure.get_or_insert((failure, reason));
+            central.phase = Phase::Idle;
         }
         self.ble_gattc_reset();
     }
 
     // The link layer runs feature exchange independently of ATT. Only start
-    // discovery once, after the peer confirms encryption and negotiated keys
-    // have drained, or after the open-link policy has been selected.
-    fn start_deferred_discovery(&mut self, now: u32) {
-        if self.state.central.pairing != 0 || self.state.central.gatt_after_keys != 0 {
+    // discovery once, after negotiated keys have drained or the open-link
+    // policy has been selected. Timers use a wrapping microsecond counter.
+    fn start_deferred_discovery(&mut self, elapsed_us: u32) {
+        if self.state.central.pairing || self.state.central.wait_for_keys {
             return;
         }
-        if self.state.central.encrypted == 0 {
-            if self.state.central.enc_tried != 0 {
-                return;
-            }
-            match self.state.encryption_support() {
+        match self.state.central.encryption {
+            Encryption::Resuming => return,
+            Encryption::Encrypted { .. } => {}
+            Encryption::Open => match self.state.encryption_support() {
                 Some(true) => {
                     // Share the Security Request path, including saved-key reuse.
-                    self.bcen_secure(0);
+                    self.secure(0);
                     return;
                 }
-                None if now.wrapping_sub(self.state.central.connected_at) < FEATURE_WAIT_US => {
-                    return;
-                }
+                None if elapsed_us < FEATURE_WAIT_US => return,
                 Some(false) | None => {}
-            }
+            },
         }
-        self.state.central.defer_discovery = false;
+        self.state.central.phase = Phase::Discovering;
         self.ble_gattc_start();
     }
 
-    fn bcen_pair(&mut self) {
-        self.state.central.pairing = 1;
-        self.ble_smp_pair(i32::from(self.state.central.mitm));
+    fn start_pairing(&mut self) {
+        self.state.central.pairing = true;
+        self.ble_smp_pair(self.state.central.require_mitm);
     }
 
-    fn bcen_secure(&mut self, code: u8) -> i32 {
-        if self.pairing_allowed() == 0 {
-            self.bcen_fail(BLE_CF_NEED_PAIR, code);
-            return 0;
+    // Return true if the pending ATT request must wait for security.
+    pub(super) fn secure(&mut self, code: u8) -> bool {
+        if !self.radio.pairing_allowed() {
+            self.central_fail(Failure::NeedPair, code);
+            return false;
         }
-        if self.state.central.pairing != 0 {
-            return 1;
+        if self.state.central.pairing {
+            return true;
         }
-        if self.state.central.encrypted != 0 {
-            if code == 0x05
-                && self.state.central.auth == 0
-                && self.state.central.mitm == 0
-                && self.state.central.repair == 0
+        if let Encryption::Encrypted { authenticated } = self.state.central.encryption {
+            // ATT Insufficient Authentication on an encrypted link can
+            // require a new key generated with MITM protection.
+            if code == AUTHENTICATION
+                && !authenticated
+                && !self.state.central.require_mitm
+                && self.state.central.upgrade == Upgrade::Available
             {
-                self.state.central.mitm = 1;
-                self.state.central.repair = 1;
-                self.bcen_pair();
-                return 1;
+                self.state.central.require_mitm = true;
+                self.state.central.upgrade = Upgrade::Pairing;
+                self.start_pairing();
+                return true;
             }
-            return 0;
+            return false;
         }
-        if self.state.central.peer.bonded != 0 {
-            if self.state.central.enc_tried == 0 {
+        if self.state.central.peer.bonded {
+            if matches!(self.state.central.encryption, Encryption::Open) {
                 self.start_bond_encryption();
             }
-            return 1;
+        } else {
+            self.start_pairing();
         }
-        self.bcen_pair();
-        return 1;
+        true
     }
 
     pub(super) fn ble_central_gattc_ready(&mut self) {
-        self.state.central.st = BLE_CS_READY;
+        self.state.central.phase = Phase::Ready;
         self.ble_app_state();
     }
 
-    pub(super) fn ble_central_gattc_fail(&mut self, why: u8, code: u8) {
-        self.bcen_fail(why, code);
-    }
-
-    pub(super) fn ble_central_gattc_auth(&mut self, code: u8) -> i32 {
-        self.bcen_secure(code)
-    }
-
     pub(super) fn ble_central_sec_req(&mut self, auth_req: u8) {
-        if auth_req & 0x04 != 0 {
-            self.state.central.mitm = 1;
-        }
-        if self.bcen_secure(0) == 0 {
+        self.state.central.require_mitm |= auth_req & AUTH_MITM != 0;
+        if !self.secure(0) {
             self.ble_gattc_retry();
         }
     }
 
     pub(super) fn ble_central_encrypted(&mut self) {
-        self.state.central.encrypted = 1;
-        self.state.central.auth = self.state.central.peer.sec & 1;
-        if self.state.central.pairing == 0 {
+        self.state.central.encryption = Encryption::Encrypted {
+            authenticated: self.state.central.peer.authenticated,
+        };
+        if !self.state.central.pairing {
             self.ble_gattc_retry();
         }
     }
 
-    pub(super) fn ble_central_paired(&mut self, ok: i32, reason: u8, auth: u8) {
-        self.state.central.pairing = 0;
-        if ok == 0 {
-            let failure = if reason == 0x03 {
-                BLE_CF_AUTH as u8
-            } else if self.state.central.repair == 1 && auth == 0 {
-                BLE_CF_NEED_MITM
+    pub(super) fn ble_central_paired(&mut self, ok: bool, reason: u8, authenticated: bool) {
+        self.state.central.pairing = false;
+        if !ok {
+            let failure = if reason == SMP_E_AUTH_REQ {
+                Failure::Auth
+            } else if self.state.central.upgrade == Upgrade::Pairing && !authenticated {
+                Failure::NeedMitm
             } else {
-                BLE_CF_PAIRING
+                Failure::Pairing
             };
-            self.bcen_fail(failure, reason);
+            self.central_fail(failure, reason);
             return;
         }
-        if self.state.central.repair == 1 {
-            self.state.central.repair = 2;
+        if self.state.central.upgrade == Upgrade::Pairing {
+            self.state.central.upgrade = Upgrade::Complete;
         }
-        self.state.central.late_due = u8::from(auth == 0);
-        self.state.central.encrypted = 1;
-        self.state.central.auth = auth;
-        self.state.central.gatt_after_keys = 1;
+        self.state.central.expect_late_failure = !authenticated;
+        self.state.central.encryption = Encryption::Encrypted { authenticated };
+        self.state.central.wait_for_keys = true;
     }
 
-    pub(super) fn ble_central_late_fail(&mut self, reason: u8, at: i32) -> i32 {
-        if at == 2 {
-            return 0;
+    // A peer can send a delayed Unspecified Reason after Just Works.
+    // Ignore it once, and only before the next pairing response arrives.
+    pub(super) fn ble_central_late_fail(
+        &mut self,
+        reason: u8,
+        stage: Option<PairingStage>,
+    ) -> bool {
+        if !matches!(stage, None | Some(PairingStage::Response)) {
+            return false;
         }
-        let late = self.state.central.late_due != 0 && reason == 0x08;
-        if late {
-            self.state.central.late_due = 0;
+        if self.state.central.expect_late_failure && reason == SMP_E_UNSPEC {
+            self.state.central.expect_late_failure = false;
+            return true;
         }
-        i32::from(at == 0 || late)
+        stage.is_none()
     }
 
     pub(super) fn ble_host_enc_failed(&mut self, err: u8) {
-        if self.ble_ll_central() == 0 {
+        if !self.ble_ll_central() {
             return;
         }
-        if self.state.central.pairing != 0 {
-            self.state.central.pairing = 0;
-            self.bcen_fail(BLE_CF_PAIRING, err);
+        if self.state.central.pairing {
+            self.state.central.pairing = false;
+            self.central_fail(Failure::Pairing, err);
             return;
         }
-        self.state.central.peer.bonded = 0;
-        self.bcen_pair();
+        self.state.central.peer.bonded = false;
+        self.start_pairing();
     }
 
     pub(super) fn ble_central_event(&mut self) {
-        if self.ble_ll_central() == 0 {
+        if !self.ble_ll_central() {
             return;
         }
         let now = self.radio.time_us();
-        if self.state.central.leave != 0 {
-            if self.ble_ll_tx_room().wrapping_add(4) >= 1024
-                || now.wrapping_sub(self.state.central.leave_t) > 1_000_000
-            {
-                self.state.central.leave = 0;
-                self.ble_ll_disconnect(BLE_ERR_REMOTE_USER as u8);
+        if let Some(requested_at) = self.state.central.disconnect_requested_at {
+            if self.state.link.tx_empty() || now.wrapping_sub(requested_at) > 1_000_000 {
+                self.state.central.disconnect_requested_at = None;
+                self.ble_ll_disconnect(BLE_ERR_REMOTE_USER);
             }
             return;
         }
         self.ble_gattc_event(now);
-        if self.state.central.gatt_after_keys != 0 && self.ble_ll_tx_room().wrapping_add(4) >= 1024
-        {
-            self.state.central.gatt_after_keys = 0;
+        if self.state.central.wait_for_keys && self.state.link.tx_empty() {
+            self.state.central.wait_for_keys = false;
             self.ble_gattc_retry();
         }
-        if self.state.central.repair == 1 && self.smp_init_rsp_late(now) != 0 {
-            self.state.central.pairing = 0;
-            self.bcen_fail(BLE_CF_NEED_MITM, 0xff);
-        } else if self.smp_init_timed_out(now) != 0 {
-            self.state.central.pairing = 0;
-            self.bcen_fail(BLE_CF_PAIRING, 0xff);
-        } else if self.state.central.defer_discovery {
+        if self.state.central.upgrade == Upgrade::Pairing && self.smp_init_rsp_late(now) {
+            self.state.central.pairing = false;
+            self.central_fail(Failure::NeedMitm, 0xff);
+        } else if self.smp_init_timed_out(now) {
+            self.state.central.pairing = false;
+            self.central_fail(Failure::Pairing, 0xff);
+        } else if let Phase::Deferred { connected_at } = self.state.central.phase {
             // Check timeouts first. The send path samples the clock again,
             // so its timestamp can be newer than this event's snapshot.
-            self.start_deferred_discovery(now);
+            self.start_deferred_discovery(now.wrapping_sub(connected_at));
         }
     }
 
@@ -406,10 +412,6 @@ impl<R: crate::Radio> super::Session<'_, R> {
         };
         self.ble_ll_conn_update(min, max, timeout);
         0
-    }
-
-    pub(super) fn fm1_ble_need_pair(&mut self) {
-        self.bcen_fail(BLE_CF_NEED_PAIR, 0);
     }
 }
 
@@ -425,15 +427,75 @@ fn connection_params(data: &[u8]) -> Option<(u16, u16, u16)> {
     let timeout = u16::from_le_bytes([g, h]);
     // Check the longest permitted interval against the same supervision
     // timeout and latency rules used when establishing a link.
-    ((6..=max).contains(&min) && ll_params_ok(max.into(), latency.into(), timeout.into()) != 0)
-        .then_some((min, max, timeout))
+    ((6..=max).contains(&min) && ll_params_ok(max, latency, timeout)).then_some((min, max, timeout))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BLE_CF_KEY, BLE_ERR_PIN_KEY_MISSING, INITIAL, ble_peer, connection_params};
+    use super::{BLE_ERR_PIN_KEY_MISSING, Failure, INITIAL, connection_params};
     use crate::stack::PairingStage;
     use crate::stack::simulation::{Event, Peer};
+
+    #[test]
+    fn feature_deadline_survives_a_clock_wrap() {
+        let mut peer = Peer::new();
+        peer.enable_pairing();
+        // Connect half a second before the 32-bit microsecond clock wraps.
+        peer.central_event(u32::MAX - 1_500_000);
+        peer.stack().start(&Peer::ADDR, true);
+        assert!(peer.stack().connect(&Peer::REMOTE, true, true));
+        peer.stack().central_connected();
+
+        peer.central_event(1_999_999);
+        assert_eq!(peer.state.encryption().2, Some(PairingStage::Features));
+        assert!(peer.tx().is_empty());
+        peer.central_event(1);
+        assert_eq!(peer.state.encryption().2, None);
+        // Discovery starts with an ATT Exchange MTU request.
+        assert_eq!(peer.tx(), [2, 7, 3, 0, 4, 0, 0x02, 247, 0]);
+    }
+
+    #[test]
+    fn first_failure_owns_the_disconnect_deadline_and_reason() {
+        let mut peer = Peer::new();
+        peer.stack().start(&Peer::ADDR, true);
+        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        peer.stack().central_connected();
+
+        // Leave the MTU request queued. A second error while draining must
+        // not postpone termination beyond one second from the first error.
+        peer.stack().central_fail(Failure::Gatt, 0x04);
+        peer.central_event(900_000);
+        peer.stack().central_fail(Failure::Auth, 0x05);
+        peer.central_event(100_001);
+        assert_eq!(peer.tx(), [3, 2, 2, 0x13]);
+        assert_eq!(peer.state.failure(), (5, 0x04));
+
+        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        assert_eq!(peer.state.failure(), (0, 0));
+    }
+
+    #[test]
+    fn authentication_upgrade_ignores_at_most_one_late_pairing_failure() {
+        let mut peer = Peer::new();
+        peer.enable_pairing();
+        peer.stack().start(&Peer::ADDR, true);
+        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        peer.stack().central_connected();
+
+        // Supply the result of Just Works. A protected characteristic
+        // then asks for authentication, starting another pairing attempt.
+        peer.stack().ble_central_paired(true, 0, false);
+        assert!(peer.stack().secure(super::AUTHENTICATION));
+
+        // The first SMP Pairing Failed (Unspecified Reason) can belong
+        // to the old exchange. The second must end this attempt.
+        peer.stack().ble_smp_rx(&[5, 8]);
+        assert_eq!(peer.state.encryption().2, Some(PairingStage::Response));
+        assert_eq!(peer.state.failure(), (0, 0));
+        peer.stack().ble_smp_rx(&[5, 8]);
+        assert_eq!(peer.state.failure(), (6, 8));
+    }
 
     #[test]
     fn missing_key_restarts_pairing_on_the_next_connection() {
@@ -442,20 +504,20 @@ mod tests {
 
         let mut peer = Peer::new();
         peer.enable_pairing();
-        peer.state.remembered = Some(ble_peer {
+        peer.state.remembered = super::Peer {
             addr: ADDR,
-            addr_rand: 1,
-            bonded: 1,
+            random: true,
+            bonded: true,
             ltk: [0x5a; 16],
             ..INITIAL.peer
-        });
+        };
         assert!(!peer.stack().connect(&ADDR, true, true));
         peer.stack().start(&Peer::ADDR, true);
 
         // The same octets in a public address belong to a different peer.
         assert!(peer.stack().connect(&ADDR, false, true));
         assert_eq!(peer.events(), [Event::Link(0, 0, 1)]);
-        assert_eq!(peer.state.central.peer.bonded, 0);
+        assert!(!peer.state.central.peer.bonded);
         peer.stack().cancel();
 
         assert!(peer.stack().connect(&ADDR, true, true));
@@ -472,9 +534,9 @@ mod tests {
         );
 
         // The remote terminates the link because it no longer has the key.
-        peer.rx(&[3, 2, 2, BLE_ERR_PIN_KEY_MISSING as u8]);
+        peer.rx(&[3, 2, 2, BLE_ERR_PIN_KEY_MISSING]);
         peer.stack().event_end(0, true);
-        assert_eq!(u32::from(peer.state.failure().0), BLE_CF_KEY);
+        assert_eq!(peer.state.failure().0, Failure::Key as u8);
         assert_eq!(peer.state.encryption(), (false, None, None));
 
         assert!(peer.stack().connect(&ADDR, true, true));
