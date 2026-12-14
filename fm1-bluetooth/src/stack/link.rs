@@ -2,7 +2,7 @@
 //! Link layer state, control procedures, and the transmit and receive paths.
 
 use super::baseband::{ble_hw_adv, ble_hw_conn, ble_hw_conn_upd};
-use super::crypto::{ble_aes128, ble_ccm, ble_ccm_decrypt, ble_ccm_encrypt};
+use super::crypto::{BleSession, ble_aes128};
 use super::host::{
     ble_host_audio, ble_host_connected, ble_host_disconnected, ble_host_event, ble_host_ltk,
     ble_host_rx,
@@ -83,7 +83,6 @@ pub(super) const BLE_ERR_PIN_KEY_MISSING: u32 = 6;
 const BLE_ERR_UNKNOWN_CMD: u32 = 1;
 pub(super) const LL_ADV: u32 = 1;
 
-#[derive(Copy, Clone)]
 #[repr(C)]
 pub(super) struct LinkState {
     pub(super) state: u8,
@@ -139,9 +138,8 @@ pub(super) struct LinkState {
     pub(super) enc_rx: u8,
     pub(super) enc_tx: u8,
     pub(super) tx_paused: u8,
-    pub(super) ccm_rx: ble_ccm,
-    pub(super) ccm_tx: ble_ccm,
-    pub(super) rxbuf: [u8; 255],
+    pub(super) session: Option<BleSession>,
+    pub(super) rxbuf: [u8; 251],
 }
 const P_TERM: u32 = 3;
 pub(super) const LL_CONN: u32 = 2;
@@ -228,21 +226,8 @@ const EMPTY: LinkState = LinkState {
     enc_rx: 0,
     enc_tx: 0,
     tx_paused: 0,
-    ccm_rx: ble_ccm {
-        key: [0; 16],
-        iv: [0; 8],
-        ctr: 0,
-        ctr_hi: 0,
-        dir: 0,
-    },
-    ccm_tx: ble_ccm {
-        key: [0; 16],
-        iv: [0; 8],
-        ctr: 0,
-        ctr_hi: 0,
-        dir: 0,
-    },
-    rxbuf: [0; 255],
+    session: None,
+    rxbuf: [0; 251],
 };
 
 pub(super) unsafe fn ble_ll_init(addr: &[u8; 6], addr_random: u8) {
@@ -327,6 +312,7 @@ pub(super) unsafe fn ble_ll_encryption_support() -> Option<bool> {
 pub(super) unsafe fn ll_close_by(reason: u8, by: u8) {
     ble_hw_time_us();
     ble_hw_conn_stop();
+    bll.session = None;
     bll.state = LL_OFF as u8;
     ble_host_disconnected(reason);
     ll_idle();
@@ -589,7 +575,11 @@ pub(super) unsafe fn ble_ll_hw_tx(pdu: &mut [u8; 257]) -> u16 {
     }
     if bll.enc_tx != 0 {
         n += 4;
-        if !ble_ccm_encrypt(&mut *(&raw mut bll.ccm_tx), pdu[0], &mut pdu[2..2 + n]) {
+        let session = &mut *(&raw mut bll.session);
+        if !session
+            .as_mut()
+            .is_some_and(|s| s.encrypt(pdu[0], &mut pdu[2..2 + n]))
+        {
             return 0;
         }
     }
@@ -870,8 +860,8 @@ pub(super) unsafe fn ll_rx_ctrl(p: &[u8]) {
             skd[8..].copy_from_slice(&response[..8]);
             skd.reverse();
             ltk.reverse();
-            bll.ccm_rx.key = ble_aes128(&ltk, &skd);
-            bll.ccm_rx.iv = [
+            let key = ble_aes128(&ltk, &skd);
+            let iv = [
                 p[19],
                 p[20],
                 p[21],
@@ -881,11 +871,7 @@ pub(super) unsafe fn ll_rx_ctrl(p: &[u8]) {
                 response[10],
                 response[11],
             ];
-            bll.ccm_rx.ctr = 0;
-            bll.ccm_rx.ctr_hi = 0;
-            bll.ccm_tx = bll.ccm_rx;
-            bll.ccm_rx.dir = 1;
-            bll.ccm_tx.dir = 0;
+            bll.session = Some(BleSession::new(&key, iv, false));
             ll_ctrl(LL_START_ENC_REQ as u8, &[]);
             bll.enc_rx = 1;
             bll.rproc = P_ENC as u8;
@@ -925,13 +911,16 @@ pub(super) unsafe fn ble_ll_hw_rx(pdu: &[u8]) {
         // The radio owns the input buffer. Only the receive path borrows
         // this scratch space, and it consumes the plaintext synchronously.
         let rxbuf = &mut *(&raw mut bll.rxbuf);
-        let packet = &mut rxbuf[..payload.len()];
-        packet.copy_from_slice(payload);
-        if !ble_ccm_decrypt(&mut *(&raw mut bll.ccm_rx), header, packet) {
+        let plaintext = &mut rxbuf[..payload.len().saturating_sub(4)];
+        let session = &mut *(&raw mut bll.session);
+        if !session
+            .as_mut()
+            .is_some_and(|s| s.decrypt(header, payload, plaintext))
+        {
             ll_close(BLE_ERR_MIC_FAILURE as u8);
             return;
         }
-        payload = &packet[..packet.len() - 4];
+        payload = plaintext;
     }
     if payload.len() > 251 {
         return;

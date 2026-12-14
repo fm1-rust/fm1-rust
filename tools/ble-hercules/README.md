@@ -11,6 +11,13 @@ directory containing its LLVM tools. From the repository root, run
 `./tools/ble-hercules/build.sh`. The app-only image is
 `tools/ble-hercules/target/firmware/ble-hercules.fwsc`.
 
+The firmware build selects the single-block software backend for `aes`
+with `cpubits="16"`. This controls how many blocks the software backend
+processes together. On pi32v2 it avoids a second implementation for
+parallel blocks and reduces peak interrupt stack use. The build script
+applies this setting only to `aes` in the monitor's firmware profile.
+Recheck stack use and timing when changing the backend or toolchain.
+
 For host tests, use a regular Rust toolchain and run
 `cargo test --locked --manifest-path tools/ble-hercules/Cargo.toml`.
 

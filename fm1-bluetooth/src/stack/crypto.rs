@@ -3,97 +3,115 @@
 
 #![forbid(unsafe_code)]
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub(super) struct ble_ccm {
-    pub(super) key: [u8; 16],
-    pub(super) iv: [u8; 8],
-    pub(super) ctr: u32,
-    pub(super) ctr_hi: u8,
-    pub(super) dir: u8,
+use aes::{Aes128Enc, cipher::BlockCipherEncrypt};
+use ccm::{
+    AeadInOut, Ccm, KeyInit, Nonce,
+    aead::inout::InOutBuf,
+    consts::{U4, U13},
+};
+
+// Bluetooth Core, Vol 6, Part E, section 1 fixes the MIC at four octets
+// and the nonce at 13 octets. CCM uses only the forward AES transform.
+type BleCipher = Ccm<Aes128Enc, U4, U13>;
+
+/// Both directions use one expanded session key and independent counters.
+pub(super) struct BleSession {
+    cipher: BleCipher,
+    tx: NonceState,
+    rx: NonceState,
 }
 
-static ble_sbox: [u8; 256] = [
-    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x1, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
-    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
-    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
-    0x4, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x5, 0x9a, 0x7, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
-    0x9, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
-    0x53, 0xd1, 0, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
-    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x2, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
-    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
-    0xcd, 0xc, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
-    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0xb, 0xdb,
-    0xe0, 0x32, 0x3a, 0xa, 0x49, 0x6, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
-    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x8,
-    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
-    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x3, 0xf6, 0xe, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
-    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
-    0x8c, 0xa1, 0x89, 0xd, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0xf, 0xb0, 0x54, 0xbb, 0x16,
-];
-
-/// Multiply a byte by x in the AES field. When the high bit is set,
-/// reduce x^8 modulo x^8 + x^4 + x^3 + x + 1 by XORing the low byte 0x1b.
-fn ble_xt(x: u8) -> u8 {
-    (x << 1) ^ ((x >> 7) * 0x1b)
-}
-
-/// AES-128 encryption (FIPS 197, sections 5.1 and 5.2). Both arguments
-/// use AES byte order. This port retains the original lookup-table S-box.
-pub(super) fn ble_aes128(key: &[u8; 16], input: &[u8; 16]) -> [u8; 16] {
-    let mut k = *key;
-    let mut rc = 1;
-    let mut s: [u8; 16] = core::array::from_fn(|i| input[i] ^ k[i]);
-
-    for round in 1..=10 {
-        // The state is column-major. Shifting row r left by r columns
-        // moves the byte from offset i + 4r (mod 16) to i. Substitute
-        // each source byte as we copy it into the shifted state.
-        let mut shifted = [0; 16];
-        for (i, byte) in shifted.iter_mut().enumerate() {
-            let row = i % 4;
-            *byte = ble_sbox[usize::from(s[(i + 4 * row) % 16])];
-        }
-
-        // MixColumns has first row [2, 3, 1, 1]. Its dot product is
-        // the column XOR plus a plus 2(a + b) in the AES field.
-        // Rotate the same expression for each subsequent row. Round
-        // ten omits MixColumns.
-        if round != 10 {
-            for [a, b, c, d] in shifted.as_chunks_mut::<4>().0 {
-                let x = *a ^ *b ^ *c ^ *d;
-                let first = *a;
-                *a ^= x ^ ble_xt(*a ^ *b);
-                *b ^= x ^ ble_xt(*b ^ *c);
-                *c ^= x ^ ble_xt(*c ^ *d);
-                *d ^= x ^ ble_xt(*d ^ first);
-            }
-        }
-
-        // Expand one round key at a time. Only the first word needs
-        // RotWord, SubWord, and the round constant. Each following
-        // word XORs its old value with the newly expanded previous word.
-        k[0] ^= ble_sbox[usize::from(k[13])] ^ rc;
-        k[1] ^= ble_sbox[usize::from(k[14])];
-        k[2] ^= ble_sbox[usize::from(k[15])];
-        k[3] ^= ble_sbox[usize::from(k[12])];
-        for i in 4..16 {
-            k[i] ^= k[i - 4];
-        }
-        rc = ble_xt(rc);
-
-        for i in 0..16 {
-            s[i] = shifted[i] ^ k[i];
+impl BleSession {
+    // Keep key expansion and packet protection out of the surrounding
+    // interrupt handler's stack frame. Each path needs its own scratch space.
+    #[inline(never)]
+    pub(super) fn new(key: &[u8; 16], iv: [u8; 8], central: bool) -> Self {
+        let tx = NonceState {
+            iv,
+            ctr: 0,
+            ctr_hi: 0,
+            dir: u8::from(central),
+        };
+        let rx = NonceState {
+            dir: u8::from(!central),
+            ..tx
+        };
+        Self {
+            cipher: BleCipher::new(key.into()),
+            tx,
+            rx,
         }
     }
-    s
+
+    /// The link-layer length includes the four-byte MIC. Empty data PDUs
+    /// bypass encryption, so an encrypted packet has at least five bytes.
+    #[inline(never)]
+    pub(super) fn encrypt(&mut self, hdr: u8, packet: &mut [u8]) -> bool {
+        if !(5..=255).contains(&packet.len()) {
+            return false;
+        }
+
+        // Encrypt directly in the transmit buffer and append the detached MIC.
+        let (payload, mic) = packet.split_at_mut(packet.len() - 4);
+        let Ok(tag) =
+            self.cipher
+                .encrypt_inout_detached(&self.tx.nonce(), &aad(hdr), payload.into())
+        else {
+            return false;
+        };
+        mic.copy_from_slice(&tag);
+        self.tx.step();
+        true
+    }
+
+    /// Decrypt into a buffer exactly the size of the plaintext. Advance the
+    /// counter and release the plaintext to the caller only on a valid MIC.
+    #[inline(never)]
+    pub(super) fn decrypt(&mut self, hdr: u8, packet: &[u8], output: &mut [u8]) -> bool {
+        // The four-octet MIC leaves at most 255 - 4 = 251 octets of data.
+        let Some((payload, mic)) = packet.split_last_chunk::<4>() else {
+            return false;
+        };
+        if !(1..=251).contains(&payload.len()) {
+            return false;
+        }
+
+        // Separate input and output preserve the radio's packet when CCM
+        // clears the unauthenticated plaintext on a MIC failure.
+        let Ok(buffer) = InOutBuf::new(payload, output) else {
+            return false;
+        };
+        if self
+            .cipher
+            .decrypt_inout_detached(&self.rx.nonce(), &aad(hdr), buffer, mic.into())
+            .is_err()
+        {
+            return false;
+        }
+        self.rx.step();
+        true
+    }
 }
 
-impl ble_ccm {
-    /// Bluetooth Core, Vol 6, Part E, section 1. The direction occupies
-    /// the top bit of the little-endian 39-bit packet counter field.
-    fn nonce(&self) -> [u8; 13] {
-        let mut nonce = [0; 13];
+struct NonceState {
+    iv: [u8; 8],
+    ctr: u32,
+    ctr_hi: u8,
+    dir: u8,
+}
+
+/// Encrypt one block in AES byte order (FIPS 197, section 5.1).
+pub(super) fn ble_aes128(key: &[u8; 16], input: &[u8; 16]) -> [u8; 16] {
+    let mut block = *input;
+    Aes128Enc::new(key.into()).encrypt_block((&mut block).into());
+    block
+}
+
+impl NonceState {
+    /// The packet counter occupies 39 bits in little-endian order. The
+    /// direction bit completes the fifth octet, followed by the shared IV.
+    fn nonce(&self) -> Nonce<U13> {
+        let mut nonce = Nonce::default();
         nonce[..4].copy_from_slice(&self.ctr.to_le_bytes());
         nonce[4] = (self.ctr_hi & 0x7f) | (self.dir << 7);
         nonce[5..].copy_from_slice(&self.iv);
@@ -106,81 +124,12 @@ impl ble_ccm {
             self.ctr_hi = self.ctr_hi.wrapping_add(1) & 0x7f;
         }
     }
-
-    // Both the authentication block and the counter blocks have a
-    // two-octet big-endian suffix (RFC 3610, sections 2.2 and 2.3).
-    fn block(&self, flags: u8, tail: u16) -> [u8; 16] {
-        let mut b = [0; 16];
-        b[0] = flags;
-        b[1..14].copy_from_slice(&self.nonce());
-        b[14..].copy_from_slice(&tail.to_be_bytes());
-        b
-    }
-
-    fn mic(&self, hdr: u8, payload: &[u8]) -> [u8; 4] {
-        // The first block authenticates the payload length. Bit 6
-        // indicates associated data, bits 5..3 encode (4 - 2) / 2 for
-        // a four-byte MIC, and bits 2..0 encode 2 - 1 for the suffix.
-        let mut x = ble_aes128(&self.key, &self.block(0x49, payload.len() as u16));
-
-        // The associated data is one header byte preceded by the
-        // length 0x0001. The sequence and More Data bits can change
-        // on retransmission, so mask those three bits before CBC-MAC.
-        x[1] ^= 1;
-        x[2] ^= hdr & 0xe3;
-        x = ble_aes128(&self.key, &x);
-
-        // Zero padding contributes nothing to the XOR of a short final
-        // block. Counter block zero masks the first four MAC octets.
-        for chunk in payload.chunks(16) {
-            for (byte, &input) in x.iter_mut().zip(chunk) {
-                *byte ^= input;
-            }
-            x = ble_aes128(&self.key, &x);
-        }
-        let mask = ble_aes128(&self.key, &self.block(1, 0));
-        core::array::from_fn(|i| x[i] ^ mask[i])
-    }
-
-    fn apply_ctr(&self, payload: &mut [u8]) {
-        // Payload encryption starts at counter one. The link-layer
-        // packet length bounds the number of blocks to at most 16.
-        for (i, chunk) in payload.chunks_mut(16).enumerate() {
-            let stream = ble_aes128(&self.key, &self.block(1, i as u16 + 1));
-            for (byte, mask) in chunk.iter_mut().zip(stream) {
-                *byte ^= mask;
-            }
-        }
-    }
 }
 
-/// The link-layer length includes the four-byte MIC. Empty data PDUs
-/// bypass encryption, so an encrypted packet has at least five bytes.
-pub(super) fn ble_ccm_encrypt(c: &mut ble_ccm, hdr: u8, packet: &mut [u8]) -> bool {
-    if !(5..=255).contains(&packet.len()) {
-        return false;
-    }
-    let (payload, mic) = packet.split_at_mut(packet.len() - 4);
-    mic.copy_from_slice(&c.mic(hdr, payload));
-    c.apply_ctr(payload);
-    c.step();
-    true
-}
-
-/// Authenticate before advancing the packet counter. Applying the same
-/// counter stream twice restores the ciphertext when verification fails.
-pub(super) fn ble_ccm_decrypt(c: &mut ble_ccm, hdr: u8, packet: &mut [u8]) -> bool {
-    if !(5..=255).contains(&packet.len()) {
-        return false;
-    }
-    let (payload, mic) = packet.split_at_mut(packet.len() - 4);
-    c.apply_ctr(payload);
-    if c.mic(hdr, payload) != mic[..] {
-        c.apply_ctr(payload);
-        return false;
-    }
-    c.step();
-    true
+/// Only the first header byte is associated data. Clear NESN, SN, and MD
+/// (bits 2 to 4) because they can change when a packet is retransmitted.
+fn aad(hdr: u8) -> [u8; 1] {
+    [hdr & 0xe3]
 }
 
 // SMP encodes keys and data least significant octet first. Reverse
@@ -264,65 +213,87 @@ mod tests {
         assert_eq!(encrypt(ltk, skd), SESSION_KEY);
     }
 
-    fn sample(dir: u8, ctr: u32) -> ble_ccm {
-        ble_ccm {
-            key: SESSION_KEY.to_be_bytes(),
-            // The nonce uses IVm followed by IVs, each least significant octet first.
-            iv: [0x24, 0xab, 0xdc, 0xba, 0xbe, 0xba, 0xaf, 0xde],
-            ctr,
-            ctr_hi: 0,
-            dir,
-        }
+    fn sample(central: bool, ctr: u32) -> BleSession {
+        // The nonce uses IVm followed by IVs, each least significant octet first.
+        let iv = [0x24, 0xab, 0xdc, 0xba, 0xbe, 0xba, 0xaf, 0xde];
+        let mut session = BleSession::new(&SESSION_KEY.to_be_bytes(), iv, central);
+        session.rx.ctr = ctr;
+        session.tx.ctr = ctr;
+        session
     }
 
     #[test]
     fn ccm_accepts_the_central_start_response_only_when_complete() {
-        let mut rx = sample(1, 0);
+        let mut peripheral = sample(false, 0);
         let encrypted = [0x9f, 0xcd, 0xa7, 0xf4, 0x48];
-        let mut packet = encrypted;
+        let mut output = [0xa5; 1];
 
         // LL_START_ENC_RSP carries one opcode and a four-octet MIC.
         for len in 0..5 {
-            assert!(!ble_ccm_decrypt(&mut rx, 0x0f, &mut packet[..len]));
-            assert_eq!(packet, encrypted);
-            assert_eq!(rx.ctr, 0);
+            assert!(!peripheral.decrypt(0x0f, &encrypted[..len], &mut output));
+            assert_eq!(output, [0xa5]);
+            assert_eq!(peripheral.rx.ctr, 0);
         }
-        assert!(ble_ccm_decrypt(&mut rx, 0x0f, &mut packet));
-        assert_eq!(packet[0], 0x06);
-        assert_eq!(rx.ctr, 1);
+        assert!(peripheral.decrypt(0x0f, &encrypted, &mut output));
+        assert_eq!(output, [0x06]);
+        assert_eq!(peripheral.rx.ctr, 1);
     }
 
     #[test]
     fn ccm_authenticates_the_peripheral_data_packet() {
-        let mut tx = sample(0, 1);
-        let mut rx = tx;
+        let mut peripheral = sample(false, 1);
+        let mut central = sample(true, 1);
         let payload = b"\x17\x0076543210ABCDEFGHIJKLMNOPQ";
         let mut packet = [0; 31];
         packet[..27].copy_from_slice(payload);
-        assert!(ble_ccm_encrypt(&mut tx, 0x06, &mut packet));
+        assert!(peripheral.encrypt(0x06, &mut packet));
         let expected = [
             0xf3, 0x88, 0x81, 0xe7, 0xbd, 0x94, 0xc9, 0xc3, 0x69, 0xb9, 0xa6, 0x68, 0x46, 0xdd,
             0x47, 0x86, 0xaa, 0x8c, 0x39, 0xce, 0x54, 0x0d, 0x0d, 0xae, 0x3a, 0xdc, 0xdf, 0x89,
             0xb9, 0x60, 0x88,
         ];
         assert_eq!(packet, expected);
-        assert_eq!(tx.ctr, 2);
+        assert_eq!(peripheral.tx.ctr, 2);
 
         // A change to the ciphertext, MIC, or LLID must leave the received
-        // bytes and packet counter intact so the original can still arrive.
+        // bytes and packet counter intact and clear the rejected plaintext.
         for (index, mask, header) in [(3, 0x10, 0x06), (30, 1, 0x06), (0, 0, 0x07)] {
             let mut changed = packet;
             changed[index] ^= mask;
             let before = changed;
-            assert!(!ble_ccm_decrypt(&mut rx, header, &mut changed));
+            let mut output = [0xa5; 27];
+            assert!(!central.decrypt(header, &changed, &mut output));
             assert_eq!(changed, before);
-            assert_eq!((rx.ctr_hi, rx.ctr), (0, 1));
+            assert_eq!(output, [0; 27]);
+            assert_eq!((central.rx.ctr_hi, central.rx.ctr), (0, 1));
         }
 
         // The link layer masks NESN, SN, and MD (bits 2 to 4) before authentication.
-        assert!(ble_ccm_decrypt(&mut rx, 0x06 ^ 0x1c, &mut packet));
-        assert_eq!(&packet[..27], payload);
-        assert_eq!(rx.ctr, 2);
+        let mut output = [0; 27];
+        assert!(central.decrypt(0x06 ^ 0x1c, &packet, &mut output));
+        assert_eq!(&output, payload);
+        assert_eq!(central.rx.ctr, 2);
+    }
+
+    #[test]
+    fn directions_have_independent_counters_for_the_same_key() {
+        let mut central = sample(true, 0);
+        let mut peripheral = sample(false, 0);
+        let mut request = [6, 0, 0, 0, 0];
+        let mut reply = request;
+        assert!(central.encrypt(3, &mut request));
+        assert!(peripheral.encrypt(3, &mut reply));
+        assert_ne!(request, reply);
+        assert_eq!((central.tx.ctr, central.rx.ctr), (1, 0));
+        assert_eq!((peripheral.tx.ctr, peripheral.rx.ctr), (1, 0));
+
+        let mut plaintext = [0];
+        assert!(peripheral.decrypt(3, &request, &mut plaintext));
+        assert_eq!(plaintext, [6]);
+        assert!(central.decrypt(3, &reply, &mut plaintext));
+        assert_eq!(plaintext, [6]);
+        assert_eq!((central.tx.ctr, central.rx.ctr), (1, 1));
+        assert_eq!((peripheral.tx.ctr, peripheral.rx.ctr), (1, 1));
     }
 
     #[test]
@@ -332,31 +303,50 @@ mod tests {
             *byte = value;
         }
         for n in 1..=251 {
-            let mut tx = sample(0, u32::MAX);
-            tx.ctr_hi = 0x12;
-            let mut rx = tx;
+            let mut peripheral = sample(false, u32::MAX);
+            peripheral.tx.ctr_hi = 0x12;
+            let mut central = sample(true, u32::MAX);
+            central.rx.ctr_hi = 0x12;
             let mut packet = original;
 
-            // The last four octets are reserved for the MIC in both directions.
+            // The transmitted frame includes the MIC. Only the plaintext
+            // belongs in the receive buffer, even for the largest data PDU.
             let frame = &mut packet[..n + 4];
-            assert!(ble_ccm_encrypt(&mut tx, 0x02, frame), "length {n}");
-            assert!(ble_ccm_decrypt(&mut rx, 0x02, frame), "length {n}");
+            assert!(peripheral.encrypt(0x02, frame), "length {n}");
+            let mut output = [0xa5; 251];
+            assert!(central.decrypt(0x02, frame, &mut output[..n]), "length {n}");
             assert_eq!(packet[n + 4..], original[n + 4..]);
-            assert_eq!(packet[..n], original[..n]);
-            assert_eq!((tx.ctr_hi, tx.ctr), (0x13, 0));
-            assert_eq!((rx.ctr_hi, rx.ctr), (0x13, 0));
+            assert_eq!(output[..n], original[..n]);
+            assert_eq!(output[n..], [0xa5; 251][n..]);
+            assert_eq!((peripheral.tx.ctr_hi, peripheral.tx.ctr), (0x13, 0));
+            assert_eq!((central.rx.ctr_hi, central.rx.ctr), (0x13, 0));
         }
     }
 
     #[test]
     fn ccm_invalid_lengths_leave_packet_and_counters_intact() {
-        let mut state = sample(1, 123);
+        let mut state = sample(true, 123);
         let mut packet = [0xa5; 256];
         for len in [0, 1, 2, 3, 4, 256] {
-            assert!(!ble_ccm_encrypt(&mut state, 0x02, &mut packet[..len]));
-            assert!(!ble_ccm_decrypt(&mut state, 0x02, &mut packet[..len]));
-            assert_eq!((state.ctr_hi, state.ctr), (0, 123));
+            assert!(!state.encrypt(0x02, &mut packet[..len]));
+            let mut output = [0xa5; 252];
+            assert!(!state.decrypt(0x02, &packet[..len], &mut output[..len.saturating_sub(4)]));
+            assert_eq!(output, [0xa5; 252]);
+            assert_eq!((state.rx.ctr_hi, state.rx.ctr), (0, 123));
+            assert_eq!((state.tx.ctr_hi, state.tx.ctr), (0, 123));
             assert_eq!(packet, [0xa5; 256]);
+        }
+    }
+
+    #[test]
+    fn ccm_requires_exact_plaintext_space() {
+        let mut peripheral = sample(false, 0);
+        let encrypted = [0x9f, 0xcd, 0xa7, 0xf4, 0x48];
+        let mut output = [0xa5; 2];
+        for len in [0, 2] {
+            assert!(!peripheral.decrypt(0x0f, &encrypted, &mut output[..len]));
+            assert_eq!(peripheral.rx.ctr, 0);
+            assert_eq!(output, [0xa5; 2]);
         }
     }
 

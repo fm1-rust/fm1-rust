@@ -3,7 +3,7 @@
 
 use super::baseband::{ble_hw_conn, ble_hw_conn_upd, ble_hw_init};
 use super::central::ble_host_enc_failed;
-use super::crypto::ble_aes128;
+use super::crypto::{BleSession, ble_aes128};
 use super::host::ble_host_connected;
 use super::link::{
     BLE_ERR_INVALID_LL_PARAMS, BLE_ERR_UNSPECIFIED, BLE_ERR_UNSUPP_REMOTE, LL_ADV, LL_CONN,
@@ -316,19 +316,14 @@ unsafe fn llc_enc_rsp(packet: &[u8]) {
     skd.reverse();
     let mut ltk = llc.ltk;
     ltk.reverse();
-    bll.ccm_tx.key = ble_aes128(&ltk, &skd);
+    let key = ble_aes128(&ltk, &skd);
 
     // The IV retains wire order. Both directions start at counter zero
     // and use different direction bits in their CCM nonces.
     let mut iv = [0; 8];
     iv[..4].copy_from_slice(&{ llc.ivm });
     iv[4..].copy_from_slice(&packet[9..13]);
-    bll.ccm_tx.iv = iv;
-    bll.ccm_tx.ctr = 0;
-    bll.ccm_tx.ctr_hi = 0;
-    bll.ccm_rx = bll.ccm_tx;
-    bll.ccm_tx.dir = 1;
-    bll.ccm_rx.dir = 0;
+    bll.session = Some(BleSession::new(&key, iv, true));
 }
 
 unsafe fn llc_enc_failed(err: u8) {

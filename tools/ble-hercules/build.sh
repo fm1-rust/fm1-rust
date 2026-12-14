@@ -10,7 +10,11 @@ export PATH="$PI32V2_BIN:$PATH"
 export CARGO_TARGET_PI32V2_NONE_LINKER="$bsp/scripts/pi32v2-ld.sh"
 export CARGO_BUILD_RUSTFLAGS="${CARGO_BUILD_RUSTFLAGS:-} -Dwarnings"
 export RUSTFLAGS="$CARGO_BUILD_RUSTFLAGS -Dlinker-messages -C link-arg=-Tfm1.ld -C link-arg=-Tfm1-xip-ram.x"
+# Keep the software AES backend to a single block to reduce IRQ stack use.
+# Scope the implementation choice to aes in this firmware profile.
 cargo build --locked --profile firmware --target-dir target \
+    -Zprofile-rustflags \
+    --config "profile.firmware.package.aes.rustflags=['--cfg','cpubits=\"16\"']" \
     --target "$bsp/targets/pi32v2-none.json" -Zjson-target-spec \
     -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem "$@"
 mkdir -p target/firmware
