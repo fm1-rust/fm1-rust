@@ -1,4 +1,5 @@
 use super::{BleMidi, Link, Pairing};
+use crate::midi::MIDI_SERVICE;
 use heapless::Vec;
 
 /// Address from a scan report. A private address can change between scans.
@@ -23,8 +24,6 @@ pub struct Report {
     /// The BLE MIDI UUID was in a service list in this report.
     pub midi: bool,
 }
-
-const MIDI: [u8; 16] = 0x03b80e5aede84b33_a7516ce34ec4c700_u128.to_le_bytes();
 
 impl Report {
     fn parse(pdu: &[u8]) -> Option<Self> {
@@ -52,7 +51,7 @@ impl Report {
             let (field, tail) = rest.split_at_checked(usize::from(len))?;
             let (&kind, data) = field.split_first()?;
             match kind {
-                6 | 7 => report.midi |= data.as_chunks::<16>().0.contains(&MIDI),
+                6 | 7 => report.midi |= data.as_chunks::<16>().0.contains(&MIDI_SERVICE),
                 8 if report.name.is_empty() => report.name = Vec::from_slice(data).ok()?,
                 9 => report.name = Vec::from_slice(data).ok()?,
                 _ => {}
@@ -163,7 +162,7 @@ mod tests {
     fn name_and_uuid_can_arrive_separately() {
         let mut adv = [0; 26];
         adv[..10].copy_from_slice(&[0x40, 24, 1, 2, 3, 4, 5, 6, 17, 7]);
-        adv[10..].copy_from_slice(&MIDI);
+        adv[10..].copy_from_slice(&MIDI_SERVICE);
         let name = b"\x44\x1b\x01\x02\x03\x04\x05\x06\x14\x09Generic MIDI Device";
         let adv = Report::parse(&adv).expect("advertisement");
         let response = Report::parse(name).expect("scan response");

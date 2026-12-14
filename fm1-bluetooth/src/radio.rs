@@ -65,7 +65,8 @@ pub trait Radio {
 
     /// Peek at the next outgoing USB-MIDI event and its local time in ms.
     ///
-    /// Pack the four bytes with [`u32::from_le_bytes`]. Keep the event at
+    /// Pack a cable-zero [`crate::EventPacket`] with [`u32::from_le_bytes`].
+    /// Use CIN 5 for Tune Request. Keep the event at
     /// the head of the queue until [`Self::midi_pop`] removes it.
     fn midi_peek(&self) -> Option<(u32, u32)>;
 

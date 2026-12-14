@@ -1,6 +1,6 @@
 //! BLE MIDI endpoints for the FM-1 board's WL82 radio.
 
-use crate::PairingStage;
+use crate::{EventPacket, PairingStage, Received};
 use fm1::bluetooth::BluetoothPort;
 pub use fm1::bluetooth::StartError;
 
@@ -10,9 +10,6 @@ mod queues;
 
 pub use central::{Failure, MidiCentral, Peer, Report};
 use queues::Queues;
-
-/// A four-byte USB-MIDI event packet. The radio uses cable zero.
-pub type EventPacket = [u8; 4];
 
 /// LE Legacy Pairing policy for the lifetime of the radio.
 ///
@@ -44,17 +41,6 @@ pub enum Link {
     Connected,
     /// MIDI notifications are enabled. Both directions are ready.
     Ready,
-}
-
-/// An incoming MIDI message with the sender's 13-bit millisecond timestamps.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Received {
-    /// A USB-MIDI event packet on cable zero.
-    pub packet: EventPacket,
-    /// Sender time of this event, modulo 8192 ms.
-    pub timestamp_ms: u16,
-    /// Sender time of the final event in this BLE packet, modulo 8192 ms.
-    pub last_timestamp_ms: u16,
 }
 
 /// A packet could not be queued. The caller retains the original event.

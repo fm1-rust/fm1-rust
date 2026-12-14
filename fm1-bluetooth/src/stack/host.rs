@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! GAP, L2CAP reassembly, signalling, and dispatch to ATT and SMP.
 
-use super::midi::MIDI_SERVICE;
+use crate::midi::MIDI_SERVICE;
 
 pub(super) const L2CAP_CID_ATT: u16 = 4;
 const L2CAP_CID_SIG: u16 = 5;

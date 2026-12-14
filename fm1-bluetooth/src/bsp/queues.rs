@@ -77,32 +77,13 @@ impl Queues {
         if self.link != Link::Ready {
             return Err(SendError::NotReady);
         }
-        let next = sysex_after(packet, self.sysex).ok_or(SendError::InvalidPacket)?;
+        let next = crate::midi::sysex_after(packet, self.sysex).ok_or(SendError::InvalidPacket)?;
         let [lo, hi, ..] = timestamp_ms.to_le_bytes();
         self.tx
             .push_back((packet, u16::from_le_bytes([lo, hi & 31])))
             .map_err(|_| SendError::Full)?;
         self.sysex = next;
         Ok(())
-    }
-}
-
-// Validate at enqueue time. Otherwise the encoder silently consumes
-// malformed events. Real-time bytes may interrupt any SysEx fragment.
-fn sysex_after([cin, a, b, c]: EventPacket, open: bool) -> Option<bool> {
-    let start = a == 0xf0 || (open && a < 0x80);
-    match cin {
-        0x2 if matches!(a, 0xf1 | 0xf3) && b < 0x80 => Some(false),
-        0x3 if a == 0xf2 && (b | c) < 0x80 => Some(false),
-        0x4 if start && (b | c) < 0x80 => Some(true),
-        0x5 if a == 0xf6 || (open && a == 0xf7) => Some(false),
-        0x6 if start && b == 0xf7 => Some(false),
-        0x7 if start && b < 0x80 && c == 0xf7 => Some(false),
-        0x8..=0xe if a >> 4 == cin && b < 0x80 && (matches!(cin, 0xc | 0xd) || c < 0x80) => {
-            Some(false)
-        }
-        0xf if a >= 0xf8 => Some(open),
-        _ => None,
     }
 }
 

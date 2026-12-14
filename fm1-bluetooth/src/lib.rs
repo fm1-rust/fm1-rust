@@ -17,8 +17,10 @@ mod bsp;
 #[cfg(feature = "fm1")]
 pub use bsp::*;
 
+pub mod midi;
 mod radio;
 mod stack;
 
+pub use midi::{EventPacket, Received};
 pub use radio::{Connection, ConnectionUpdate, Radio};
 pub use stack::{PairingStage, Session, Stack};

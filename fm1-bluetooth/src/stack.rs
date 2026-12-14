@@ -13,7 +13,6 @@ mod gatt;
 mod host;
 mod initiator;
 mod link;
-mod midi;
 mod prim;
 mod scan;
 mod security;

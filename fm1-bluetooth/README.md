@@ -36,6 +36,25 @@ LE Legacy Pairing on request or when discovery requires it.
 discovery when both peers support it. All three policies allow open
 links. Check `encrypted()` on the MIDI endpoint for the current state.
 
+## Using the MIDI codec with another host
+
+`fm1_bluetooth::midi` works with `default-features = false`. It reads
+and writes the I/O characteristic value, without ATT headers. Use
+`MIDI_SERVICE` and `MIDI_IO` for discovery. Both UUIDs use wire order.
+
+Keep one `Encoder` and one `Decoder` per link. For each write or
+notification, call `Encoder::begin` with a buffer sized to the ATT MTU
+minus three bytes for the opcode and handle. Append cable-zero USB-MIDI
+events with `Packet::add`. If an event returns `Encode::Deferred`, send
+the current value from `Packet::as_bytes` and retry that event in a fresh
+packet. Six bytes suffice to encode any one supported event.
+
+Pass incoming values to `Decoder::decode`. Its callback receives each
+event with its sender timestamp and the packet's final timestamp, both
+in milliseconds modulo 8192. Running status ends at a packet boundary.
+Only System Exclusive messages may span packets. The [module example]
+shows a two-note packet that crosses the timestamp wrap.
+
 ## Protocol stack
 
 Set `default-features = false` on the `fm1-bluetooth` dependency to use the
@@ -60,7 +79,7 @@ cargo test -p fm1-bluetooth --all-features --locked
 cargo test -p fm1-bluetooth --no-default-features --locked
 ```
 
-Tests live beside the code they exercise in `src/stack/`. Each peer in
+Tests live beside the code they exercise in `src/stack/` and `src/midi/`. Each peer in
 `simulation.rs` has its own simulated radio, clock, and queues. One test
 pairs a central and a peripheral, subscribes to MIDI notifications, and
 exchanges encrypted MIDI in both directions. It then corrupts a message
@@ -107,6 +126,7 @@ their attribution and license terms.
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
 [bsp]: ../fm1/README.md#bluetooth-le-radio
+[module example]: src/midi.rs
 [monitor]: ../tools/ble-hercules/README.md
 [radio]: ../fm1/README.md#bluetooth-sources
 [ble]: https://github.com/charlesvestal/fm1-base/tree/a62027dd80f663e1bec8e22662c8343872d76cb8/bt/ble

@@ -9,7 +9,7 @@
 use super::att::MAX_MTU;
 use super::central::Failure;
 use super::host::L2CAP_CID_ATT;
-use super::midi::{MIDI_IO, MIDI_SERVICE};
+use crate::midi::{MIDI_IO, MIDI_SERVICE};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
