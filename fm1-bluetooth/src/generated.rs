@@ -19485,3 +19485,6 @@ pub unsafe extern "C" fn fm1_ble_passkey() -> uint32_t {
     hold_radio(0 as ::core::ffi::c_int);
     return passkey;
 }
+
+#[cfg(test)]
+mod tests;
