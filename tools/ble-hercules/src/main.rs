@@ -3,9 +3,6 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
-use ble_hercules::{
-    BluetoothPort, Failure, Link, MidiCentral, PairingStage, ReceiveError, StartError,
-};
 use core::fmt::Write;
 use fm1::display::graphics::embedded_graphics::{
     mono_font::{MonoTextStyleBuilder, ascii::FONT_9X18_BOLD},
@@ -17,6 +14,9 @@ use fm1::{
     Board,
     display::{SpiClock, graphics::MipidsiDisplay},
     enter_download_mode, entry,
+};
+use fm1_bluetooth::{
+    BluetoothExt, Failure, Link, MidiCentral, Pairing, PairingStage, ReceiveError, StartError,
 };
 use heapless::String;
 
@@ -192,6 +192,7 @@ fn line(lcd: &mut MipidsiDisplay, y: i32, text: &str, color: Rgb565) {
 }
 
 fn run(mut board: Board) -> ! {
+    let port = board.take_bluetooth();
     let mut lcd = board
         .display
         .init_mipidsi(SpiClock::Div1, &mut board.timers)
@@ -201,10 +202,16 @@ fn run(mut board: Board) -> ! {
     line(&mut lcd, 30, "DJControl Mix Ultra", Rgb565::WHITE);
     line(&mut lcd, 66, "STARTING RADIO", Rgb565::CYAN);
     line(&mut lcd, 210, "HOLD PLAY 2s TO EXIT", Rgb565::CYAN);
-    // SAFETY: Board startup has enabled TIMER4 on CPU0. This demo owns
-    // both radio interrupts and never starts CPU1 or writes flash.
-    let port = unsafe { BluetoothPort::from_reset() };
-    let mut radio = port.start_midi_central();
+    let pairing = if cfg!(feature = "proactive-pairing") {
+        Pairing::Proactive
+    } else if cfg!(feature = "pairing") {
+        Pairing::OnRequest
+    } else {
+        Pairing::Disabled
+    };
+    let mut radio = port
+        .ok_or(StartError::Unavailable)
+        .and_then(|port| port.start_midi_central(pairing));
     if let Err(error) = &radio {
         let message = match error {
             StartError::Calibration => "CALIBRATION FAILED",

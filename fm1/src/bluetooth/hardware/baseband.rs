@@ -3,39 +3,13 @@
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub(super) struct ble_hw_conn {
-    pub(super) aa: u32,
-    pub(super) crc_init: u32,
-    pub(super) win_size: u8,
-    pub(super) win_offset: u16,
-    pub(super) interval: u16,
-    pub(super) latency: u16,
-    pub(super) timeout: u16,
-    pub(super) chm: [u8; 5],
-    pub(super) hop: u8,
-    pub(super) sca: u8,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
 pub(super) struct ble_hw_adv {
-    pub(super) adv: *const u8,
+    pub(super) adv: [u8; 39],
     pub(super) adv_len: u8,
-    pub(super) scan_rsp: *const u8,
+    pub(super) scan_rsp: [u8; 39],
     pub(super) scan_rsp_len: u8,
     pub(super) interval: u16,
     pub(super) channels: u8,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub(super) struct ble_hw_conn_upd {
-    pub(super) win_size: u8,
-    pub(super) win_offset: u16,
-    pub(super) interval: u16,
-    pub(super) latency: u16,
-    pub(super) timeout: u16,
-    pub(super) instant: u16,
 }
 
 #[derive(Copy, Clone)]
@@ -122,25 +96,6 @@ pub(super) struct ble_bb_storage(pub(super) ble_bb_storage_Inner);
 #[repr(C)]
 pub(super) struct ble_bb_storage_Inner {
     pub(super) block: ble_bb,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub(super) struct ble_hw_scan {
-    pub(super) interval: u16,
-    pub(super) window: u16,
-    pub(super) active: u8,
-    pub(super) own_rand: u8,
-    pub(super) own: *const u8,
-}
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub(super) struct ble_hw_init {
-    pub(super) interval: u16,
-    pub(super) window: u16,
-    pub(super) cind: *const u8,
-    pub(super) conn: ble_hw_conn,
 }
 
 #[derive(Copy, Clone)]

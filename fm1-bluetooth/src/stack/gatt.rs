@@ -6,17 +6,9 @@
 //! send without restarting discovery. The parser borrows only the response
 //! and the client. It releases both before calling back into the stack.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-
-use super::att::{ble_att_midi_packet, ble_att_set_mtu};
-use super::central::{
-    BLE_CF_AUTH, BLE_CF_GATT, BLE_CF_NO_MIDI, ble_central_gattc_auth, ble_central_gattc_fail,
-    ble_central_gattc_ready,
-};
+use super::central::{BLE_CF_AUTH, BLE_CF_GATT, BLE_CF_NO_MIDI};
 use super::host::L2CAP_CID_ATT;
-use super::link::{ble_ll_encrypted, ble_ll_send};
 use super::midi::{MIDI_IO, MIDI_SERVICE};
-use super::radio::ble_hw_time_us;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -45,7 +37,7 @@ const ENCRYPTION: u8 = 0x0f;
 const KEY_SIZE: u8 = 0x0c;
 const AUTHENTICATION: u8 = 0x05;
 
-struct GattClient {
+pub(super) struct GattClient {
     state: State,
     waiting_for_security: bool,
     due: bool,
@@ -61,7 +53,7 @@ struct GattClient {
 }
 
 impl GattClient {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             state: State::Idle,
             waiting_for_security: false,
@@ -255,144 +247,121 @@ impl GattClient {
     }
 }
 
-// CPU0 serializes all access to this client. End each borrow before invoking
-// callbacks, since a callback may query or reset the current link.
-static mut CLIENT: GattClient = GattClient::new();
-
-unsafe fn send() {
-    // SAFETY: The caller owns the link. The transmit ring copies the request
-    // synchronously and the radio cannot modify CLIENT during the copy.
-    unsafe {
-        let client = &*(&raw const CLIENT);
-        CLIENT.due = ble_ll_send(L2CAP_CID_ATT as u16, &client.request[..client.len]) == 0;
-        if !CLIENT.due {
-            CLIENT.sent_at = ble_hw_time_us();
+impl<R: crate::Radio> super::Session<'_, R> {
+    fn gatt_send(&mut self) {
+        let client = &mut self.state.gatt;
+        client.due = self
+            .state
+            .link
+            .send(L2CAP_CID_ATT as u16, &client.request[..client.len])
+            == 0;
+        if !client.due {
+            client.sent_at = self.radio.time_us();
         }
     }
-}
 
-unsafe fn fail(why: u8, code: u8) {
-    // SAFETY: The caller owns the link. Publish the failure before notifying
-    // the central so callbacks observe the new state.
-    unsafe {
-        CLIENT.state = State::Failed;
-        ble_central_gattc_fail(why, code);
+    fn gatt_fail(&mut self, why: u8, code: u8) {
+        self.state.gatt.state = State::Failed;
+        self.ble_central_gattc_fail(why, code);
     }
-}
 
-pub(super) unsafe fn ble_gattc_reset() {
-    // SAFETY: The caller serializes the single client on CPU0.
-    unsafe { CLIENT = GattClient::new() };
-}
+    pub(super) fn ble_gattc_reset(&mut self) {
+        self.state.gatt = GattClient::new();
+    }
 
-pub(super) unsafe fn ble_gattc_start() {
-    // SAFETY: The caller has exclusive access to the newly established link.
-    unsafe {
+    pub(super) fn ble_gattc_start(&mut self) {
         let mut client = GattClient::new();
         client.state = State::Mtu;
         client.request[..3].copy_from_slice(&[0x02, 247, 0]);
         client.len = 3;
-        CLIENT = client;
-        send();
+        self.state.gatt = client;
+        self.gatt_send();
     }
-}
 
-pub(super) unsafe fn ble_gattc_retry() {
-    // SAFETY: The central owns the client during the security transition.
-    unsafe {
-        if CLIENT.waiting_for_security {
-            CLIENT.waiting_for_security = false;
-            send();
+    pub(super) fn ble_gattc_retry(&mut self) {
+        if self.state.gatt.waiting_for_security {
+            self.state.gatt.waiting_for_security = false;
+            self.gatt_send();
         }
     }
-}
 
-pub(super) unsafe fn ble_gattc_midi() -> u16 {
-    // SAFETY: The caller serializes the single client on CPU0.
-    unsafe {
-        if CLIENT.state == State::Ready {
-            CLIENT.value
+    pub(super) fn ble_gattc_midi(&self) -> u16 {
+        if self.state.gatt.state == State::Ready {
+            self.state.gatt.value
         } else {
             0
         }
     }
-}
 
-pub(super) unsafe fn ble_gattc_rx(pdu: &[u8]) -> bool {
-    let Some((&opcode, body)) = pdu.split_first() else {
-        return false;
-    };
+    pub(super) fn ble_gattc_rx(&mut self, pdu: &[u8]) -> bool {
+        let Some((&opcode, body)) = pdu.split_first() else {
+            return false;
+        };
 
-    if matches!(opcode, 0x1b | 0x1d) {
-        // SAFETY: The caller owns the link. Indications need confirmation
-        // even when the characteristic is unrelated to MIDI.
-        unsafe {
+        if matches!(opcode, 0x1b | 0x1d) {
+            // Confirm indications even for characteristics unrelated to MIDI.
             if opcode == 0x1d {
-                ble_ll_send(L2CAP_CID_ATT as u16, &[0x1e]);
+                self.ble_ll_send(L2CAP_CID_ATT as u16, &[0x1e]);
             }
             if let [a, b, value @ ..] = body
-                && CLIENT.state == State::Ready
-                && u16::from_le_bytes([*a, *b]) == CLIENT.value
+                && self.state.gatt.state == State::Ready
+                && u16::from_le_bytes([*a, *b]) == self.state.gatt.value
             {
-                ble_att_midi_packet(value);
+                self.ble_att_midi_packet(value);
             }
+            return true;
         }
-        return true;
-    }
 
-    // Leave requests and commands for our own ATT server.
-    if opcode & 1 == 0 || opcode > 0x19 {
-        return false;
-    }
+        // Leave requests and commands for our own ATT server.
+        if opcode & 1 == 0 || opcode > 0x19 {
+            return false;
+        }
 
-    // SAFETY: The caller owns the link. The parser releases CLIENT before
-    // any transition can call back into the stack.
-    let action = unsafe { (&mut *(&raw mut CLIENT)).response(opcode, body) };
-    // SAFETY: All stack calls below execute synchronously on the owning CPU.
-    unsafe {
-        match action {
+        match self.state.gatt.response(opcode, body) {
             Action::Send => {
                 if let &[0x03, a, b] = pdu {
-                    ble_att_set_mtu(u16::from_le_bytes([a, b]).max(23));
+                    self.ble_att_set_mtu(u16::from_le_bytes([a, b]).max(23));
                 }
-                send();
+                self.gatt_send();
             }
-            Action::Ready => ble_central_gattc_ready(),
-            Action::Fail(why, code) => fail(why, code),
+            Action::Ready => self.ble_central_gattc_ready(),
+            Action::Fail(why, code) => self.gatt_fail(why, code),
             Action::Authenticate(code) => {
-                if ble_central_gattc_auth(code) != 0 {
-                    CLIENT.waiting_for_security = true;
-                } else if code == ENCRYPTION && ble_ll_encrypted() != 0 && CLIENT.retries < 5 {
+                if self.ble_central_gattc_auth(code) != 0 {
+                    self.state.gatt.waiting_for_security = true;
+                } else if code == ENCRYPTION
+                    && self.state.encrypted()
+                    && self.state.gatt.retries < 5
+                {
                     // An encrypted link may become visible at the peer later.
                     // Reserve zero as the sentinel for no scheduled retry.
-                    CLIENT.retries += 1;
-                    CLIENT.retry_at = ble_hw_time_us().wrapping_add(700_000).max(1);
+                    self.state.gatt.retries += 1;
+                    self.state.gatt.retry_at = self.radio.time_us().wrapping_add(700_000).max(1);
                 } else {
-                    fail(BLE_CF_AUTH as u8, code);
+                    self.gatt_fail(BLE_CF_AUTH as u8, code);
                 }
             }
             Action::Wait => {}
         }
+        true
     }
-    true
-}
 
-pub(super) unsafe fn ble_gattc_event(now: u32) {
-    // SAFETY: The caller owns the link for this event. Elapsed and deadline
-    // comparisons wrap at the radio's 32-bit microsecond timer rollover.
-    unsafe {
-        if !(&*(&raw const CLIENT)).discovering() {
+    pub(super) fn ble_gattc_event(&mut self, now: u32) {
+        if !self.state.gatt.discovering() {
             return;
         }
-        if CLIENT.retry_at != 0 {
-            if now.wrapping_sub(CLIENT.retry_at) as i32 >= 0 {
-                CLIENT.retry_at = 0;
-                send();
+        // The radio's 32-bit microsecond timer can roll over while waiting.
+        if self.state.gatt.retry_at != 0 {
+            if now.wrapping_sub(self.state.gatt.retry_at) as i32 >= 0 {
+                self.state.gatt.retry_at = 0;
+                self.gatt_send();
             }
-        } else if CLIENT.due {
-            send();
-        } else if CLIENT.sent_at != 0 && now.wrapping_sub(CLIENT.sent_at) > 30_000_000 {
-            fail(BLE_CF_GATT as u8, 0xff);
+        } else if self.state.gatt.due {
+            self.gatt_send();
+        } else if self.state.gatt.sent_at != 0
+            && now.wrapping_sub(self.state.gatt.sent_at) > 30_000_000
+        {
+            self.gatt_fail(BLE_CF_GATT as u8, 0xff);
         }
     }
 }
@@ -405,16 +374,8 @@ mod tests {
 
     mod trouble;
 
-    use super::{ble_gattc_event, ble_hw_time_us};
-    use crate::stack::att::ble_att_event;
-    use crate::stack::central::{
-        BLE_CF_GATT, BLE_CF_NO_MIDI, ble_central_code, ble_central_connect, ble_central_fail,
-        ble_peer,
-    };
-    use crate::stack::host::ble_enable;
-    use crate::stack::initiator::ble_ll_hw_master_start;
-    use crate::stack::radio::{Event, Peer};
-    use crate::stack::scan::ble_ll_scan;
+    use crate::stack::central::{BLE_CF_GATT, BLE_CF_NO_MIDI};
+    use crate::stack::simulation::{Event, Peer};
 
     // L2CAP on the ATT and SMP fixed channels, respectively.
     const EXCHANGE_MTU: [u8; 9] = [2, 7, 3, 0, 4, 0, 0x02, 247, 0];
@@ -426,25 +387,10 @@ mod tests {
         if allow_pairing {
             peer.enable_pairing();
         }
-        let remote = ble_peer {
-            addr: [0x37, 0x37, 0x4b, 0x65, 0x79, 0xc4],
-            addr_rand: 1,
-            bonded: 0,
-            sec: 0,
-            ltk: [0; 16],
-            rand: [0; 8],
-            ediv: 0,
-        };
-
-        // SAFETY: The peer holds the stack lock. Connection setup copies
-        // the address and keys before the simulated radio starts the link.
-        unsafe {
-            ble_ll_scan(1);
-            ble_enable(1);
-            assert_eq!(ble_central_connect(&remote, prefer_encryption), 1);
-            ble_ll_hw_master_start();
-        }
-        assert_eq!(peer.events(), [Event::Link(1, 0, 0)]);
+        peer.stack().start(&Peer::ADDR, true);
+        assert!(peer.stack().connect(&Peer::REMOTE, true, prefer_encryption));
+        peer.stack().central_connected();
+        assert_eq!(peer.events(), [Event::Link(0, 0, 1), Event::Link(1, 0, 0)]);
         peer
     }
 
@@ -481,8 +427,7 @@ mod tests {
         peer.rx(&[2, 6, 2, 0, 6, 0, 5, 5]);
         peer.central_event(1);
         assert_eq!(peer.tx(), [3, 2, 2, 0x13]);
-        // SAFETY: The peer still holds the stack lock after link teardown.
-        assert_eq!(unsafe { ble_central_code() }, 5);
+        assert_eq!(peer.state.failure().1, 5);
     }
 
     #[test]
@@ -494,8 +439,7 @@ mod tests {
         assert!(peer.tx().is_empty());
         peer.rx(&ENCRYPTION_SUPPORTED);
         peer.central_event(28_000_001);
-        // SAFETY: The peer owns the stack and no interrupt can run.
-        assert_eq!(unsafe { ble_central_code() }, 0xff);
+        assert_eq!(peer.state.failure().1, 0xff);
         peer.central_event(1);
         assert_eq!(peer.tx(), [3, 2, 2, 0x13]);
     }
@@ -519,46 +463,34 @@ mod tests {
 
     #[test]
     fn encryption_support_is_independent_of_link_encryption() {
-        use crate::stack::link::{
-            ble_ll_encrypted, ble_ll_encryption_support, ble_ll_hw_event_end,
-        };
-
         for (features, supported) in [(0x00, false), (0x20, false), (0x21, true)] {
             let mut peer = connect();
-            // SAFETY: The simulated peer holds the stack lock until drop.
-            unsafe {
-                assert_eq!(ble_ll_encryption_support(), None);
-                // LL_FEATURE_RSP, including all eight feature octets.
-                peer.rx(&[3, 9, 9, features, 0, 0, 0, 0, 0, 0, 0]);
-                assert_eq!(ble_ll_encryption_support(), Some(supported));
-                assert_eq!(ble_ll_encrypted(), 0);
+            assert_eq!(peer.state.encryption().1, None);
+            // LL_FEATURE_RSP, including all eight feature octets.
+            peer.rx(&[3, 9, 9, features, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(peer.state.encryption().1, Some(supported));
+            assert!(!peer.state.encryption().0);
 
-                // LL_TERMINATE_IND takes effect at the end of the event.
-                peer.rx(&[3, 2, 2, 0x13]);
-                ble_ll_hw_event_end(0, 1);
-                assert_eq!(ble_ll_encryption_support(), None);
-            }
+            // LL_TERMINATE_IND takes effect at the end of the event.
+            peer.rx(&[3, 2, 2, 0x13]);
+            peer.stack().event_end(0, true);
+            assert_eq!(peer.state.encryption().1, None);
         }
     }
 
     #[test]
     fn missing_feature_octets_do_not_mean_no_encryption_support() {
-        use crate::stack::link::ble_ll_encryption_support;
-
         let mut peer = connect();
-        // SAFETY: The simulated peer holds the stack lock until drop.
-        unsafe {
-            // A short LL_FEATURE_RSP and an LL_UNKNOWN_RSP to a peripheral
-            // feature request supply no usable feature mask.
-            peer.rx(&[3, 2, 9, 1]);
-            assert_eq!(ble_ll_encryption_support(), None);
-            peer.rx(&[3, 2, 7, 14]);
-            assert_eq!(ble_ll_encryption_support(), None);
+        // A short LL_FEATURE_RSP and an LL_UNKNOWN_RSP to a peripheral
+        // feature request supply no usable feature mask.
+        peer.rx(&[3, 2, 9, 1]);
+        assert_eq!(peer.state.encryption().1, None);
+        peer.rx(&[3, 2, 7, 14]);
+        assert_eq!(peer.state.encryption().1, None);
 
-            // A later LL_PERIPHERAL_FEATURE_REQ supplies the peer's mask.
-            peer.rx(&[3, 9, 14, 1, 0, 0, 0, 0, 0, 0, 0]);
-            assert_eq!(ble_ll_encryption_support(), Some(true));
-        }
+        // A later LL_PERIPHERAL_FEATURE_REQ supplies the peer's mask.
+        peer.rx(&[3, 9, 14, 1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(peer.state.encryption().1, Some(true));
     }
 
     fn exchange_mtu(peer: &mut Peer) {
@@ -572,6 +504,23 @@ mod tests {
                 0x51, 0xa7, 0x33, 0x4b, 0xe8, 0xed, 0x5a, 0x0e, 0xb8, 3,
             ]
         );
+    }
+
+    #[test]
+    fn interleaved_peers_keep_independent_discovery_state() {
+        let mut active = connect();
+        exchange_mtu(&mut active);
+
+        // Let a second central time out during MTU exchange while the first
+        // is waiting for the MIDI service. Only the second clock advances.
+        let mut stalled = connect();
+        stalled.central_event(30_000_001);
+        assert_eq!(u32::from(stalled.state.failure().0), BLE_CF_GATT);
+
+        active.central_event(1);
+        assert_eq!(active.state.failure().0, 0);
+        active.rx(&[2, 9, 5, 0, 4, 0, 7, 7, 0, 11, 0]);
+        assert_eq!(active.tx(), [2, 11, 7, 0, 4, 0, 8, 7, 0, 11, 0, 3, 0x28]);
     }
 
     #[test]
@@ -654,8 +603,7 @@ mod tests {
 
         // In the other direction a central writes without response.
         peer.send([0x09, 0x90, 64, 80], 0);
-        // SAFETY: The peer owns the connection and queued message.
-        unsafe { ble_att_event() };
+        peer.stack().ble_att_event();
         assert_eq!(
             peer.tx(),
             [2, 12, 8, 0, 4, 0, 0x52, 9, 0, 0x80, 0x80, 0x90, 64, 80]
@@ -664,19 +612,13 @@ mod tests {
 
     #[test]
     fn disconnect_returns_the_central_to_scanning() {
-        use crate::stack::link::ble_ll_hw_event_end;
-        use crate::stack::scan::ble_ll_scanning;
-
         let mut peer = connect();
         // A remote termination during discovery must also discard the
         // outstanding MTU request. Late replies cannot make the link ready.
         peer.rx(&[3, 2, 2, 0x13]);
-        // SAFETY: The peer owns the radio through the end of this event.
-        unsafe {
-            ble_ll_hw_event_end(0, 1);
-            assert_eq!(ble_ll_scanning(), 1);
-            assert_eq!(ble_central_code(), 0x13);
-        }
+        peer.stack().event_end(0, true);
+        assert_eq!(peer.stack().ble_ll_scanning(), 1);
+        assert_eq!(peer.state.failure().1, 0x13);
         assert_eq!(peer.events(), [Event::Link(0, 0, 0)]);
         peer.rx(&[2, 7, 3, 0, 4, 0, 0x03, 185, 0]);
         assert!(peer.tx().is_empty());
@@ -688,8 +630,7 @@ mod tests {
         let mut peer = connect();
         exchange_mtu(&mut peer);
         peer.rx(&[2, 9, 5, 0, 4, 0, 1, 6, 1, 0, 0x0a]);
-        // SAFETY: The peer owns the central state.
-        assert_eq!(unsafe { u32::from(ble_central_fail()) }, BLE_CF_NO_MIDI);
+        assert_eq!(u32::from(peer.state.failure().0), BLE_CF_NO_MIDI);
     }
 
     #[test]
@@ -704,22 +645,18 @@ mod tests {
             [2, 11, 7, 0, 4, 0, 0x10, 1, 0, 0xff, 0xff, 0, 0x28]
         );
         peer.rx(&[2, 6, 2, 0, 4, 0, 0x11, 0]);
-        // SAFETY: The peer owns the central state.
-        assert_eq!(unsafe { u32::from(ble_central_fail()) }, BLE_CF_GATT);
+        assert_eq!(u32::from(peer.state.failure().0), BLE_CF_GATT);
     }
 
     #[test]
     fn unrelated_response_does_not_cancel_the_mtu_timeout() {
         let mut peer = connect();
         peer.rx(&[2, 6, 2, 0, 4, 0, 0x0b, 0]);
-        // SAFETY: The peer owns the pending request. Advance the GATT clock
-        // to the 30-second deadline and one microsecond beyond it.
-        unsafe {
-            ble_gattc_event(ble_hw_time_us() + 30_000_000);
-            assert_eq!(ble_central_fail(), 0);
-            ble_gattc_event(ble_hw_time_us() + 30_000_001);
-            assert_eq!(u32::from(ble_central_fail()), BLE_CF_GATT);
-            assert_eq!(ble_central_code(), 0xff);
-        }
+        // Advance to the 30-second deadline and one microsecond beyond it.
+        peer.central_event(30_000_000);
+        assert_eq!(peer.state.failure().0, 0);
+        peer.central_event(1);
+        assert_eq!(u32::from(peer.state.failure().0), BLE_CF_GATT);
+        assert_eq!(peer.state.failure().1, 0xff);
     }
 }

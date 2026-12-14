@@ -728,6 +728,8 @@ version = "0.2.0-pre"
 dependencies = [
  "aes",
  "ccm",
+ "fm1",
+ "heapless 0.9.4",
  "trouble-host",
  "zmidi-ble",
 ]

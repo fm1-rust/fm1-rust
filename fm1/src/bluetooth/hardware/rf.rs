@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Radio initialization and execution of the packed V15 program.
 
+#![allow(unsafe_op_in_unsafe_fn)]
+
 use super::calibration::{
     fm1_rf_cal_on, fm1_rf_cal_reg, fm1_rf_cal_scan, fm1_rf_cal_win, fm1_rfc, fm1_rfc_before_187,
     fm1_rfc_cal_att, fm1_rfc_is187, fm1_rfc_lut, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trimmed,
@@ -8,7 +10,7 @@ use super::calibration::{
 };
 use super::registers::{fm1_delay_us, fm1_ticks};
 use super::tables::{ble_rf_addr, ble_rf_fields, ble_rf_prog};
-use crate::platform::{restore_interrupts, save_interrupts};
+use super::{restore_interrupts, save_interrupts};
 pub(super) const FM1_BLE_STEP_ADV_STARTED: u32 = 10;
 
 #[derive(Copy, Clone)]

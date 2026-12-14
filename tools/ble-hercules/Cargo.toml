@@ -6,7 +6,6 @@ rust-version = "1.95"
 license = "MPL-2.0 AND Apache-2.0"
 publish = false
 
-# Keep the temporary platform adapter out of the library's public API.
 [workspace]
 
 [features]
@@ -15,15 +14,9 @@ proactive-pairing = ["pairing"]
 pairing = []
 
 [dependencies]
-aes = { version = "0.9.4", default-features = false }
-ccm = { version = "0.6.1", default-features = false }
 fm1 = { path = "../../fm1", features = ["embedded-graphics"] }
+fm1-bluetooth = { path = "../../fm1-bluetooth" }
 heapless = { version = "0.9.4", default-features = false }
-
-# The monitor includes the private stack and its unit tests by path.
-[target.'cfg(not(target_os = "none"))'.dev-dependencies]
-trouble-host = { version = "0.8.0", default-features = false, features = ["central"] }
-zmidi-ble = "=0.1.0-alpha.1"
 
 [profile.firmware]
 inherits = "release"

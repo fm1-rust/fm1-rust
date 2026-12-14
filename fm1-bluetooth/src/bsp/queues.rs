@@ -1,39 +1,47 @@
 //! The two equal-priority radio interrupts form one endpoint. The other
-//! endpoint is an exclusive CPU0 foreground handle. Both copy one event at
-//! a time with IRQs masked, including the link check and queue update.
+//! endpoint is an exclusive CPU0 foreground handle. The radio driver masks
+//! its interrupts while the foreground checks the link and updates a queue.
+
 use super::{EventPacket, Link, ReceiveError, Received, SendError};
 use heapless::Deque;
 
 const CAPACITY: usize = 64;
 
-pub(super) struct Queues {
-    #[cfg(any(fm1, test))]
-    pub idle: Link,
-    pub link: Link,
+// The whole device is one static. Give its initial state a zero tag so
+// empty queues and packet buffers live in BSS without a flash image.
+#[derive(Default)]
+#[repr(u8)]
+enum Gap {
+    #[default]
+    None,
+    Error(ReceiveError),
+}
+
+pub(crate) struct Queues {
+    pub(crate) idle: Link,
+    pub(crate) link: Link,
     rx: Deque<Received, CAPACITY>,
     tx: Deque<(EventPacket, u16), CAPACITY>,
-    gap: Option<ReceiveError>,
+    gap: Gap,
     sysex: bool,
 }
 
 impl Queues {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
-            #[cfg(any(fm1, test))]
             idle: Link::Advertising,
             link: Link::Advertising,
             rx: Deque::new(),
             tx: Deque::new(),
-            gap: None,
+            gap: Gap::None,
             sysex: false,
         }
     }
 
-    #[cfg(any(fm1, test))]
-    fn transition(&mut self, link: Link) {
+    pub(crate) fn transition(&mut self, link: Link) {
         if link == self.idle && matches!(self.link, Link::Connected | Link::Ready) {
             self.rx.clear();
-            self.gap = Some(ReceiveError::Disconnected);
+            self.gap = Gap::Error(ReceiveError::Disconnected);
         }
         if link != Link::Ready {
             self.tx.clear();
@@ -42,22 +50,30 @@ impl Queues {
         self.link = link;
     }
 
-    #[cfg(any(fm1, test))]
-    fn incoming(&mut self, event: Received) {
+    pub(crate) fn incoming(&mut self, event: Received) {
         if self.rx.push_back(event).is_err() {
             self.rx.clear();
-            self.gap = Some(ReceiveError::Overrun);
+            self.gap = Gap::Error(ReceiveError::Overrun);
         }
     }
 
-    pub fn receive(&mut self) -> Result<Option<Received>, ReceiveError> {
-        match self.gap.take() {
-            Some(error) => Err(error),
-            None => Ok(self.rx.pop_front()),
+    pub(crate) fn peek(&self) -> Option<(u32, u32)> {
+        let &(packet, ms) = self.tx.front()?;
+        Some((u32::from_le_bytes(packet), u32::from(ms)))
+    }
+
+    pub(crate) fn pop(&mut self) {
+        self.tx.pop_front();
+    }
+
+    pub(super) fn receive(&mut self) -> Result<Option<Received>, ReceiveError> {
+        match core::mem::take(&mut self.gap) {
+            Gap::Error(error) => Err(error),
+            Gap::None => Ok(self.rx.pop_front()),
         }
     }
 
-    pub fn send(&mut self, packet: EventPacket, timestamp_ms: u32) -> Result<(), SendError> {
+    pub(super) fn send(&mut self, packet: EventPacket, timestamp_ms: u32) -> Result<(), SendError> {
         if self.link != Link::Ready {
             return Err(SendError::NotReady);
         }
@@ -71,7 +87,7 @@ impl Queues {
     }
 }
 
-// Validate at enqueue time. Otherwise the native encoder silently consumes
+// Validate at enqueue time. Otherwise the encoder silently consumes
 // malformed events. Real-time bytes may interrupt any SysEx fragment.
 fn sysex_after([cin, a, b, c]: EventPacket, open: bool) -> Option<bool> {
     let start = a == 0xf0 || (open && a < 0x80);
@@ -87,77 +103,6 @@ fn sysex_after([cin, a, b, c]: EventPacket, open: bool) -> Option<bool> {
         }
         0xf if a >= 0xf8 => Some(open),
         _ => None,
-    }
-}
-
-#[cfg(fm1)]
-pub(super) fn with<R>(f: impl FnOnce(&mut Queues) -> R) -> R {
-    use core::cell::UnsafeCell;
-    struct Shared(UnsafeCell<Queues>);
-    // SAFETY: accessible only in this function on CPU0. Interrupts are
-    // masked before borrowing and restored after the borrow ends. All
-    // callers are private, non-reentrant operations on Copy data.
-    unsafe impl Sync for Shared {}
-    static SHARED: Shared = Shared(UnsafeCell::new(Queues::new()));
-    unsafe extern "C" {
-        fn fm1_ble_irq_save() -> u32;
-        fn fm1_set_icfg(saved: u32);
-    }
-    // SAFETY: both radio vectors and the non-Send handle run on CPU0.
-    let saved = unsafe { fm1_ble_irq_save() };
-    // SAFETY: exclusive for the duration of this call as described above.
-    let result = f(unsafe { &mut *SHARED.0.get() });
-    // SAFETY: restore this core's complete prior state, including nested masks.
-    unsafe { fm1_set_icfg(saved) };
-    result
-}
-
-#[cfg(not(fm1))]
-pub(super) fn with<R>(f: impl FnOnce(&mut Queues) -> R) -> R {
-    // No radio handle can be constructed on a host.
-    f(&mut Queues::new())
-}
-
-#[cfg(fm1)]
-mod callbacks {
-    use super::*;
-
-    #[unsafe(no_mangle)]
-    fn fm1_ble_link(connected: u32, subscribed: u32, initiating: u32) {
-        with(|q| {
-            q.transition(match (connected, subscribed, initiating) {
-                (0, _, 0) => q.idle,
-                (0, _, _) => Link::Connecting,
-                (_, 0, _) => Link::Connected,
-                _ => Link::Ready,
-            })
-        });
-    }
-
-    #[unsafe(no_mangle)]
-    fn fm1_ble_rx(packet: u32, timestamp_ms: u16, last_timestamp_ms: u16) {
-        with(|q| {
-            q.incoming(Received {
-                packet: packet.to_le_bytes(),
-                timestamp_ms,
-                last_timestamp_ms,
-            })
-        });
-    }
-
-    #[unsafe(no_mangle)]
-    fn fm1_ble_tx_peek() -> Option<(u32, u32)> {
-        with(|q| {
-            let &(packet, ms) = q.tx.front()?;
-            Some((u32::from_le_bytes(packet), u32::from(ms)))
-        })
-    }
-
-    #[unsafe(no_mangle)]
-    fn fm1_ble_tx_pop() {
-        with(|q| {
-            q.tx.pop_front();
-        });
     }
 }
 
@@ -205,8 +150,12 @@ mod tests {
         assert_eq!(q.receive(), Ok(None));
         assert_eq!(q.send(NOTE, u32::MAX), Ok(()));
         assert_eq!(q.send(CLOCK, 8192), Ok(()));
-        assert_eq!(q.tx.pop_front(), Some((NOTE, 8191)));
-        assert_eq!(q.tx.pop_front(), Some((CLOCK, 0)));
+        assert_eq!(q.peek(), Some((u32::from_le_bytes(NOTE), 8191)));
+        assert_eq!(q.peek(), Some((u32::from_le_bytes(NOTE), 8191)));
+        q.pop();
+        assert_eq!(q.peek(), Some((u32::from_le_bytes(CLOCK), 0)));
+        q.pop();
+        assert_eq!(q.peek(), None);
     }
 
     #[test]

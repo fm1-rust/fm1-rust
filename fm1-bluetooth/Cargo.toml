@@ -9,7 +9,13 @@ repository = "https://github.com/fm1-rust/fm1-rust"
 keywords = ["bluetooth", "fm1"]
 categories = ["embedded", "no-std"]
 
+[features]
+default = ["fm1"]
+fm1 = ["dep:fm1", "dep:heapless"]
+
 [dependencies]
+fm1 = { workspace = true, features = ["bluetooth"], optional = true }
+heapless = { version = "0.9.4", default-features = false, optional = true }
 aes = { version = "0.9.4", default-features = false }
 ccm = { version = "0.6.1", default-features = false }
 

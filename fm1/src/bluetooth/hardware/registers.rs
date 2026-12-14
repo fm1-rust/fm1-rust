@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! WL82 clocks, interrupt vectors, and baseband register access.
 
+#![allow(unsafe_op_in_unsafe_fn)]
+
 use super::baseband::{ble_pll_storage, ble_pll_storage_Inner};
 use super::calibration::{fm1_rf_cal_bt_trims, fm1_rf_cal_on, fm1_rfc_trimmed, fm1_rfc_x187};
 use super::rf::{fm1_ble_rf_run, fm1_ble_rf_section};
 use super::tables::ble_rf_agc;
-use crate::platform::{isr_ble_event, isr_ble_rx, sync_peripherals};
+use super::{isr_ble_event, isr_ble_rx, sync_peripherals};
 pub(super) const FM1_IRQ_BLE_EVENT: u32 = 45;
 pub(super) const FM1_IRQ_BLE_RX: u32 = 29;
 const RFS_LE_BR: u32 = 4;
@@ -299,29 +301,13 @@ unsafe fn fm1_ble_bb_init(base: u32, size: u32) {
 }
 
 pub(super) unsafe fn fm1_ble_irqs_hold(hold: i32) {
-    static mut irq: [u8; 2] = [FM1_IRQ_BLE_EVENT as u8, FM1_IRQ_BLE_RX as u8];
-    let mut i: u32 = 0;
-    i = 0;
-    while i < 2 {
-        let bit: u32 = 1u32 << (irq[i as usize] as u32 & 7u32).wrapping_mul(4);
-        if hold != 0 {
-            let fresh85 = 0x1eef100u32
-                .wrapping_add(4u32.wrapping_mul((irq[i as usize] as i32 >> 3) as u32))
-                as *mut u32;
-            core::ptr::write_volatile(
-                fresh85,
-                core::ptr::read_volatile::<u32>(fresh85 as *const u32) & !bit,
-            );
-        } else {
-            let fresh86 = 0x1eef100u32
-                .wrapping_add(4u32.wrapping_mul((irq[i as usize] as i32 >> 3) as u32))
-                as *mut u32;
-            core::ptr::write_volatile(
-                fresh86,
-                core::ptr::read_volatile::<u32>(fresh86 as *const u32) | bit,
-            );
-        }
-        i = i.wrapping_add(1);
+    // Each register packs eight 4-bit IRQ fields. The low bit of each
+    // field enables the interrupt. Preserve all priority bits.
+    for irq in [FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX] {
+        let reg = (0x1eef100 + 4 * (irq >> 3)) as *mut u32;
+        let bit = 1u32 << ((irq & 7) * 4);
+        let value = core::ptr::read_volatile(reg);
+        core::ptr::write_volatile(reg, if hold != 0 { value & !bit } else { value | bit });
     }
 }
 

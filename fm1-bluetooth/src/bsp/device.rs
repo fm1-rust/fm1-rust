@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
+//! Bind the BLE stack and MIDI queues to the FM-1 radio for each operation.
+
+use super::{Link, Queues, Received, StartError};
+use crate::{Connection, ConnectionUpdate, PairingStage, Radio, Session, Stack};
+use core::fmt;
+use fm1::bluetooth as hw;
+
+// The BSP serializes foreground access with both radio interrupts. Only
+// protocol state and the queues need to persist between radio callbacks.
+struct Controller {
+    stack: Stack,
+    queues: Queues,
+    pairing: bool,
+}
+
+struct Io<'a> {
+    radio: &'a mut hw::Radio,
+    queues: &'a mut Queues,
+    pairing: bool,
+}
+
+impl Controller {
+    fn with<R>(&mut self, radio: &mut hw::Radio, f: impl FnOnce(Session<'_, Io<'_>>) -> R) -> R {
+        let mut io = Io {
+            radio,
+            queues: &mut self.queues,
+            pairing: self.pairing,
+        };
+        f(self.stack.bind(&mut io))
+    }
+}
+
+pub(super) struct Foreground(hw::Foreground<Controller>);
+
+impl fmt::Debug for Foreground {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Foreground").finish_non_exhaustive()
+    }
+}
+
+pub(super) fn start(
+    port: hw::BluetoothPort,
+    addr: &mut [u8; 6],
+    central: bool,
+    pairing: bool,
+) -> Result<Foreground, StartError> {
+    static STORAGE: hw::Storage<Controller> = hw::Storage::new(Controller {
+        stack: Stack::new(),
+        queues: Queues::new(),
+        pairing: false,
+    });
+
+    port.start(&STORAGE, |controller, radio, address| {
+        *addr = address;
+        controller.pairing = pairing;
+        if central {
+            controller.queues.idle = Link::Scanning;
+            controller.queues.transition(Link::Scanning);
+        }
+        controller.with(radio, |mut session| session.start(&address, central));
+    })
+    .map(Foreground)
+}
+
+impl Foreground {
+    pub(super) fn with_queues<R>(&mut self, f: impl FnOnce(&mut Queues) -> R) -> R {
+        self.0.poll(|c| f(&mut c.queues))
+    }
+
+    pub(super) fn link(&self) -> Link {
+        self.0.read(|c| c.queues.link)
+    }
+
+    pub(super) fn report(&mut self, pdu: &mut [u8; 39]) -> usize {
+        self.0.poll(|c| c.stack.report(pdu)).map_or(0, |(n, _)| n)
+    }
+
+    pub(super) fn connect(
+        &mut self,
+        addr: &[u8; 6],
+        random: bool,
+        prefer_encryption: bool,
+    ) -> bool {
+        self.0.with(|controller, radio| {
+            controller.with(radio, |mut session| {
+                session.connect(addr, random, prefer_encryption)
+            })
+        })
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.0.with(|controller, radio| {
+            controller.with(radio, |mut session| session.cancel());
+        });
+    }
+
+    pub(super) fn failure(&self) -> (u8, u8) {
+        self.0.read(|c| c.stack.failure())
+    }
+
+    pub(super) fn encryption(&self) -> (bool, Option<bool>, Option<PairingStage>) {
+        self.0.read(|c| c.stack.encryption())
+    }
+
+    pub(super) fn passkey(&self) -> Option<u32> {
+        self.0.read(|c| c.stack.passkey())
+    }
+}
+
+impl hw::Handler for Controller {
+    fn stop(&mut self, radio: &mut hw::Radio) {
+        self.with(radio, |mut session| session.stop());
+    }
+
+    fn advertisement(&mut self, radio: &mut hw::Radio, pdu: &[u8], rssi: u16) {
+        self.with(radio, |mut session| session.advertisement(pdu, rssi));
+    }
+
+    fn connection_request(&mut self, radio: &mut hw::Radio, pdu: &[u8]) -> bool {
+        self.with(radio, |mut session| session.connection_request(pdu))
+    }
+
+    fn central_connected(&mut self, radio: &mut hw::Radio) {
+        self.with(radio, |mut session| session.central_connected());
+    }
+
+    fn transmit(&mut self, radio: &mut hw::Radio, pdu: &mut [u8; 257]) -> u16 {
+        self.with(radio, |mut session| session.transmit(pdu))
+    }
+
+    fn tx_pending(&mut self, radio: &mut hw::Radio) -> bool {
+        self.with(radio, |session| session.tx_pending())
+    }
+
+    fn tx_acked(&mut self, radio: &mut hw::Radio) {
+        self.with(radio, |mut session| session.tx_acked());
+    }
+
+    fn receive(&mut self, radio: &mut hw::Radio, pdu: &[u8], plaintext: &mut [u8; 251]) {
+        self.with(radio, |mut session| session.receive(pdu, plaintext));
+    }
+
+    fn event_end(&mut self, radio: &mut hw::Radio, counter: u16, received: bool) {
+        self.with(radio, |mut session| session.event_end(counter, received));
+    }
+}
+
+fn connection(conn: &Connection) -> hw::Connection {
+    hw::Connection {
+        aa: conn.aa,
+        crc_init: conn.crc_init,
+        win_size: conn.win_size,
+        win_offset: conn.win_offset,
+        interval: conn.interval,
+        latency: conn.latency,
+        timeout: conn.timeout,
+        chm: conn.chm,
+        hop: conn.hop,
+        sca: conn.sca,
+    }
+}
+
+impl Radio for Io<'_> {
+    fn pairing_allowed(&self) -> bool {
+        self.pairing
+    }
+
+    fn link(&mut self, connected: bool, subscribed: bool, initiating: bool) {
+        self.queues
+            .transition(match (connected, subscribed, initiating) {
+                (false, _, false) => self.queues.idle,
+                (false, _, true) => Link::Connecting,
+                (true, false, _) => Link::Connected,
+                (true, true, _) => Link::Ready,
+            });
+    }
+
+    fn midi_peek(&self) -> Option<(u32, u32)> {
+        self.queues.peek()
+    }
+
+    fn midi_pop(&mut self) {
+        self.queues.pop();
+    }
+
+    fn midi_in(&mut self, packet: u32, timestamp_ms: u16, last_timestamp_ms: u16) {
+        self.queues.incoming(Received {
+            packet: packet.to_le_bytes(),
+            timestamp_ms,
+            last_timestamp_ms,
+        });
+    }
+
+    fn time_us(&self) -> u32 {
+        self.radio.time_us()
+    }
+
+    fn rand(&self, out: &mut [u8]) {
+        self.radio.rand(out);
+    }
+
+    fn adv_start(
+        &mut self,
+        adv: &[u8; 39],
+        adv_len: u8,
+        scan_rsp: &[u8; 39],
+        scan_rsp_len: u8,
+        interval: u16,
+        channels: u8,
+    ) {
+        self.radio
+            .adv_start(adv, adv_len, scan_rsp, scan_rsp_len, interval, channels);
+    }
+
+    fn adv_stop(&mut self) {
+        self.radio.adv_stop();
+    }
+
+    fn scan_start(&mut self, interval: u16, window: u16, active: u8, own_rand: u8, own: &[u8; 6]) {
+        self.radio
+            .scan_start(interval, window, active, own_rand, own);
+    }
+
+    fn scan_stop(&mut self) {
+        self.radio.scan_stop();
+    }
+
+    fn init_start(&mut self, interval: u16, window: u16, cind: &[u8; 36], conn: &Connection) {
+        self.radio
+            .init_start(interval, window, cind, &connection(conn));
+    }
+
+    fn init_stop(&mut self) {
+        self.radio.init_stop();
+    }
+
+    fn conn_start(&mut self, conn: &Connection) {
+        self.radio.conn_start(&connection(conn));
+    }
+
+    fn conn_stop(&mut self) {
+        self.radio.conn_stop();
+    }
+
+    fn conn_update(&mut self, update: &ConnectionUpdate) {
+        self.radio.conn_update(&hw::ConnectionUpdate {
+            win_size: update.win_size,
+            win_offset: update.win_offset,
+            interval: update.interval,
+            latency: update.latency,
+            timeout: update.timeout,
+            instant: update.instant,
+        });
+    }
+
+    fn chmap_update(&mut self, map: &[u8; 5], instant: u16) {
+        self.radio.chmap_update(map, instant);
+    }
+}
