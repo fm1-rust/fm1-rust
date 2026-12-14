@@ -17,6 +17,11 @@ pairing = []
 fm1 = { path = "../../fm1", features = ["embedded-graphics"] }
 heapless = { version = "0.9.4", default-features = false }
 
+# The monitor includes the private stack and its unit tests by path.
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+trouble-host = { version = "0.8.0", default-features = false, features = ["central"] }
+zmidi-ble = "=0.1.0-alpha.1"
+
 [profile.firmware]
 inherits = "release"
 opt-level = "s"

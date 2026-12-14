@@ -403,6 +403,8 @@ mod tests {
     //!
     //! [fm1-base]: https://github.com/charlesvestal/fm1-base/blob/a62027dd80f663e1bec8e22662c8343872d76cb8/tests/bt/ble_central_test.c
 
+    mod trouble;
+
     use super::{ble_gattc_event, ble_hw_time_us};
     use crate::stack::att::ble_att_event;
     use crate::stack::central::{

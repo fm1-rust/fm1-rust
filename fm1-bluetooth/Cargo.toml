@@ -9,5 +9,9 @@ repository = "https://github.com/fm1-rust/fm1-rust"
 keywords = ["bluetooth", "fm1"]
 categories = ["embedded", "no-std"]
 
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+trouble-host = { version = "0.8.0", default-features = false, features = ["central"] }
+zmidi-ble = "=0.1.0-alpha.1"
+
 [lints]
 workspace = true

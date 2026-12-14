@@ -17,6 +17,13 @@ the GATT tests simulate a peer through service discovery, subscription,
 and MIDI exchange. The shared test harness in `simulation.rs` serializes
 access to the single link and substitutes a radio, clock, and callbacks.
 
+The host tests also exercise discovery and subscription with the ATT
+codec from [TrouBLE](https://crates.io/crates/trouble-host). The MIDI
+tests send packets in both directions between this stack and
+[`zmidi-ble`](https://crates.io/crates/zmidi-ble). They compare messages
+and sender timestamps because running status and packet boundaries can
+differ. Both reference codecs are host-only test dependencies.
+
 The tests cover selected cases from the [upstream suite][tests], including
 packet primitives, cryptography, and MIDI encoding. Pairing, bond storage,
 and radio timing still need separate integration and hardware testing.
