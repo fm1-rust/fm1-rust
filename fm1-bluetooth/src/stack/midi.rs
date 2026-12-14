@@ -326,6 +326,8 @@ mod tests {
     //!
     //! [fm1-base]: https://github.com/charlesvestal/fm1-base/blob/a62027dd80f663e1bec8e22662c8343872d76cb8/tests/bt/ble_midi_test.c
 
+    mod zmidi;
+
     use super::*;
 
     type Event = ([u8; 4], u16);
