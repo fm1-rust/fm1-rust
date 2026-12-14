@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! AES-128, BLE packet protection (CCM), and legacy pairing primitives.
 
-use super::prim::{ble_copy, ble_eq, ble_zero};
+#![forbid(unsafe_code)]
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -32,260 +32,208 @@ static ble_sbox: [u8; 256] = [
     0x8c, 0xa1, 0x89, 0xd, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0xf, 0xb0, 0x54, 0xbb, 0x16,
 ];
 
-unsafe fn ble_xt(x: u32) -> u8 {
-    return (x << 1 ^ (x >> 7).wrapping_mul(0x1b)) as u8;
+/// Multiply a byte by x in the AES field. When the high bit is set,
+/// reduce x^8 modulo x^8 + x^4 + x^3 + x + 1 by XORing the low byte 0x1b.
+fn ble_xt(x: u8) -> u8 {
+    (x << 1) ^ ((x >> 7) * 0x1b)
 }
 
-pub(super) unsafe fn ble_aes128(key: *const u8, in_0: *const u8, out: *mut u8) {
-    let mut s: [u8; 16] = [0; 16];
-    let mut k: [u8; 16] = [0; 16];
-    let mut t: [u8; 16] = [0; 16];
-    let mut i: u32 = 0;
-    let mut r: u32 = 0;
-    let mut rc: u32 = 1;
-    i = 0;
-    while i < 16 {
-        k[i as usize] = *key.offset(i as isize);
-        s[i as usize] = (*in_0.offset(i as isize) as i32 ^ *key.offset(i as isize) as i32) as u8;
-        i = i.wrapping_add(1);
-    }
-    r = 1;
-    while r <= 10 {
-        i = 0;
-        while i < 16 {
-            t[i as usize] = ble_sbox
-                [s[(i.wrapping_add(4u32.wrapping_mul(i & 3u32)) & 15u32) as usize] as usize];
-            i = i.wrapping_add(1);
+/// AES-128 encryption (FIPS 197, sections 5.1 and 5.2). Both arguments
+/// use AES byte order. This port retains the original lookup-table S-box.
+pub(super) fn ble_aes128(key: &[u8; 16], input: &[u8; 16]) -> [u8; 16] {
+    let mut k = *key;
+    let mut rc = 1;
+    let mut s: [u8; 16] = core::array::from_fn(|i| input[i] ^ k[i]);
+
+    for round in 1..=10 {
+        // The state is column-major. Shifting row r left by r columns
+        // moves the byte from offset i + 4r (mod 16) to i. Substitute
+        // each source byte as we copy it into the shifted state.
+        let mut shifted = [0; 16];
+        for (i, byte) in shifted.iter_mut().enumerate() {
+            let row = i % 4;
+            *byte = ble_sbox[usize::from(s[(i + 4 * row) % 16])];
         }
-        i = 0;
-        while i < 16 {
-            let a0: u8 = t[i as usize];
-            let a1: u8 = t[i.wrapping_add(1) as usize];
-            let a2: u8 = t[i.wrapping_add(2) as usize];
-            let a3: u8 = t[i.wrapping_add(3) as usize];
-            let x: u8 = (a0 as i32 ^ a1 as i32 ^ a2 as i32 ^ a3 as i32) as u8;
-            if r == 10 {
-                s[i as usize] = a0;
-                s[i.wrapping_add(1) as usize] = a1;
-                s[i.wrapping_add(2) as usize] = a2;
-                s[i.wrapping_add(3) as usize] = a3;
-            } else {
-                s[i as usize] =
-                    (a0 as i32 ^ x as i32 ^ ble_xt((a0 as i32 ^ a1 as i32) as u32) as i32) as u8;
-                s[i.wrapping_add(1) as usize] =
-                    (a1 as i32 ^ x as i32 ^ ble_xt((a1 as i32 ^ a2 as i32) as u32) as i32) as u8;
-                s[i.wrapping_add(2) as usize] =
-                    (a2 as i32 ^ x as i32 ^ ble_xt((a2 as i32 ^ a3 as i32) as u32) as i32) as u8;
-                s[i.wrapping_add(3) as usize] =
-                    (a3 as i32 ^ x as i32 ^ ble_xt((a3 as i32 ^ a0 as i32) as u32) as i32) as u8;
+
+        // MixColumns has first row [2, 3, 1, 1]. Its dot product is
+        // the column XOR plus a plus 2(a + b) in the AES field.
+        // Rotate the same expression for each subsequent row. Round
+        // ten omits MixColumns.
+        if round != 10 {
+            for [a, b, c, d] in shifted.as_chunks_mut::<4>().0 {
+                let x = *a ^ *b ^ *c ^ *d;
+                let first = *a;
+                *a ^= x ^ ble_xt(*a ^ *b);
+                *b ^= x ^ ble_xt(*b ^ *c);
+                *c ^= x ^ ble_xt(*c ^ *d);
+                *d ^= x ^ ble_xt(*d ^ first);
             }
-            i = i.wrapping_add(4);
         }
-        k[0] = (k[0] as i32 ^ (ble_sbox[k[13] as usize] as u32 ^ rc) as u8 as i32) as u8;
-        k[1] = (k[1] as i32 ^ ble_sbox[k[14] as usize] as i32) as u8;
-        k[2] = (k[2] as i32 ^ ble_sbox[k[15] as usize] as i32) as u8;
-        k[3] = (k[3] as i32 ^ ble_sbox[k[12] as usize] as i32) as u8;
-        i = 4;
-        while i < 16 {
-            k[i as usize] = (k[i as usize] as i32 ^ k[i.wrapping_sub(4) as usize] as i32) as u8;
-            i = i.wrapping_add(1);
+
+        // Expand one round key at a time. Only the first word needs
+        // RotWord, SubWord, and the round constant. Each following
+        // word XORs its old value with the newly expanded previous word.
+        k[0] ^= ble_sbox[usize::from(k[13])] ^ rc;
+        k[1] ^= ble_sbox[usize::from(k[14])];
+        k[2] ^= ble_sbox[usize::from(k[15])];
+        k[3] ^= ble_sbox[usize::from(k[12])];
+        for i in 4..16 {
+            k[i] ^= k[i - 4];
         }
-        rc = ble_xt(rc) as u32;
-        i = 0;
-        while i < 16 {
-            s[i as usize] = (s[i as usize] as i32 ^ k[i as usize] as i32) as u8;
-            i = i.wrapping_add(1);
+        rc = ble_xt(rc);
+
+        for i in 0..16 {
+            s[i] = shifted[i] ^ k[i];
         }
-        r = r.wrapping_add(1);
     }
-    ble_copy(out, &raw mut s as *mut u8, 16);
+    s
 }
 
-unsafe fn ble_ccm_block(c: *const ble_ccm, flags: u8, tail: u32, b: *mut u8) {
-    *b = flags;
-    *b.offset(1) = (*c).ctr as u8;
-    *b.offset(2) = ((*c).ctr >> 8) as u8;
-    *b.offset(3) = ((*c).ctr >> 16) as u8;
-    *b.offset(4) = ((*c).ctr >> 24) as u8;
-    *b.offset(5) = ((*c).ctr_hi as u32 & 0x7fu32 | ((*c).dir as u32) << 7) as u8;
-    ble_copy(b.offset(6), &raw const (*c).iv as *const u8, 8);
-    *b.offset(14) = (tail >> 8) as u8;
-    *b.offset(15) = tail as u8;
-}
+impl ble_ccm {
+    /// Bluetooth Core, Vol 6, Part E, section 1. The direction occupies
+    /// the top bit of the little-endian 39-bit packet counter field.
+    fn nonce(&self) -> [u8; 13] {
+        let mut nonce = [0; 13];
+        nonce[..4].copy_from_slice(&self.ctr.to_le_bytes());
+        nonce[4] = (self.ctr_hi & 0x7f) | (self.dir << 7);
+        nonce[5..].copy_from_slice(&self.iv);
+        nonce
+    }
 
-unsafe fn ble_ccm_mic(c: *const ble_ccm, hdr: u8, p: *const u8, len: u32, mic: *mut u8) {
-    let mut x: [u8; 16] = [0; 16];
-    let mut b: [u8; 16] = [0; 16];
-    let mut i: u32 = 0;
-    let mut j: u32 = 0;
-    ble_ccm_block(c, 0x49, len, &raw mut b as *mut u8);
-    ble_aes128(
-        &raw const (*c).key as *const u8,
-        &raw mut b as *const u8,
-        &raw mut x as *mut u8,
-    );
-    x[0] = (x[0] as i32 ^ 0i32) as u8;
-    x[1] = (x[1] as i32 ^ 0x1i32) as u8;
-    x[2] = (x[2] as i32 ^ (hdr as u32 & 0xe3u32) as u8 as i32) as u8;
-    ble_aes128(
-        &raw const (*c).key as *const u8,
-        &raw mut x as *const u8,
-        &raw mut x as *mut u8,
-    );
-    i = 0;
-    while i < len {
-        j = 0;
-        while j < 16 && i.wrapping_add(j) < len {
-            x[j as usize] =
-                (x[j as usize] as i32 ^ *p.offset(i.wrapping_add(j) as isize) as i32) as u8;
-            j = j.wrapping_add(1);
+    fn step(&mut self) {
+        self.ctr = self.ctr.wrapping_add(1);
+        if self.ctr == 0 {
+            self.ctr_hi = self.ctr_hi.wrapping_add(1) & 0x7f;
         }
-        ble_aes128(
-            &raw const (*c).key as *const u8,
-            &raw mut x as *const u8,
-            &raw mut x as *mut u8,
-        );
-        i = i.wrapping_add(16);
     }
-    ble_ccm_block(c, 0x1, 0, &raw mut b as *mut u8);
-    ble_aes128(
-        &raw const (*c).key as *const u8,
-        &raw mut b as *const u8,
-        &raw mut b as *mut u8,
-    );
-    i = 0;
-    while i < 4 {
-        *mic.offset(i as isize) = (x[i as usize] as i32 ^ b[i as usize] as i32) as u8;
-        i = i.wrapping_add(1);
-    }
-}
 
-unsafe fn ble_ccm_ctr(c: *const ble_ccm, p: *mut u8, len: u32) {
-    let mut s: [u8; 16] = [0; 16];
-    let mut i: u32 = 0;
-    let mut j: u32 = 0;
-    i = 0;
-    while i < len {
-        ble_ccm_block(
-            c,
-            0x1,
-            i.wrapping_div(16).wrapping_add(1),
-            &raw mut s as *mut u8,
-        );
-        ble_aes128(
-            &raw const (*c).key as *const u8,
-            &raw mut s as *const u8,
-            &raw mut s as *mut u8,
-        );
-        j = 0;
-        while j < 16 && i.wrapping_add(j) < len {
-            let ref mut fresh4 = *p.offset(i.wrapping_add(j) as isize);
-            *fresh4 = (*fresh4 as i32 ^ s[j as usize] as i32) as u8;
-            j = j.wrapping_add(1);
+    // Both the authentication block and the counter blocks have a
+    // two-octet big-endian suffix (RFC 3610, sections 2.2 and 2.3).
+    fn block(&self, flags: u8, tail: u16) -> [u8; 16] {
+        let mut b = [0; 16];
+        b[0] = flags;
+        b[1..14].copy_from_slice(&self.nonce());
+        b[14..].copy_from_slice(&tail.to_be_bytes());
+        b
+    }
+
+    fn mic(&self, hdr: u8, payload: &[u8]) -> [u8; 4] {
+        // The first block authenticates the payload length. Bit 6
+        // indicates associated data, bits 5..3 encode (4 - 2) / 2 for
+        // a four-byte MIC, and bits 2..0 encode 2 - 1 for the suffix.
+        let mut x = ble_aes128(&self.key, &self.block(0x49, payload.len() as u16));
+
+        // The associated data is one header byte preceded by the
+        // length 0x0001. The sequence and More Data bits can change
+        // on retransmission, so mask those three bits before CBC-MAC.
+        x[1] ^= 1;
+        x[2] ^= hdr & 0xe3;
+        x = ble_aes128(&self.key, &x);
+
+        // Zero padding contributes nothing to the XOR of a short final
+        // block. Counter block zero masks the first four MAC octets.
+        for chunk in payload.chunks(16) {
+            for (byte, &input) in x.iter_mut().zip(chunk) {
+                *byte ^= input;
+            }
+            x = ble_aes128(&self.key, &x);
         }
-        i = i.wrapping_add(16);
+        let mask = ble_aes128(&self.key, &self.block(1, 0));
+        core::array::from_fn(|i| x[i] ^ mask[i])
+    }
+
+    fn apply_ctr(&self, payload: &mut [u8]) {
+        // Payload encryption starts at counter one. The link-layer
+        // packet length bounds the number of blocks to at most 16.
+        for (i, chunk) in payload.chunks_mut(16).enumerate() {
+            let stream = ble_aes128(&self.key, &self.block(1, i as u16 + 1));
+            for (byte, mask) in chunk.iter_mut().zip(stream) {
+                *byte ^= mask;
+            }
+        }
     }
 }
 
-unsafe fn ble_ccm_step(c: *mut ble_ccm) {
-    (*c).ctr = (*c).ctr.wrapping_add(1);
-    if (*c).ctr == 0 {
-        (*c).ctr_hi = (((*c).ctr_hi as u32).wrapping_add(1) & 0x7fu32) as u8;
+/// The link-layer length includes the four-byte MIC. Empty data PDUs
+/// bypass encryption, so an encrypted packet has at least five bytes.
+pub(super) fn ble_ccm_encrypt(c: &mut ble_ccm, hdr: u8, packet: &mut [u8]) -> bool {
+    if !(5..=255).contains(&packet.len()) {
+        return false;
     }
+    let (payload, mic) = packet.split_at_mut(packet.len() - 4);
+    mic.copy_from_slice(&c.mic(hdr, payload));
+    c.apply_ctr(payload);
+    c.step();
+    true
 }
 
-pub(super) unsafe fn ble_ccm_encrypt(c: *mut ble_ccm, hdr: u8, p: *mut u8, len: u8) {
-    ble_ccm_mic(c, hdr, p, len as u32, p.offset(len as isize));
-    ble_ccm_ctr(c, p, len as u32);
-    ble_ccm_step(c);
+/// Authenticate before advancing the packet counter. Applying the same
+/// counter stream twice restores the ciphertext when verification fails.
+pub(super) fn ble_ccm_decrypt(c: &mut ble_ccm, hdr: u8, packet: &mut [u8]) -> bool {
+    if !(5..=255).contains(&packet.len()) {
+        return false;
+    }
+    let (payload, mic) = packet.split_at_mut(packet.len() - 4);
+    c.apply_ctr(payload);
+    if c.mic(hdr, payload) != mic[..] {
+        c.apply_ctr(payload);
+        return false;
+    }
+    c.step();
+    true
 }
 
-pub(super) unsafe fn ble_ccm_decrypt(c: *mut ble_ccm, hdr: u8, p: *mut u8, mut len: u8) -> i32 {
-    let mut mic: [u8; 4] = [0; 4];
-    if (len as u32) < 5 {
-        return 0;
-    }
-    len = (len as u32).wrapping_sub(4) as u8;
-    ble_ccm_ctr(c, p, len as u32);
-    ble_ccm_mic(c, hdr, p, len as u32, &raw mut mic as *mut u8);
-    if ble_eq(&raw mut mic as *mut u8, p.offset(len as isize), 4) == 0 {
-        ble_ccm_ctr(c, p, len as u32);
-        return 0;
-    }
-    ble_ccm_step(c);
-    return 1;
+// SMP encodes keys and data least significant octet first. Reverse
+// each input for AES, then return the result in SMP order.
+fn ble_e_le(mut key: [u8; 16], mut block: [u8; 16]) -> [u8; 16] {
+    key.reverse();
+    block.reverse();
+    let mut output = ble_aes128(&key, &block);
+    output.reverse();
+    output
 }
 
-unsafe fn ble_e_le(k: *const u8, in_0: *const u8, out: *mut u8) {
-    let mut kb: [u8; 16] = [0; 16];
-    let mut ib: [u8; 16] = [0; 16];
-    let mut ob: [u8; 16] = [0; 16];
-    let mut i: u32 = 0;
-    i = 0;
-    while i < 16 {
-        kb[i as usize] = *k.offset(15u32.wrapping_sub(i) as isize);
-        ib[i as usize] = *in_0.offset(15u32.wrapping_sub(i) as isize);
-        i = i.wrapping_add(1);
-    }
-    ble_aes128(
-        &raw mut kb as *const u8,
-        &raw mut ib as *const u8,
-        &raw mut ob as *mut u8,
-    );
-    i = 0;
-    while i < 16 {
-        *out.offset(i as isize) = ob[15u32.wrapping_sub(i) as usize];
-        i = i.wrapping_add(1);
-    }
+/// Legacy pairing confirmation c1 (Bluetooth Core, Vol 3, Part H,
+/// section 2.2.3). Each address is paired with its address type.
+pub(super) fn ble_smp_c1(
+    k: &[u8; 16],
+    r: &[u8; 16],
+    preq: &[u8; 7],
+    pres: &[u8; 7],
+    (iat, ia): (u8, &[u8; 6]),
+    (rat, ra): (u8, &[u8; 6]),
+) -> [u8; 16] {
+    // In little-endian order p1 begins with the address types, then
+    // the complete request and response, including their SMP opcodes.
+    let mut p1 = [0; 16];
+    p1[0] = iat;
+    p1[1] = rat;
+    p1[2..9].copy_from_slice(preq);
+    p1[9..].copy_from_slice(pres);
+    let x = ble_e_le(*k, core::array::from_fn(|i| r[i] ^ p1[i]));
+
+    // The second encryption binds both addresses. The four high
+    // octets of p2 are zero, so they leave those octets of x unchanged.
+    let mut p2 = [0; 16];
+    p2[..6].copy_from_slice(ra);
+    p2[6..12].copy_from_slice(ia);
+    ble_e_le(*k, core::array::from_fn(|i| x[i] ^ p2[i]))
 }
 
-pub(super) unsafe fn ble_smp_c1(
-    k: *const u8,
-    r: *const u8,
-    preq: *const u8,
-    pres: *const u8,
-    iat: u8,
-    ia: *const u8,
-    rat: u8,
-    ra: *const u8,
-    out: *mut u8,
-) {
-    let mut p: [u8; 16] = [0; 16];
-    let mut x: [u8; 16] = [0; 16];
-    let mut i: u32 = 0;
-    p[0] = iat;
-    p[1] = rat;
-    ble_copy((&raw mut p as *mut u8).offset(2), preq, 7);
-    ble_copy((&raw mut p as *mut u8).offset(9), pres, 7);
-    i = 0;
-    while i < 16 {
-        x[i as usize] = (*r.offset(i as isize) as i32 ^ p[i as usize] as i32) as u8;
-        i = i.wrapping_add(1);
-    }
-    ble_e_le(k, &raw mut x as *const u8, &raw mut x as *mut u8);
-    ble_copy(&raw mut p as *mut u8, ra, 6);
-    ble_copy((&raw mut p as *mut u8).offset(6), ia, 6);
-    ble_zero((&raw mut p as *mut u8).offset(12), 4);
-    i = 0;
-    while i < 16 {
-        x[i as usize] = (x[i as usize] as i32 ^ p[i as usize] as i32) as u8;
-        i = i.wrapping_add(1);
-    }
-    ble_e_le(k, &raw mut x as *const u8, out);
+/// Legacy short-term key s1 (Bluetooth Core, Vol 3, Part H, section
+/// 2.2.4). Encrypt the low halves of both random values with r2 first
+/// in little-endian order.
+pub(super) fn ble_smp_s1(k: &[u8; 16], r1: &[u8; 16], r2: &[u8; 16]) -> [u8; 16] {
+    let mut x = [0; 16];
+    x[..8].copy_from_slice(&r2[..8]);
+    x[8..].copy_from_slice(&r1[..8]);
+    ble_e_le(*k, x)
 }
 
-pub(super) unsafe fn ble_smp_s1(k: *const u8, r1: *const u8, r2: *const u8, out: *mut u8) {
-    let mut x: [u8; 16] = [0; 16];
-    ble_copy(&raw mut x as *mut u8, r2, 8);
-    ble_copy((&raw mut x as *mut u8).offset(8), r1, 8);
-    ble_e_le(k, &raw mut x as *const u8, out);
-}
-
-pub(super) unsafe fn ble_smp_passkey_tk(passkey: u32, tk: *mut u8) {
-    ble_zero(tk, 16);
-    *tk = passkey as u8;
-    *tk.offset(1) = (passkey >> 8) as u8;
-    *tk.offset(2) = (passkey >> 16) as u8;
+pub(super) fn ble_smp_passkey_tk(passkey: u32) -> [u8; 16] {
+    let mut tk = [0; 16];
+    tk[..3].copy_from_slice(&passkey.to_le_bytes()[..3]);
+    tk
 }
 
 // AES, CCM, and legacy pairing vectors from fm1-base.
@@ -301,12 +249,7 @@ mod tests {
     #[test]
     fn aes128_matches_fips_and_bluetooth_session_key_vectors() {
         fn encrypt(key: u128, input: u128) -> u128 {
-            let key = key.to_be_bytes();
-            let input = input.to_be_bytes();
-            let mut out = [0; 16];
-            // SAFETY: The key, input, and output are distinct 16-octet buffers.
-            unsafe { ble_aes128(key.as_ptr(), input.as_ptr(), out.as_mut_ptr()) };
-            u128::from_be_bytes(out)
+            u128::from_be_bytes(ble_aes128(&key.to_be_bytes(), &input.to_be_bytes()))
         }
 
         // FIPS 197 (2001), Appendix C.1.
@@ -339,15 +282,12 @@ mod tests {
         let mut packet = encrypted;
 
         // LL_START_ENC_RSP carries one opcode and a four-octet MIC.
-        // SAFETY: Each length fits the local packet. Only this test uses rx.
-        unsafe {
-            for len in 0..5 {
-                assert_eq!(ble_ccm_decrypt(&mut rx, 0x0f, packet.as_mut_ptr(), len), 0);
-                assert_eq!(packet, encrypted);
-                assert_eq!(rx.ctr, 0);
-            }
-            assert_eq!(ble_ccm_decrypt(&mut rx, 0x0f, packet.as_mut_ptr(), 5), 1);
+        for len in 0..5 {
+            assert!(!ble_ccm_decrypt(&mut rx, 0x0f, &mut packet[..len]));
+            assert_eq!(packet, encrypted);
+            assert_eq!(rx.ctr, 0);
         }
+        assert!(ble_ccm_decrypt(&mut rx, 0x0f, &mut packet));
         assert_eq!(packet[0], 0x06);
         assert_eq!(rx.ctr, 1);
     }
@@ -359,8 +299,7 @@ mod tests {
         let payload = b"\x17\x0076543210ABCDEFGHIJKLMNOPQ";
         let mut packet = [0; 31];
         packet[..27].copy_from_slice(payload);
-        // SAFETY: The buffer holds 27 octets and four more for the MIC.
-        unsafe { ble_ccm_encrypt(&mut tx, 0x06, packet.as_mut_ptr(), 27) };
+        assert!(ble_ccm_encrypt(&mut tx, 0x06, &mut packet));
         let expected = [
             0xf3, 0x88, 0x81, 0xe7, 0xbd, 0x94, 0xc9, 0xc3, 0x69, 0xb9, 0xa6, 0x68, 0x46, 0xdd,
             0x47, 0x86, 0xaa, 0x8c, 0x39, 0xce, 0x54, 0x0d, 0x0d, 0xae, 0x3a, 0xdc, 0xdf, 0x89,
@@ -375,53 +314,56 @@ mod tests {
             let mut changed = packet;
             changed[index] ^= mask;
             let before = changed;
-            // SAFETY: The local 31-octet copy includes its MIC.
-            let ok = unsafe { ble_ccm_decrypt(&mut rx, header, changed.as_mut_ptr(), 31) };
-            assert_eq!(ok, 0);
+            assert!(!ble_ccm_decrypt(&mut rx, header, &mut changed));
             assert_eq!(changed, before);
             assert_eq!((rx.ctr_hi, rx.ctr), (0, 1));
         }
 
         // The link layer masks NESN, SN, and MD (bits 2 to 4) before authentication.
-        // SAFETY: The original 31-octet packet still includes its MIC.
-        let ok = unsafe { ble_ccm_decrypt(&mut rx, 0x06 ^ 0x1c, packet.as_mut_ptr(), 31) };
-        assert_eq!(ok, 1);
+        assert!(ble_ccm_decrypt(&mut rx, 0x06 ^ 0x1c, &mut packet));
         assert_eq!(&packet[..27], payload);
         assert_eq!(rx.ctr, 2);
     }
 
     #[test]
     fn ccm_round_trips_payloads_across_a_counter_carry() {
-        let mut original = [0; 251];
+        let mut original = [0; 255];
         for (byte, value) in original.iter_mut().zip(0u8..) {
             *byte = value;
         }
-        for len in 1..=247u8 {
+        for n in 1..=251 {
             let mut tx = sample(0, u32::MAX);
             tx.ctr_hi = 0x12;
             let mut rx = tx;
             let mut packet = original;
 
-            // Encryption appends the MIC. Decryption counts it in the length.
-            // SAFETY: Each packet fits 247 payload octets and four MIC octets.
-            let ok = unsafe {
-                ble_ccm_encrypt(&mut tx, 0x02, packet.as_mut_ptr(), len);
-                ble_ccm_decrypt(&mut rx, 0x02, packet.as_mut_ptr(), len.strict_add(4))
-            };
-            assert_eq!(ok, 1, "length {len}");
-            let n = usize::from(len);
+            // The last four octets are reserved for the MIC in both directions.
+            let frame = &mut packet[..n + 4];
+            assert!(ble_ccm_encrypt(&mut tx, 0x02, frame), "length {n}");
+            assert!(ble_ccm_decrypt(&mut rx, 0x02, frame), "length {n}");
+            assert_eq!(packet[n + 4..], original[n + 4..]);
             assert_eq!(packet[..n], original[..n]);
             assert_eq!((tx.ctr_hi, tx.ctr), (0x13, 0));
             assert_eq!((rx.ctr_hi, rx.ctr), (0x13, 0));
         }
     }
 
+    #[test]
+    fn ccm_invalid_lengths_leave_packet_and_counters_intact() {
+        let mut state = sample(1, 123);
+        let mut packet = [0xa5; 256];
+        for len in [0, 1, 2, 3, 4, 256] {
+            assert!(!ble_ccm_encrypt(&mut state, 0x02, &mut packet[..len]));
+            assert!(!ble_ccm_decrypt(&mut state, 0x02, &mut packet[..len]));
+            assert_eq!((state.ctr_hi, state.ctr), (0, 123));
+            assert_eq!(packet, [0xa5; 256]);
+        }
+    }
+
     fn temporary_key(passkey: u32) -> [u8; 16] {
         // Bluetooth Core, Vol 3, Part H, section 2.3.5.3 encodes the
         // passkey as a 128-bit integer. Check that all high octets clear.
-        let mut key = [0xff; 16];
-        // SAFETY: The output reserves the full 16-octet key.
-        unsafe { ble_smp_passkey_tk(passkey, key.as_mut_ptr()) };
+        let key = ble_smp_passkey_tk(passkey);
         assert_eq!(key, u128::from(passkey).to_le_bytes());
         key
     }
@@ -441,22 +383,14 @@ mod tests {
             (999_999, 0x9764e409_5e4656f9_46d1713e_117e0cfc),
         ] {
             let key = temporary_key(passkey);
-            let mut out = [0; 16];
-            // SAFETY: Each PDU has seven octets, each address has six, and
-            // the key, random value, and separate output have sixteen each.
-            unsafe {
-                ble_smp_c1(
-                    key.as_ptr(),
-                    random.as_ptr(),
-                    request.as_ptr(),
-                    response.as_ptr(),
-                    1,
-                    initiator.as_ptr(),
-                    0,
-                    responder.as_ptr(),
-                    out.as_mut_ptr(),
-                );
-            }
+            let out = ble_smp_c1(
+                &key,
+                &random,
+                &request,
+                &response,
+                (1, &initiator),
+                (0, &responder),
+            );
             assert_eq!(u128::from_le_bytes(out), expected, "passkey {passkey}");
         }
     }
@@ -472,9 +406,7 @@ mod tests {
             (123_456, 0x6e22999f_da360d64_92fa4f2b_f0829e80),
         ] {
             let key = temporary_key(passkey);
-            let mut out = [0; 16];
-            // SAFETY: All four buffers are distinct and hold sixteen octets each.
-            unsafe { ble_smp_s1(key.as_ptr(), r1.as_ptr(), r2.as_ptr(), out.as_mut_ptr()) };
+            let out = ble_smp_s1(&key, &r1, &r2);
             assert_eq!(u128::from_le_bytes(out), expected, "passkey {passkey}");
         }
     }

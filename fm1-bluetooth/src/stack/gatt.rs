@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! GATT client for discovering the remote MIDI characteristic and subscribing.
+//!
+//! The client has one outstanding ATT request. It keeps the encoded request
+//! until the peer answers, so pairing or a full transmit queue can delay a
+//! send without restarting discovery. The parser borrows only the response
+//! and the client. It releases both before calling back into the stack.
+
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use super::att::{ble_att_midi_packet, ble_att_set_mtu};
 use super::central::{
@@ -9,437 +16,384 @@ use super::central::{
 use super::host::L2CAP_CID_ATT;
 use super::link::{ble_ll_encrypted, ble_ll_send};
 use super::midi::{MIDI_IO, MIDI_SERVICE};
-use super::prim::{ble_copy, ble_eq, ble_rd16, ble_wr16, ble_zero};
 use super::radio::ble_hw_time_us;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Idle,
+    Mtu,
+    Service,
+    Groups,
+    Characteristics,
+    Descriptors,
+    Subscribe,
+    Ready,
+    Failed,
+}
+
+enum Action {
+    Send,
+    Authenticate(u8),
+    Fail(u8, u8),
+    Ready,
+    Wait,
+}
+
+const NOT_FOUND: u8 = 0x0a;
+const NOT_SUPPORTED: u8 = 0x06;
+const ENCRYPTION: u8 = 0x0f;
+const KEY_SIZE: u8 = 0x0c;
+const AUTHENTICATION: u8 = 0x05;
+
 struct GattClient {
-    st: u8,
-    wait_sec: u8,
-    due: u8,
-    late_n: u8,
-    late_at: u32,
-    req: [u8; 23],
-    req_n: u8,
-    t_req: u32,
-    svc_s: u16,
-    svc_e: u16,
-    val: u16,
-    end: u16,
-    cccd: u16,
-    next: u16,
-}
-const G_READY: u32 = 7;
-const G_MTU: u32 = 1;
-const G_CCCD: u32 = 6;
-const G_DSC: u32 = 5;
-const G_FAIL: u32 = 8;
-const G_CHR: u32 = 4;
-const G_SVC_GRP: u32 = 3;
-const G_SVC: u32 = 2;
-const GE_NOT_FOUND: u32 = 10;
-const GE_NOT_SUPP: u32 = 6;
-const GE_ENC: u32 = 15;
-const GE_KEY_SIZE: u32 = 12;
-const GE_AUTHEN: u32 = 5;
-const G_IDLE: u32 = 0;
-
-static mut bgc: GattClient = GattClient {
-    st: 0,
-    wait_sec: 0,
-    due: 0,
-    late_n: 0,
-    late_at: 0,
-    req: [0; 23],
-    req_n: 0,
-    t_req: 0,
-    svc_s: 0,
-    svc_e: 0,
-    val: 0,
-    end: 0,
-    cccd: 0,
-    next: 0,
-};
-
-unsafe fn gc_send() {
-    if ble_ll_send(
-        L2CAP_CID_ATT as u16,
-        &raw mut bgc.req as *mut u8,
-        bgc.req_n as u16,
-    ) == 0
-    {
-        bgc.due = 1;
-        return;
-    }
-    bgc.due = 0;
-    bgc.t_req = ble_hw_time_us();
+    state: State,
+    waiting_for_security: bool,
+    due: bool,
+    retries: u8,
+    retry_at: u32,
+    // The largest request searches the entire handle range by 128-bit UUID.
+    request: [u8; 23],
+    len: usize,
+    sent_at: u32,
+    service_end: u16,
+    value: u16,
+    descriptor_end: u16,
 }
 
-unsafe fn gc_req_range(op: u8, s: u16, e: u16, type_0: u16) {
-    bgc.req[0] = op;
-    ble_wr16((&raw mut bgc.req as *mut u8).offset(1), s as u32);
-    ble_wr16((&raw mut bgc.req as *mut u8).offset(3), e as u32);
-    bgc.req_n = 5;
-    if type_0 != 0 {
-        ble_wr16((&raw mut bgc.req as *mut u8).offset(5), type_0 as u32);
-        bgc.req_n = 7;
-    }
-    gc_send();
-}
-
-unsafe fn gc_fail(why: u8, code: u8) {
-    bgc.st = G_FAIL as u8;
-    ble_central_gattc_fail(why, code);
-}
-
-unsafe fn gc_step(st: u8) {
-    bgc.st = st;
-}
-
-unsafe fn gc_find_service() {
-    gc_step(G_SVC as u8);
-    bgc.req[0] = 0x6;
-    ble_wr16((&raw mut bgc.req as *mut u8).offset(1), 1);
-    ble_wr16((&raw mut bgc.req as *mut u8).offset(3), 0xffff);
-    ble_wr16((&raw mut bgc.req as *mut u8).offset(5), 0x2800);
-    ble_copy(
-        (&raw mut bgc.req as *mut u8).offset(7),
-        MIDI_SERVICE.as_ptr(),
-        16,
-    );
-    bgc.req_n = 23;
-    gc_send();
-}
-
-unsafe fn gc_chars(from: u16) {
-    gc_step(G_CHR as u8);
-    gc_req_range(0x8, from, bgc.svc_e, 0x2803);
-}
-
-unsafe fn gc_descs(from: u16) {
-    if from as i32 > bgc.end as i32 {
-        gc_fail(BLE_CF_NO_MIDI as u8, 0);
-        return;
-    }
-    gc_step(G_DSC as u8);
-    gc_req_range(0x4, from, bgc.end, 0);
-}
-
-unsafe fn gc_subscribe() {
-    gc_step(G_CCCD as u8);
-    bgc.req[0] = 0x12;
-    ble_wr16((&raw mut bgc.req as *mut u8).offset(1), bgc.cccd as u32);
-    bgc.req[3] = 0x1;
-    bgc.req[4] = 0;
-    bgc.req_n = 5;
-    gc_send();
-}
-
-unsafe fn gc_service(s: u16, e: u16) {
-    bgc.svc_s = s;
-    bgc.svc_e = e;
-    bgc.val = 0;
-    gc_chars(s);
-}
-
-unsafe fn gc_chars_rsp(p: *const u8, n: u16) {
-    let mut i: u16 = 0;
-    let el: u16 = *p.offset(1) as u16;
-    let mut last: u16 = 0;
-    if (el as u32) < 7 {
-        return;
-    }
-    i = 2;
-    while i as i32 + el as i32 <= n as i32 {
-        let decl: u16 = ble_rd16(p.offset(i as isize));
-        let v: u16 = ble_rd16(p.offset(i as isize).offset(3));
-        last = decl;
-        if bgc.val != 0 && decl as i32 > bgc.val as i32 {
-            bgc.end = (decl as u32).wrapping_sub(1) as u16;
-            gc_descs((bgc.val as u32).wrapping_add(1) as u16);
-            return;
+impl GattClient {
+    const fn new() -> Self {
+        Self {
+            state: State::Idle,
+            waiting_for_security: false,
+            due: false,
+            retries: 0,
+            retry_at: 0,
+            request: [0; 23],
+            len: 0,
+            sent_at: 0,
+            service_end: 0,
+            value: 0,
+            descriptor_end: 0,
         }
-        if bgc.val == 0
-            && el as u32 == 21
-            && ble_eq(p.offset(i as isize).offset(5), MIDI_IO.as_ptr(), 16) != 0
-            && *p.offset((i as i32 + 2i32) as isize) as u32 & 0x10u32 != 0
-        {
-            bgc.val = v;
-        }
-        i = (i as i32 + el as i32) as u16;
     }
-    if last as i32 >= bgc.svc_e as i32 || last == 0 {
-        if bgc.val == 0 {
-            gc_fail(BLE_CF_NO_MIDI as u8, 0);
-            return;
-        }
-        bgc.end = bgc.svc_e;
-        gc_descs((bgc.val as u32).wrapping_add(1) as u16);
-        return;
-    }
-    gc_chars((last as u32).wrapping_add(1) as u16);
-}
 
-unsafe fn gc_descs_rsp(p: *const u8, n: u16) {
-    let mut i: u16 = 0;
-    let el: u16 = (if *p.offset(1) as u32 == 1 {
-        4u32
-    } else {
-        18u32
-    }) as u16;
-    let mut last: u16 = 0;
-    i = 2;
-    while i as i32 + el as i32 <= n as i32 {
-        last = ble_rd16(p.offset(i as isize));
-        if el as u32 == 4 && ble_rd16(p.offset(i as isize).offset(2)) as u32 == 0x2902 {
-            bgc.cccd = last;
-            gc_subscribe();
-            return;
-        }
-        i = (i as i32 + el as i32) as u16;
+    fn discovering(&self) -> bool {
+        !matches!(self.state, State::Idle | State::Ready | State::Failed)
+            && !self.waiting_for_security
     }
-    gc_descs((last as u32).wrapping_add(1) as u16);
-}
 
-unsafe fn gc_groups_rsp(p: *const u8, n: u16) {
-    let mut i: u16 = 0;
-    let el: u16 = *p.offset(1) as u16;
-    let mut last: u16 = 0;
-    if (el as u32) < 6 {
-        gc_fail(BLE_CF_GATT as u8, 0);
-        return;
-    }
-    i = 2;
-    while i as i32 + el as i32 <= n as i32 {
-        last = ble_rd16(p.offset(i as isize).offset(2));
-        if el as u32 == 20 && ble_eq(p.offset(i as isize).offset(4), MIDI_SERVICE.as_ptr(), 16) != 0
-        {
-            gc_service(ble_rd16(p.offset(i as isize)), last);
-            return;
-        }
-        i = (i as i32 + el as i32) as u16;
-    }
-    if last == 0 || last as u32 == 0xffff {
-        gc_fail(BLE_CF_NO_MIDI as u8, 0);
-        return;
-    }
-    gc_req_range(0x10, (last as u32).wrapping_add(1) as u16, 0xffff, 0x2800);
-}
-
-unsafe fn gc_error(p: *const u8) {
-    let code: u8 = *p.offset(4);
-    if code as i32 == GE_AUTHEN as i32
-        || code as i32 == GE_ENC as i32
-        || code as i32 == GE_KEY_SIZE as i32
-    {
-        if ble_central_gattc_auth(code) != 0 {
-            bgc.wait_sec = 1;
-        } else if code as i32 == GE_ENC as i32 && ble_ll_encrypted() != 0 && (bgc.late_n as u32) < 5
-        {
-            bgc.late_n = bgc.late_n.wrapping_add(1);
-            bgc.late_at = ble_hw_time_us().wrapping_add(700000);
-            if bgc.late_at == 0 {
-                bgc.late_at = 1;
-            }
+    // ATT handles are little-endian. Range requests share a five-byte prefix
+    // and may append a 16-bit attribute type (Core, Vol 3, Part F, 3.4).
+    fn range(&mut self, opcode: u8, first: u16, last: u16, kind: Option<u16>) {
+        self.request[0] = opcode;
+        self.request[1..3].copy_from_slice(&first.to_le_bytes());
+        self.request[3..5].copy_from_slice(&last.to_le_bytes());
+        self.len = if let Some(uuid) = kind {
+            self.request[5..7].copy_from_slice(&uuid.to_le_bytes());
+            7
         } else {
-            gc_fail(BLE_CF_AUTH as u8, code);
-        }
-        return;
+            5
+        };
     }
-    match bgc.st as i32 {
-        2 => {
-            if code as i32 == GE_NOT_SUPP as i32 {
-                gc_step(G_SVC_GRP as u8);
-                gc_req_range(0x10, 1, 0xffff, 0x2800);
-            } else {
-                gc_fail(
-                    (if code as i32 == GE_NOT_FOUND as i32 {
-                        BLE_CF_NO_MIDI as i32
-                    } else {
-                        BLE_CF_GATT as i32
-                    }) as u8,
-                    code,
-                );
+
+    fn characteristics(&mut self, first: u16) -> Action {
+        self.state = State::Characteristics;
+        self.range(0x08, first, self.service_end, Some(0x2803));
+        Action::Send
+    }
+
+    fn service(&mut self, first: u16, last: u16) -> Action {
+        self.service_end = last;
+        self.value = 0;
+        self.characteristics(first)
+    }
+
+    fn descriptors(&mut self, first: u16) -> Action {
+        if first > self.descriptor_end {
+            return Action::Fail(BLE_CF_NO_MIDI as u8, 0);
+        }
+        self.state = State::Descriptors;
+        self.range(0x04, first, self.descriptor_end, None);
+        Action::Send
+    }
+
+    // A characteristic declaration contains its own handle, the properties,
+    // the value handle, and a UUID. Only a notifiable MIDI I/O value is usable.
+    fn characteristic_response(&mut self, width: u8, records: &[u8]) -> Action {
+        if width < 7 {
+            return Action::Wait;
+        }
+        let mut last = 0;
+        for record in records.chunks_exact(usize::from(width)) {
+            last = u16::from_le_bytes([record[0], record[1]]);
+
+            // The next declaration bounds the descriptor search. A later
+            // characteristic may have its own notification descriptor.
+            if self.value != 0 && last > self.value {
+                self.descriptor_end = last - 1;
+                return self.descriptors(self.value.wrapping_add(1));
             }
-            return;
-        }
-        3 => {
-            gc_fail(
-                (if code as i32 == GE_NOT_FOUND as i32 {
-                    BLE_CF_NO_MIDI as i32
-                } else {
-                    BLE_CF_GATT as i32
-                }) as u8,
-                code,
-            );
-            return;
-        }
-        4 => {
-            if code as i32 == GE_NOT_FOUND as i32 && bgc.val != 0 {
-                bgc.end = bgc.svc_e;
-                gc_descs((bgc.val as u32).wrapping_add(1) as u16);
-            } else {
-                gc_fail(
-                    (if code as i32 == GE_NOT_FOUND as i32 {
-                        BLE_CF_NO_MIDI as i32
-                    } else {
-                        BLE_CF_GATT as i32
-                    }) as u8,
-                    code,
-                );
+            if self.value == 0 && record[2] & 0x10 != 0 && record[5..] == MIDI_IO {
+                self.value = u16::from_le_bytes([record[3], record[4]]);
             }
-            return;
         }
-        5 => {
-            gc_fail(
-                (if code as i32 == GE_NOT_FOUND as i32 {
-                    BLE_CF_NO_MIDI as i32
-                } else {
-                    BLE_CF_GATT as i32
-                }) as u8,
-                code,
-            );
-            return;
+
+        if last != 0 && last < self.service_end {
+            return self.characteristics(last + 1);
         }
-        _ => {
-            gc_fail(BLE_CF_GATT as u8, code);
-            return;
+        if self.value == 0 {
+            return Action::Fail(BLE_CF_NO_MIDI as u8, 0);
         }
-    };
+        self.descriptor_end = self.service_end;
+        self.descriptors(self.value.wrapping_add(1))
+    }
+
+    fn descriptor_response(&mut self, format: u8, records: &[u8]) -> Action {
+        // Find Information returns a handle followed by either a 16-bit or
+        // 128-bit UUID. Only the short UUID 0x2902 identifies the CCCD.
+        let width = if format == 1 { 4 } else { 18 };
+        let mut last = 0;
+        for record in records.chunks_exact(width) {
+            last = u16::from_le_bytes([record[0], record[1]]);
+            if record[2..] == [0x02, 0x29] {
+                self.state = State::Subscribe;
+                self.request[..5].copy_from_slice(&[0x12, record[0], record[1], 1, 0]);
+                self.len = 5;
+                return Action::Send;
+            }
+        }
+        self.descriptors(last.wrapping_add(1))
+    }
+
+    fn group_response(&mut self, width: u8, records: &[u8]) -> Action {
+        // Read By Group Type prefixes each service UUID with its start and
+        // end handles. Resume after the last group if this page has no match.
+        if width < 6 {
+            return Action::Fail(BLE_CF_GATT as u8, 0);
+        }
+        let mut last = 0;
+        for record in records.chunks_exact(usize::from(width)) {
+            last = u16::from_le_bytes([record[2], record[3]]);
+            if record[4..] == MIDI_SERVICE {
+                return self.service(u16::from_le_bytes([record[0], record[1]]), last);
+            }
+        }
+        if last == 0 || last == u16::MAX {
+            return Action::Fail(BLE_CF_NO_MIDI as u8, 0);
+        }
+        self.range(0x10, last + 1, u16::MAX, Some(0x2800));
+        Action::Send
+    }
+
+    fn error(&mut self, code: u8) -> Action {
+        match (self.state, code) {
+            (_, AUTHENTICATION | ENCRYPTION | KEY_SIZE) => Action::Authenticate(code),
+            // Fall back to enumerating primary services when the peer
+            // cannot look up a service directly by UUID.
+            (State::Service, NOT_SUPPORTED) => {
+                self.state = State::Groups;
+                self.range(0x10, 1, u16::MAX, Some(0x2800));
+                Action::Send
+            }
+            (State::Characteristics, NOT_FOUND) if self.value != 0 => {
+                self.descriptor_end = self.service_end;
+                self.descriptors(self.value.wrapping_add(1))
+            }
+            (
+                State::Service | State::Groups | State::Characteristics | State::Descriptors,
+                NOT_FOUND,
+            ) => Action::Fail(BLE_CF_NO_MIDI as u8, code),
+            _ => Action::Fail(BLE_CF_GATT as u8, code),
+        }
+    }
+
+    fn response(&mut self, opcode: u8, body: &[u8]) -> Action {
+        if !self.discovering() || self.retry_at != 0 {
+            return Action::Wait;
+        }
+
+        // Only a response to this request may clear its timeout. An Error
+        // Response identifies the request in its first operand.
+        if opcode == 0x01 {
+            if let [request, _, _, code] = body
+                && *request == self.request[0]
+            {
+                self.sent_at = 0;
+                return self.error(*code);
+            }
+            return Action::Wait;
+        }
+        if opcode != self.request[0].wrapping_add(1) {
+            return Action::Wait;
+        }
+        self.sent_at = 0;
+        match (self.state, body) {
+            (State::Mtu, _) => {
+                self.state = State::Service;
+                self.range(0x06, 1, u16::MAX, Some(0x2800));
+                self.request[7..].copy_from_slice(&MIDI_SERVICE);
+                self.len = self.request.len();
+                Action::Send
+            }
+            (State::Service, &[a, b, c, d, ..]) => {
+                self.service(u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))
+            }
+            (State::Service, _) => Action::Fail(BLE_CF_GATT as u8, 0),
+            (State::Groups, [width, records @ ..]) => self.group_response(*width, records),
+            (State::Characteristics, [width, records @ ..]) => {
+                self.characteristic_response(*width, records)
+            }
+            (State::Descriptors, [format, records @ ..]) => {
+                self.descriptor_response(*format, records)
+            }
+            (State::Subscribe, _) => {
+                self.state = State::Ready;
+                Action::Ready
+            }
+            _ => Action::Wait,
+        }
+    }
+}
+
+// CPU0 serializes all access to this client. End each borrow before invoking
+// callbacks, since a callback may query or reset the current link.
+static mut CLIENT: GattClient = GattClient::new();
+
+unsafe fn send() {
+    // SAFETY: The caller owns the link. The transmit ring copies the request
+    // synchronously and the radio cannot modify CLIENT during the copy.
+    unsafe {
+        let client = &*(&raw const CLIENT);
+        CLIENT.due = ble_ll_send(L2CAP_CID_ATT as u16, &client.request[..client.len]) == 0;
+        if !CLIENT.due {
+            CLIENT.sent_at = ble_hw_time_us();
+        }
+    }
+}
+
+unsafe fn fail(why: u8, code: u8) {
+    // SAFETY: The caller owns the link. Publish the failure before notifying
+    // the central so callbacks observe the new state.
+    unsafe {
+        CLIENT.state = State::Failed;
+        ble_central_gattc_fail(why, code);
+    }
 }
 
 pub(super) unsafe fn ble_gattc_reset() {
-    ble_zero(&raw mut bgc as *mut u8, size_of::<GattClient>() as u32);
+    // SAFETY: The caller serializes the single client on CPU0.
+    unsafe { CLIENT = GattClient::new() };
 }
 
 pub(super) unsafe fn ble_gattc_start() {
-    ble_gattc_reset();
-    gc_step(G_MTU as u8);
-    bgc.req[0] = 0x2;
-    ble_wr16((&raw mut bgc.req as *mut u8).offset(1), 247);
-    bgc.req_n = 3;
-    gc_send();
+    // SAFETY: The caller has exclusive access to the newly established link.
+    unsafe {
+        let mut client = GattClient::new();
+        client.state = State::Mtu;
+        client.request[..3].copy_from_slice(&[0x02, 247, 0]);
+        client.len = 3;
+        CLIENT = client;
+        send();
+    }
 }
 
 pub(super) unsafe fn ble_gattc_retry() {
-    if bgc.wait_sec == 0 {
-        return;
+    // SAFETY: The central owns the client during the security transition.
+    unsafe {
+        if CLIENT.waiting_for_security {
+            CLIENT.waiting_for_security = false;
+            send();
+        }
     }
-    bgc.wait_sec = 0;
-    gc_send();
 }
 
 pub(super) unsafe fn ble_gattc_midi() -> u16 {
-    return (if bgc.st as i32 == G_READY as i32 {
-        bgc.val as u32
-    } else {
-        0u32
-    }) as u16;
+    // SAFETY: The caller serializes the single client on CPU0.
+    unsafe {
+        if CLIENT.state == State::Ready {
+            CLIENT.value
+        } else {
+            0
+        }
+    }
 }
 
-pub(super) unsafe fn ble_gattc_rx(p: *const u8, n: u16) -> i32 {
-    let op: u8 = *p;
-    if op as u32 == 0x1b || op as u32 == 0x1d {
-        if op as u32 == 0x1d {
-            static mut conf: u8 = 0x1eu8;
-            ble_ll_send(L2CAP_CID_ATT as u16, &raw const conf, 1);
-        }
-        if n as u32 >= 3
-            && bgc.st as i32 == G_READY as i32
-            && ble_rd16(p.offset(1)) as i32 == bgc.val as i32
-        {
-            ble_att_midi_packet(p.offset(3), (n as u32).wrapping_sub(3) as u16);
-        }
-        return 1;
-    }
-    if op as u32 != 0x1 && (op as u32 & 1u32 == 0 || op as u32 > 0x19) {
-        return 0;
-    }
-    if bgc.st as i32 == G_IDLE as i32
-        || bgc.st as i32 == G_READY as i32
-        || bgc.st as i32 == G_FAIL as i32
-        || bgc.wait_sec != 0
-        || bgc.late_at != 0
-    {
-        return 1;
-    }
-    if op as u32 == 0x1 {
-        if n as u32 == 5 && *p.offset(1) as i32 == bgc.req[0] as i32 {
-            bgc.t_req = 0;
-            gc_error(p);
-        }
-        return 1;
-    }
-    if op as i32 != (bgc.req[0] as u32).wrapping_add(1) as u8 as i32 {
-        return 1;
-    }
-    bgc.t_req = 0;
-    match bgc.st as i32 {
-        1 => {
-            if n as u32 == 3 {
-                let m: u16 = ble_rd16(p.offset(1));
-                ble_att_set_mtu((if (m as u32) < 23 { 23u32 } else { m as u32 }) as u16);
-            }
-            gc_find_service();
-            return 1;
-        }
-        2 => {
-            if n as u32 >= 5 {
-                gc_service(ble_rd16(p.offset(1)), ble_rd16(p.offset(3)));
-            } else {
-                gc_fail(BLE_CF_GATT as u8, 0);
-            }
-            return 1;
-        }
-        3 => {
-            if n as u32 >= 2 {
-                gc_groups_rsp(p, n);
-            }
-            return 1;
-        }
-        4 => {
-            if n as u32 >= 2 {
-                gc_chars_rsp(p, n);
-            }
-            return 1;
-        }
-        5 => {
-            if n as u32 >= 2 {
-                gc_descs_rsp(p, n);
-            }
-            return 1;
-        }
-        6 => {
-            gc_step(G_READY as u8);
-            ble_central_gattc_ready();
-            return 1;
-        }
-        _ => return 1,
+pub(super) unsafe fn ble_gattc_rx(pdu: &[u8]) -> bool {
+    let Some((&opcode, body)) = pdu.split_first() else {
+        return false;
     };
+
+    if matches!(opcode, 0x1b | 0x1d) {
+        // SAFETY: The caller owns the link. Indications need confirmation
+        // even when the characteristic is unrelated to MIDI.
+        unsafe {
+            if opcode == 0x1d {
+                ble_ll_send(L2CAP_CID_ATT as u16, &[0x1e]);
+            }
+            if let [a, b, value @ ..] = body
+                && CLIENT.state == State::Ready
+                && u16::from_le_bytes([*a, *b]) == CLIENT.value
+            {
+                ble_att_midi_packet(value);
+            }
+        }
+        return true;
+    }
+
+    // Leave requests and commands for our own ATT server.
+    if opcode & 1 == 0 || opcode > 0x19 {
+        return false;
+    }
+
+    // SAFETY: The caller owns the link. The parser releases CLIENT before
+    // any transition can call back into the stack.
+    let action = unsafe { (&mut *(&raw mut CLIENT)).response(opcode, body) };
+    // SAFETY: All stack calls below execute synchronously on the owning CPU.
+    unsafe {
+        match action {
+            Action::Send => {
+                if let &[0x03, a, b] = pdu {
+                    ble_att_set_mtu(u16::from_le_bytes([a, b]).max(23));
+                }
+                send();
+            }
+            Action::Ready => ble_central_gattc_ready(),
+            Action::Fail(why, code) => fail(why, code),
+            Action::Authenticate(code) => {
+                if ble_central_gattc_auth(code) != 0 {
+                    CLIENT.waiting_for_security = true;
+                } else if code == ENCRYPTION && ble_ll_encrypted() != 0 && CLIENT.retries < 5 {
+                    // An encrypted link may become visible at the peer later.
+                    // Reserve zero as the sentinel for no scheduled retry.
+                    CLIENT.retries += 1;
+                    CLIENT.retry_at = ble_hw_time_us().wrapping_add(700_000).max(1);
+                } else {
+                    fail(BLE_CF_AUTH as u8, code);
+                }
+            }
+            Action::Wait => {}
+        }
+    }
+    true
 }
 
 pub(super) unsafe fn ble_gattc_event(now: u32) {
-    if bgc.st as i32 == G_IDLE as i32
-        || bgc.st as i32 == G_READY as i32
-        || bgc.st as i32 == G_FAIL as i32
-        || bgc.wait_sec != 0
-    {
-        return;
-    }
-    if bgc.late_at != 0 {
-        if now.wrapping_sub(bgc.late_at) as i32 >= 0 {
-            bgc.late_at = 0;
-            gc_send();
+    // SAFETY: The caller owns the link for this event. Elapsed and deadline
+    // comparisons wrap at the radio's 32-bit microsecond timer rollover.
+    unsafe {
+        if !(&*(&raw const CLIENT)).discovering() {
+            return;
         }
-        return;
-    }
-    if bgc.due != 0 {
-        gc_send();
-        return;
-    }
-    if bgc.t_req != 0 && now.wrapping_sub(bgc.t_req) > 30000000 {
-        gc_fail(BLE_CF_GATT as u8, 0xff);
+        if CLIENT.retry_at != 0 {
+            if now.wrapping_sub(CLIENT.retry_at) as i32 >= 0 {
+                CLIENT.retry_at = 0;
+                send();
+            }
+        } else if CLIENT.due {
+            send();
+        } else if CLIENT.sent_at != 0 && now.wrapping_sub(CLIENT.sent_at) > 30_000_000 {
+            fail(BLE_CF_GATT as u8, 0xff);
+        }
     }
 }
 
@@ -496,6 +450,50 @@ mod tests {
                 0x51, 0xa7, 0x33, 0x4b, 0xe8, 0xed, 0x5a, 0x0e, 0xb8, 3,
             ]
         );
+    }
+
+    #[test]
+    fn paged_discovery_limits_descriptors_to_the_midi_characteristic() {
+        use super::{Action, GattClient, MIDI_IO, MIDI_SERVICE, NOT_SUPPORTED, State};
+
+        let mut client = GattClient::new();
+        client.state = State::Service;
+        assert!(matches!(client.error(NOT_SUPPORTED), Action::Send));
+        assert_eq!(
+            &client.request[..client.len],
+            &[0x10, 1, 0, 0xff, 0xff, 0, 0x28]
+        );
+
+        // A page of short UUIDs ends at handle 6. The next page uses
+        // 128-bit UUIDs and contains the MIDI service at handles 7 to 20.
+        assert!(matches!(
+            client.response(0x11, &[6, 1, 0, 6, 0, 0, 0x18]),
+            Action::Send
+        ));
+        assert_eq!(
+            &client.request[..client.len],
+            &[0x10, 7, 0, 0xff, 0xff, 0, 0x28]
+        );
+        let mut service = [0; 21];
+        service[..5].copy_from_slice(&[20, 7, 0, 20, 0]);
+        service[5..].copy_from_slice(&MIDI_SERVICE);
+        assert!(matches!(client.response(0x11, &service), Action::Send));
+
+        // The next declaration starts at handle 12. Only handles 10 and
+        // 11 can describe the MIDI value at 9, even though the service
+        // continues through 20.
+        let mut characteristic = [0; 22];
+        characteristic[..6].copy_from_slice(&[21, 8, 0, 0x10, 9, 0]);
+        characteristic[6..].copy_from_slice(&MIDI_IO);
+        assert!(matches!(
+            client.response(0x09, &characteristic),
+            Action::Send
+        ));
+        assert!(matches!(
+            client.response(0x09, &[7, 12, 0, 0x02, 13, 0, 0, 0x2a]),
+            Action::Send
+        ));
+        assert_eq!(&client.request[..client.len], &[0x04, 10, 0, 11, 0]);
     }
 
     #[test]

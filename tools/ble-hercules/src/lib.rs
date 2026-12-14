@@ -168,7 +168,7 @@ fn start(address: &mut [u8; 6], idle: Link) -> Result<(), StartError> {
     });
     // SAFETY: the board is on CPU0, the claim is exclusive, and the native
     // startup writes six bytes synchronously. DMA uses only its own statics.
-    match unsafe { fm1_ble_start(address.as_mut_ptr(), u32::from(idle == Link::Scanning)) } {
+    match unsafe { fm1_ble_start(address, idle == Link::Scanning) } {
         0 => Ok(()),
         1 => Err(StartError::Cpu1Active),
         2 => Err(StartError::InterruptInUse),

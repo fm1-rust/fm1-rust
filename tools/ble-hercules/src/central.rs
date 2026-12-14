@@ -25,7 +25,7 @@ pub struct Report {
 }
 
 #[cfg(any(fm1, test))]
-const MIDI: [u8; 16] = 0x03b8_0e5a_ede8_4b33_a751_6ce3_4ec4_c700u128.to_le_bytes();
+const MIDI: [u8; 16] = 0x03b80e5aede84b33_a7516ce34ec4c700_u128.to_le_bytes();
 
 #[cfg(any(fm1, test))]
 impl Report {
@@ -106,8 +106,8 @@ impl MidiCentral {
         {
             let mut pdu = [0; 39];
             // SAFETY: the stack copies at most one 39-byte PDU synchronously.
-            let len = unsafe { fm1_ble_report(pdu.as_mut_ptr()) };
-            Report::parse(pdu.get(..len as usize)?)
+            let len = unsafe { fm1_ble_report(&mut pdu) };
+            Report::parse(&pdu[..len])
         }
         #[cfg(not(fm1))]
         None
@@ -124,7 +124,7 @@ impl MidiCentral {
         {
             // SAFETY: CPU0 owns the radio. The driver copies the address
             // before returning and masks both radio vectors during setup.
-            unsafe { fm1_ble_connect(peer.address.as_ptr(), u32::from(peer.random)) != 0 }
+            unsafe { fm1_ble_connect(&peer.address, peer.random) }
         }
         #[cfg(not(fm1))]
         {

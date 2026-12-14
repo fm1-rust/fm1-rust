@@ -9,9 +9,8 @@ use super::initiator::{
 };
 use super::link::{
     BLE_ERR_MIC_FAILURE, BLE_ERR_PIN_KEY_MISSING, BLE_ERR_REMOTE_USER, ble_ll_disconnect,
-    ble_ll_tx_room,
+    ble_ll_tx_room, ll_params_ok,
 };
-use super::prim::ble_rd16;
 use super::radio::ble_hw_time_us;
 use super::security::{ble_smp_pair, smp_init_rsp_late, smp_init_timed_out};
 use crate::platform::fm1_ble_pairing_allowed;
@@ -95,16 +94,16 @@ pub(super) unsafe fn ble_central_code() -> u8 {
     return bcen.code;
 }
 
-pub(super) unsafe fn ble_central_connect(p: *const ble_peer) -> i32 {
-    if ble_ll_connect(&raw const (*p).addr as *const u8, (*p).addr_rand) == 0 {
+pub(super) unsafe fn ble_central_connect(peer: &ble_peer) -> i32 {
+    if ble_ll_connect(&peer.addr, peer.addr_rand) == 0 {
         return 0;
     }
     bcen.prompted = 0;
-    bcen.peer = *p;
+    bcen.peer = *peer;
     bcen.st = BLE_CS_CONNECTING as u8;
     bcen.fail = BLE_CF_NONE as u8;
     bcen.code = 0;
-    return 1;
+    1
 }
 
 pub(super) unsafe fn ble_central_cancel() {
@@ -149,11 +148,7 @@ pub(super) unsafe fn ble_central_connected() {
     ble_gattc_start();
     if bcen.peer.bonded != 0 {
         bcen.enc_tried = 1;
-        ble_ll_start_enc(
-            &raw mut bcen.peer.ltk as *const u8,
-            &raw mut bcen.peer.rand as *const u8,
-            bcen.peer.ediv,
-        );
+        ble_ll_start_enc(&{ bcen.peer.ltk }, &{ bcen.peer.rand }, bcen.peer.ediv);
     }
 }
 
@@ -203,11 +198,7 @@ unsafe fn bcen_secure(code: u8) -> i32 {
     if bcen.peer.bonded != 0 {
         if bcen.enc_tried == 0 {
             bcen.enc_tried = 1;
-            ble_ll_start_enc(
-                &raw mut bcen.peer.ltk as *const u8,
-                &raw mut bcen.peer.rand as *const u8,
-                bcen.peer.ediv,
-            );
+            ble_ll_start_enc(&{ bcen.peer.ltk }, &{ bcen.peer.rand }, bcen.peer.ediv);
         }
         return 1;
     }
@@ -326,32 +317,59 @@ pub(super) unsafe fn ble_central_event() {
     }
 }
 
-pub(super) unsafe fn ble_central_sig(d: *const u8, n: u16) -> u8 {
-    let mut imin: u16 = 0;
-    let mut imax: u16 = 0;
-    let mut lat: u16 = 0;
-    let mut to: u16 = 0;
-    if (n as u32) < 8 {
+/// Validate an L2CAP Connection Parameter Update Request before asking
+/// the controller to schedule it (Bluetooth Core, Vol 3, Part A, 4.20).
+fn connection_params(data: &[u8]) -> Option<(u16, u16, u16)> {
+    let &[a, b, c, d, e, f, g, h, ..] = data else {
+        return None;
+    };
+    let min = u16::from_le_bytes([a, b]);
+    let max = u16::from_le_bytes([c, d]);
+    let latency = u16::from_le_bytes([e, f]);
+    let timeout = u16::from_le_bytes([g, h]);
+    // Check the longest permitted interval against the same supervision
+    // timeout and latency rules used when establishing a link.
+    ((6..=max).contains(&min) && ll_params_ok(max.into(), latency.into(), timeout.into()) != 0)
+        .then_some((min, max, timeout))
+}
+
+pub(super) unsafe fn ble_central_sig(data: &[u8]) -> u8 {
+    let Some((min, max, timeout)) = connection_params(data) else {
         return 1;
-    }
-    imin = ble_rd16(d);
-    imax = ble_rd16(d.offset(2));
-    lat = ble_rd16(d.offset(4));
-    to = ble_rd16(d.offset(6));
-    if (imin as u32) < 6
-        || imin as i32 > imax as i32
-        || imax as u32 > 3200
-        || lat as u32 > 499
-        || (to as u32) < 10
-        || to as u32 > 3200
-        || (to as u32).wrapping_mul(4) <= 1u32.wrapping_add(lat as u32).wrapping_mul(imax as u32)
-    {
-        return 1;
-    }
-    ble_ll_conn_update(imin, imax, to);
-    return 0;
+    };
+    ble_ll_conn_update(min, max, timeout);
+    0
 }
 
 pub(super) unsafe fn fm1_ble_need_pair() {
     bcen_fail(BLE_CF_NEED_PAIR as u8, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connection_params;
+
+    #[test]
+    fn supervision_timeout_must_exceed_twice_the_longest_gap() {
+        // At 25 ms per interval, skipping one event gives a 50 ms gap.
+        // A 100 ms timeout is exactly twice the gap. The next tick passes.
+        let mut request = [6, 0, 20, 0, 1, 0, 10, 0];
+        assert_eq!(connection_params(&request), None);
+        request[6] = 11;
+        assert_eq!(connection_params(&request), Some((6, 20, 11)));
+        for len in 0..request.len() {
+            assert_eq!(connection_params(&request[..len]), None);
+        }
+    }
+
+    #[test]
+    fn interval_and_latency_limits_use_both_octets() {
+        let request = [6, 0, 0x80, 0x0c, 0, 0, 0x80, 0x0c];
+        assert_eq!(connection_params(&request), Some((6, 3200, 3200)));
+        assert_eq!(
+            connection_params(&[6, 0, 0x81, 0x0c, 0, 0, 0x80, 0x0c]),
+            None
+        );
+        assert_eq!(connection_params(&[6, 0, 6, 0, 0xf4, 1, 0x80, 0x0c]), None);
+    }
 }

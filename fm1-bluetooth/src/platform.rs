@@ -16,7 +16,7 @@ pub(crate) use crate::stack::simulation::{
 #[cfg(not(test))]
 unsafe extern "Rust" {
     pub(crate) fn fm1_ble_pairing_allowed() -> i32;
-    pub(crate) fn fm1_ble_tx_peek(time_ms: *mut u32) -> u32;
+    pub(crate) fn fm1_ble_tx_peek() -> Option<(u32, u32)>;
     pub(crate) fn fm1_ble_tx_pop();
     pub(crate) fn fm1_ble_rx(packet: u32, time_ms: u16, last_ms: u16);
     pub(crate) fn fm1_ble_link(connected: u32, subscribed: u32, initiating: u32);

@@ -10,7 +10,6 @@ use super::link::{
     UPD_CHM, UPD_CONN, ble_ll_hw_connect_ind, ble_ll_hw_event_end, ble_ll_hw_rx, ble_ll_hw_tx,
     ble_ll_hw_tx_acked, ble_ll_hw_tx_pending,
 };
-use super::prim::ble_eq;
 use super::registers::{
     fm1_ble_col_rd, fm1_ble_col_wr, fm1_ble_event_ack, fm1_ble_event_tail, fm1_ble_irq_attach,
     fm1_ble_irqs_hold, fm1_ble_link_irqs_on, fm1_ble_link_stop, fm1_ble_rng32, fm1_ble_rx_ack,
@@ -296,19 +295,10 @@ pub(super) unsafe fn ble_hw_time_us() -> u32 {
     return t;
 }
 
-pub(super) unsafe fn ble_hw_rand(mut out: *mut u8, mut n: u8) {
-    while n != 0 {
-        let mut r: u32 = fm1_ble_rng32();
-        let mut k: u32 = 0;
-        k = 0;
-        while k < 4 && n != 0 {
-            let fresh23 = out;
-            out = out.offset(1);
-            *fresh23 = r as u8;
-            k = k.wrapping_add(1);
-            n = n.wrapping_sub(1);
-            r >>= 8i32;
-        }
+pub(super) unsafe fn ble_hw_rand(out: &mut [u8]) {
+    for chunk in out.chunks_mut(4) {
+        let word = fm1_ble_rng32().to_le_bytes();
+        chunk.copy_from_slice(&word[..chunk.len()]);
     }
 }
 
@@ -809,7 +799,7 @@ unsafe fn hw_scan_backoff(type_0: u8) {
             }
         }
         drv.bo_sent = 1;
-        ble_hw_rand(&raw mut r, 1);
+        ble_hw_rand(core::slice::from_mut(&mut r));
         drv.bo_count = 1u32.wrapping_add((r as i32 % drv.bo_upper as i32) as u32) as u8;
         if drv.bo_count == 0 {
             drv.bo_count = 1;
@@ -833,7 +823,7 @@ unsafe fn hw_scan_take(b: u32) {
     let rssi: u16 = core::ptr::read_volatile(&raw const bb_storage.0.block.cb.rssi[2]);
     let n: u8 = (dh as i32 >> 8) as u8;
     let type_0: u8 = (ah as u32 & 0xfu32) as u8;
-    let ch: u8 = core::ptr::read_volatile(&raw const bb_storage.0.block.cb.lastchmap) as u8;
+    let _ = core::ptr::read_volatile(&raw const bb_storage.0.block.cb.lastchmap);
     let mut pdu: *mut u8 = core::ptr::null_mut::<u8>();
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.rxstat[b as usize], 0u16);
     core::ptr::write_volatile(
@@ -859,7 +849,8 @@ unsafe fn hw_scan_take(b: u32) {
     *pdu = ah as u8;
     *pdu.offset(1) = n;
     hw_scan_backoff(type_0);
-    ble_ll_hw_adv_report(pdu, (n as u32).wrapping_add(2) as u8, rssi, ch);
+    // The completed RX slot holds the header and at most 37 scan bytes.
+    ble_ll_hw_adv_report(core::slice::from_raw_parts(pdu, usize::from(n) + 2), rssi);
 }
 
 unsafe fn hw_rx_scan() {
@@ -1106,9 +1097,9 @@ unsafe fn hw_init_take(b: u32) {
     if (type_0 == 0
         || type_0 as u32 == 0x1
             && n as u32 == 12
-            && ble_eq(p.offset(6), &raw mut drv.init_own as *mut u8, 6) != 0
+            && p.add(6).cast::<[u8; 6]>().read() == { drv.init_own }
             && ((ah as i32 >> 7) as u32 & 1u32) as u8 as i32 == drv.init_own_rand as i32)
-        && ble_eq(p, &raw mut drv.init_peer as *mut u8, 6) != 0
+        && p.cast::<[u8; 6]>().read() == { drv.init_peer }
         && ((ah as i32 >> 6) as u32 & 1u32) as u8 as i32 == drv.init_peer_rand as i32
     {
         if drv.init_hit == 0 {
@@ -1496,7 +1487,9 @@ unsafe fn hw_tx_empty(b: u32, s: u32) -> i32 {
     pdu = (&raw mut (*(&raw mut bb_storage.0.block.tx as *mut TxBuffer).offset(b as isize)).buf
         as *mut u8)
         .offset(20u32.wrapping_sub(2) as isize);
-    n = ble_ll_hw_tx(pdu);
+    // This empty TX slot belongs to the CPU until it is submitted below.
+    // Starting at offset 18 leaves 258 bytes for a 257-byte maximum PDU.
+    n = ble_ll_hw_tx(&mut *pdu.cast::<[u8; 257]>());
     if n == 0 {
         core::ptr::write_volatile(
             &raw mut bb_storage.0.block.cb.intframe,
@@ -1597,14 +1590,14 @@ unsafe fn hw_adv_parse(b: u32, o: *mut hw_adv_pdu) -> i32 {
         .offset(b as isize))
     .buf as *mut u8)
         .offset(20);
-    let adva: *const u8 = drv.adv.adv.offset(2);
+    let adva = drv.adv.adv.add(2).cast::<[u8; 6]>().read();
     let mut t: u8 = (core::ptr::read_volatile(&raw const bb_storage.0.block.cb.rxahdr[b as usize])
         as u32
         & 0xfu32) as u8;
     let n: u8 = (core::ptr::read_volatile(&raw const bb_storage.0.block.cb.rxdhdr[b as usize])
         as i32
         >> 8) as u8;
-    if hw_any(p, 6) != 0 && ble_eq(p.offset(6), adva, 6) != 0 {
+    if hw_any(p, 6) != 0 && p.add(6).cast::<[u8; 6]>().read() == adva {
         (*o).pdu = p.offset(-2isize);
         (*o).layout = 1;
         if t as u32 != 3 && t as u32 != 5 {
@@ -1631,7 +1624,7 @@ unsafe fn hw_adv_parse(b: u32, o: *mut hw_adv_pdu) -> i32 {
     t = (*p as u32 & 0xfu32) as u8;
     if (t as u32 == 3 && *p.offset(1) as u32 == 12 || t as u32 == 5 && *p.offset(1) as u32 == 34)
         && hw_any(p.offset(2), 6) != 0
-        && ble_eq(p.offset(8), adva, 6) != 0
+        && p.add(8).cast::<[u8; 6]>().read() == adva
     {
         (*o).pdu = p;
         (*o).layout = 2;
@@ -1713,7 +1706,7 @@ unsafe fn hw_rx_adv(b: u32, found: u8) {
         &raw mut bb_storage.0.block.cb.rxahdr[b as usize],
         core::ptr::read_volatile::<u16>(&raw const bb_storage.0.block.cb.rxdhdr[b as usize]),
     );
-    if ble_ll_hw_connect_ind(o.pdu, (o.len as u32).wrapping_add(2) as u8) == 0
+    if ble_ll_hw_connect_ind(core::slice::from_raw_parts(o.pdu, usize::from(o.len) + 2)) == 0
         && drv.state as i32 == HW_ADV as i32
     {
         hw_adv_program();
@@ -1840,7 +1833,12 @@ unsafe fn hw_rx_service() {
             *pdu = (dh as u32 & 0x1fu32) as u8;
             *pdu.offset(1) = (dh as i32 >> 8) as u8;
             if *pdu.offset(1) as i32 != 0 || *pdu as u32 & 3u32 != 1 {
-                ble_ll_hw_rx(pdu, (*pdu.offset(1) as u32).wrapping_add(2) as u16);
+                // RX ownership stays with the CPU until rxbufcntl is cleared.
+                // The header and byte-sized payload fit after the 18-byte prefix.
+                ble_ll_hw_rx(core::slice::from_raw_parts(
+                    pdu,
+                    usize::from(*pdu.add(1)) + 2,
+                ));
             }
             if drv.r#gen as i32 != g as i32 {
                 return;

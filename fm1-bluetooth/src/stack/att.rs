@@ -1,769 +1,457 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Attribute server, local service database, and MIDI delivery for both roles.
+//!
+//! Requests arrive as complete ATT PDUs after L2CAP reassembly. Discovery
+//! and reads use an immutable database and a snapshot of the few values
+//! that change during a connection (Bluetooth Core, Vol 3, Part F, 3.4).
 
 use super::adapter::{ble_app_midi_in, ble_app_midi_peek, ble_app_midi_pop, ble_app_state};
 use super::gatt::{ble_gattc_midi, ble_gattc_rx};
 use super::host::{L2CAP_CID_ATT, ble_gap_name, ble_sig_want_fast};
 use super::initiator::ble_ll_central;
-use super::link::{ble_ll_connected, ble_ll_encrypted, ble_ll_send, ble_ll_tx_room};
-use super::midi::{MIDI_IO, MIDI_SERVICE};
-use super::midi::{
-    ble_midi_dec, ble_midi_dec_reset, ble_midi_enc, ble_midi_enc_add, ble_midi_enc_begin,
-    ble_midi_enc_len, ble_midi_enc_reset, ble_midi_last_ts,
-};
-use super::prim::{ble_copy, ble_eq, ble_min, ble_rd16, ble_wr16};
+use super::link::{ble_ll_connected, ble_ll_send, ble_ll_tx_room};
+use super::midi::{Decoder, Encode, Encoder, MIDI_IO, MIDI_SERVICE, last_timestamp};
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+const MAX_MTU: u16 = 247;
+const ATT_ERR_HANDLE: u8 = 1;
+const ATT_ERR_READ: u8 = 2;
+const ATT_ERR_WRITE: u8 = 3;
+const ATT_ERR_PDU: u8 = 4;
+const ATT_ERR_NOT_SUPP: u8 = 6;
+const ATT_ERR_OFFSET: u8 = 7;
+const ATT_ERR_NOT_FOUND: u8 = 10;
+const ATT_ERR_VAL_LEN: u8 = 13;
+const ATT_ERR_GROUP: u8 = 16;
+
+const H_NAME: u16 = 3;
+const H_SC: u16 = 10;
+const H_SC_CCC: u16 = 11;
+const H_MIDI_IO: u16 = 14;
+const H_MIDI_CCC: u16 = 15;
+const H_LAST: u16 = H_MIDI_CCC;
+
+const A_R: u8 = 1;
+const A_W: u8 = 2;
+const A_SVC: u8 = 4;
+const A_128: u8 = 8;
+
+struct Attribute {
+    uuid: u16,
+    flags: u8,
+    value: &'static [u8],
+}
+
+impl Attribute {
+    const fn new(uuid: u16, flags: u8, value: &'static [u8]) -> Self {
+        Self { uuid, flags, value }
+    }
+
+    fn matches(&self, uuid: &[u8]) -> bool {
+        if self.flags & A_128 != 0 {
+            uuid == MIDI_IO
+        } else {
+            uuid16(uuid) == Some(self.uuid)
+        }
+    }
+}
+
+const V_SC: [u8; 4] = [1, 0, 0xff, 0xff];
+const V_MIDI_D: [u8; 19] = {
+    // Read, write without response, and notify on the MIDI I/O handle.
+    let mut declaration = [0; 19];
+    declaration[0] = 0x16;
+    declaration[1] = H_MIDI_IO as u8;
+    let mut i = 0;
+    while i < 16 {
+        declaration[3 + i] = MIDI_IO[i];
+        i += 1;
+    }
+    declaration
+};
+
+// A handle is an index into this table. Handle zero is reserved. For
+// dynamic attributes the snapshot below supplies the value at read time.
+static ATT_DB: [Attribute; H_LAST as usize + 1] = [
+    Attribute::new(0, 0, &[]),
+    // Generic Access. Preferred intervals are 6..=9 units of 1.25 ms,
+    // zero latency, and a supervision timeout of 100 units of 10 ms.
+    Attribute::new(0x2800, A_R | A_SVC, &[0, 0x18]),
+    Attribute::new(0x2803, A_R, &[2, H_NAME as u8, 0, 0, 0x2a]),
+    Attribute::new(0x2a00, A_R, &[]),
+    Attribute::new(0x2803, A_R, &[2, 5, 0, 1, 0x2a]),
+    Attribute::new(0x2a01, A_R, &[0, 0]),
+    Attribute::new(0x2803, A_R, &[2, 7, 0, 4, 0x2a]),
+    Attribute::new(0x2a04, A_R, &[6, 0, 9, 0, 0, 0, 100, 0]),
+    // Generic Attribute, Service Changed, and its client configuration.
+    Attribute::new(0x2800, A_R | A_SVC, &[1, 0x18]),
+    Attribute::new(0x2803, A_R, &[0x20, H_SC as u8, 0, 5, 0x2a]),
+    Attribute::new(0x2a05, 0, &V_SC),
+    Attribute::new(0x2902, A_R | A_W, &[]),
+    // MIDI service, characteristic declaration, I/O, and subscription.
+    Attribute::new(0x2800, A_R | A_SVC, &MIDI_SERVICE),
+    Attribute::new(0x2803, A_R, &V_MIDI_D),
+    Attribute::new(0, A_R | A_W | A_128, &[]),
+    Attribute::new(0x2902, A_R | A_W, &[]),
+];
+
+struct Values {
+    name: [u8; 9],
+    service_changed: [u8; 2],
+    midi: [u8; 2],
+}
+
+impl Values {
+    fn get(&self, handle: u16) -> &[u8] {
+        match handle {
+            H_NAME => &self.name,
+            H_SC_CCC => &self.service_changed,
+            H_MIDI_CCC => &self.midi,
+            _ => ATT_DB[usize::from(handle)].value,
+        }
+    }
+}
+
 struct AttState {
     mtu: u16,
     ccc_sc: u8,
     ccc_midi: u8,
-    sc_due: u8,
-    ind_wait: u8,
-    enc: ble_midi_enc,
-    dec: ble_midi_dec,
-    buf: [u8; 247],
-    dyn_0: [u8; 2],
+    sc_due: bool,
+    ind_wait: bool,
+    enc: Encoder,
+    dec: Decoder,
+    buf: [u8; MAX_MTU as usize],
 }
-const ATT_ERR_PDU: u32 = 4;
-const ATT_ERR_NOT_SUPP: u32 = 6;
-const H_SC_CCC: u32 = 11;
-const ATT_ERR_VAL_LEN: u32 = 13;
-const H_MIDI_IO: u32 = 14;
-const ATT_ERR_AUTHEN: u32 = 5;
-const H_MIDI_CCC: u32 = 15;
-const ATT_ERR_WRITE: u32 = 3;
-const A_W: u32 = 2;
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-struct Attribute {
-    type_0: u16,
-    flags: u8,
-    len: u8,
-    val: *const u8,
-}
-const A_R: u32 = 1;
-const A_128: u32 = 8;
-const A_SVC: u32 = 4;
-const H_SC: u32 = 10;
-const H_PPCP: u32 = 7;
-const H_APP: u32 = 5;
-const H_NAME: u32 = 3;
-const ATT_ERR_HANDLE: u32 = 1;
-const H_LAST: u32 = 15;
-const ATT_ERR_OFFSET: u32 = 7;
-const ATT_ERR_READ: u32 = 2;
-const ATT_ERR_NOT_FOUND: u32 = 10;
-const ATT_ERR_GROUP: u32 = 16;
-const H_MIDI_D: u32 = 13;
-const H_MIDI: u32 = 12;
-const H_SC_D: u32 = 9;
-const H_GATT: u32 = 8;
-const H_PPCP_D: u32 = 6;
-const H_APP_D: u32 = 4;
-const H_NAME_D: u32 = 2;
-const H_GAP: u32 = 1;
-
-static ATT_BASE: [u8; 16] = [
-    0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0, 0, 0, 0,
-];
-
-static V_GAP: [u8; 2] = [0, 0x18];
-
-static V_GATT: [u8; 2] = [0x1, 0x18];
-
-static V_NAME_D: [u8; 5] = [0x2, H_NAME as u8, 0, 0, 0x2a];
-
-static V_APP_D: [u8; 5] = [0x2, H_APP as u8, 0, 0x1, 0x2a];
-
-static V_PPCP_D: [u8; 5] = [0x2, H_PPCP as u8, 0, 0x4, 0x2a];
-
-static V_SC_D: [u8; 5] = [0x20, H_SC as u8, 0, 0x5, 0x2a];
-
-static V_APP: [u8; 2] = [(0u32 & 0xffu32) as u8, (0u32 >> 8i32) as u8];
-
-static V_PPCP: [u8; 8] = [
-    (6u32 & 0xffu32) as u8,
-    (6u32 >> 8i32) as u8,
-    (9u32 & 0xffu32) as u8,
-    (9u32 >> 8i32) as u8,
-    (0u32 & 0xffu32) as u8,
-    (0u32 >> 8i32) as u8,
-    (100u32 & 0xffu32) as u8,
-    (100u32 >> 8i32) as u8,
-];
-
-static V_SC: [u8; 4] = [0x1, 0, 0xff, 0xff];
-
-static V_MIDI_D: [u8; 19] = [
-    0x16,
-    H_MIDI_IO as u8,
-    0,
-    0xf3,
-    0x6b,
-    0x10,
-    0x9d,
-    0x66,
-    0xf2,
-    0xa9,
-    0xa1,
-    0x12,
-    0x41,
-    0x68,
-    0x38,
-    0xdb,
-    0xe5,
-    0x72,
-    0x77,
-];
-
-static mut ATT_DB: [Attribute; 16] = {
-    [
-        Attribute {
-            type_0: 0u16,
-            flags: 0u8,
-            len: 0u8,
-            val: core::ptr::null::<u8>(),
-        },
-        Attribute {
-            type_0: 0x2800u16,
-            flags: (A_R as i32 | A_SVC as i32) as u8,
-            len: 2u8,
-            val: &raw const V_GAP as *const u8,
-        },
-        Attribute {
-            type_0: 0x2803u16,
-            flags: A_R as u8,
-            len: 5u8,
-            val: &raw const V_NAME_D as *const u8,
-        },
-        Attribute {
-            type_0: 0x2a00u16,
-            flags: A_R as u8,
-            len: 1u8,
-            val: core::ptr::null::<u8>(),
-        },
-        Attribute {
-            type_0: 0x2803u16,
-            flags: A_R as u8,
-            len: 5u8,
-            val: &raw const V_APP_D as *const u8,
-        },
-        Attribute {
-            type_0: 0x2a01u16,
-            flags: A_R as u8,
-            len: 2u8,
-            val: &raw const V_APP as *const u8,
-        },
-        Attribute {
-            type_0: 0x2803u16,
-            flags: A_R as u8,
-            len: 5u8,
-            val: &raw const V_PPCP_D as *const u8,
-        },
-        Attribute {
-            type_0: 0x2a04u16,
-            flags: A_R as u8,
-            len: 8u8,
-            val: &raw const V_PPCP as *const u8,
-        },
-        Attribute {
-            type_0: 0x2800u16,
-            flags: (A_R as i32 | A_SVC as i32) as u8,
-            len: 2u8,
-            val: &raw const V_GATT as *const u8,
-        },
-        Attribute {
-            type_0: 0x2803u16,
-            flags: A_R as u8,
-            len: 5u8,
-            val: &raw const V_SC_D as *const u8,
-        },
-        Attribute {
-            type_0: 0x2a05u16,
-            flags: 0u8,
-            len: 4u8,
-            val: &raw const V_SC as *const u8,
-        },
-        Attribute {
-            type_0: 0x2902u16,
-            flags: (A_R as i32 | A_W as i32) as u8,
-            len: 2u8,
-            val: core::ptr::null::<u8>(),
-        },
-        Attribute {
-            type_0: 0x2800u16,
-            flags: (A_R as i32 | A_SVC as i32) as u8,
-            len: 16u8,
-            val: MIDI_SERVICE.as_ptr(),
-        },
-        Attribute {
-            type_0: 0x2803u16,
-            flags: A_R as u8,
-            len: 19u8,
-            val: &raw const V_MIDI_D as *const u8,
-        },
-        Attribute {
-            type_0: 0u16,
-            flags: (A_R as i32 | A_W as i32 | A_128 as i32) as u8,
-            len: 0u8,
-            val: core::ptr::null::<u8>(),
-        },
-        Attribute {
-            type_0: 0x2902u16,
-            flags: (A_R as i32 | A_W as i32) as u8,
-            len: 2u8,
-            val: core::ptr::null::<u8>(),
-        },
-    ]
-};
 
 static mut batt: AttState = AttState {
-    mtu: 0,
+    mtu: 23,
     ccc_sc: 0,
     ccc_midi: 0,
-    sc_due: 0,
-    ind_wait: 0,
-    enc: ble_midi_enc {
-        buf: core::ptr::null::<u8>() as *mut u8,
-        cap: 0,
-        len: 0,
-        hi: 0,
-        lo: 0,
-        rs: 0,
-        sysex: 0,
-    },
-    dec: ble_midi_dec {
-        rs: 0,
-        need: 0,
-        got: 0,
-        d: [0; 2],
-        cur: 0,
-        sysex: 0,
-        sx_n: 0,
-        sx: [0; 3],
-    },
-    buf: [0; 247],
-    dyn_0: [0; 2],
+    sc_due: false,
+    ind_wait: false,
+    enc: Encoder::new(),
+    dec: Decoder::new(),
+    buf: [0; MAX_MTU as usize],
 };
 
 pub(super) unsafe fn ble_att_reset() {
     batt.mtu = 23;
-    batt.ind_wait = 0;
-    batt.sc_due = batt.ind_wait;
-    batt.ccc_midi = batt.sc_due;
-    batt.ccc_sc = batt.ccc_midi;
-    ble_midi_enc_reset(&raw mut batt.enc);
-    ble_midi_dec_reset(&raw mut batt.dec);
+    batt.ind_wait = false;
+    batt.sc_due = false;
+    batt.ccc_midi = 0;
+    batt.ccc_sc = 0;
+    batt.enc = Encoder::new();
+    batt.dec = Decoder::new();
 }
 
 pub(super) unsafe fn ble_midi_ready() -> i32 {
-    if ble_ll_central() != 0 {
-        return (ble_gattc_midi() as i32 != 0) as i32;
-    }
-    return (ble_ll_connected() != 0 && batt.ccc_midi as u32 & 1u32 != 0) as i32;
+    i32::from(if ble_ll_central() != 0 {
+        ble_gattc_midi() != 0
+    } else {
+        ble_ll_connected() != 0 && batt.ccc_midi & 1 != 0
+    })
 }
 
 pub(super) unsafe fn ble_att_set_mtu(client_mtu: u16) {
-    batt.mtu = ble_min(
-        if (client_mtu as u32) < 23 {
-            23u32
-        } else {
-            client_mtu as u32
-        },
-        247,
-    ) as u16;
+    batt.mtu = client_mtu.clamp(23, MAX_MTU);
 }
 
-unsafe fn att_send(n: u16) {
-    ble_ll_send(L2CAP_CID_ATT as u16, &raw mut batt.buf as *mut u8, n);
+unsafe fn att_send(bytes: &[u8]) {
+    ble_ll_send(L2CAP_CID_ATT as u16, bytes);
 }
 
-unsafe fn att_need_enc(h: u16) -> i32 {
-    return (0i32 != 0
-        && (h as i32 == H_MIDI_IO as i32 || h as i32 == H_MIDI_CCC as i32)
-        && ble_ll_encrypted() == 0) as i32;
+unsafe fn att_error(op: u8, handle: u16, err: u8) {
+    let [lo, hi] = handle.to_le_bytes();
+    att_send(&[1, op, lo, hi, err]);
 }
 
-unsafe fn att_error(op: u8, h: u16, err: u8) {
-    batt.buf[0] = 0x1;
-    batt.buf[1] = op;
-    ble_wr16((&raw mut batt.buf as *mut u8).offset(2), h as u32);
-    batt.buf[4] = err;
-    att_send(5);
+// A 16-bit UUID can also be sent embedded in the Bluetooth Base UUID.
+// The low word of the 32-bit short form occupies wire bytes 12 and 13.
+fn uuid16(uuid: &[u8]) -> Option<u16> {
+    const BASE: [u8; 12] = [0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0];
+    match *uuid {
+        [lo, hi] => Some(u16::from_le_bytes([lo, hi])),
+        [ref prefix @ .., lo, hi, 0, 0] if prefix == BASE => Some(u16::from_le_bytes([lo, hi])),
+        _ => None,
+    }
 }
 
-unsafe fn att_len(h: u16, v: *mut *const u8) -> u8 {
-    if !ATT_DB[h as usize].val.is_null() || ATT_DB[h as usize].len == 0 {
-        *v = ATT_DB[h as usize].val;
-        return ATT_DB[h as usize].len;
+fn group_end(mut handle: u16) -> u16 {
+    while handle < H_LAST && ATT_DB[usize::from(handle + 1)].flags & A_SVC == 0 {
+        handle += 1;
     }
-    if h as i32 == H_NAME as i32 {
-        return ble_gap_name(v);
-    }
-    batt.dyn_0[0] = (if h as i32 == H_SC_CCC as i32 {
-        batt.ccc_sc as i32
-    } else {
-        batt.ccc_midi as i32
-    }) as u8;
-    batt.dyn_0[1] = 0;
-    *v = &raw mut batt.dyn_0 as *mut u8;
-    return 2;
+    handle
 }
 
-unsafe fn att_uuid16(u: *const u8, n: u16) -> u16 {
-    if n as u32 == 2 {
-        return ble_rd16(u);
-    }
-    if n as u32 == 16
-        && ble_eq(u, &raw const ATT_BASE as *const u8, 12) != 0
-        && *u.offset(14) == 0
-        && *u.offset(15) == 0
-    {
-        return ble_rd16(u.offset(12));
-    }
-    return 0;
-}
+type Reply = Result<usize, (u16, u8)>;
 
-unsafe fn att_type_is(h: u16, u: *const u8, n: u16) -> i32 {
-    if ATT_DB[h as usize].flags as i32 & A_128 as i32 != 0 {
-        return (n as u32 == 16 && ble_eq(u, MIDI_IO.as_ptr(), 16) != 0) as i32;
-    }
-    return (ATT_DB[h as usize].type_0 as i32 == att_uuid16(u, n) as i32
-        && ATT_DB[h as usize].type_0 != 0) as i32;
-}
-
-unsafe fn att_group_end(mut h: u16) -> u16 {
-    while (h as i32) < H_LAST as i32
-        && ATT_DB[(h as u32).wrapping_add(1) as usize].flags as i32 & A_SVC as i32 == 0
-    {
-        h = h.wrapping_add(1);
-    }
-    return h;
-}
-
-unsafe fn att_range(p: *const u8, s: *mut u16, e: *mut u16) -> i32 {
-    *s = ble_rd16(p.offset(1));
-    *e = ble_rd16(p.offset(3));
-    if *s == 0 || *s as i32 > *e as i32 {
-        att_error(*p, *s, ATT_ERR_HANDLE as u8);
-        return 0;
-    }
-    return 1;
-}
-
-unsafe fn att_find_info(p: *const u8) {
-    let mut s: u16 = 0;
-    let mut e: u16 = 0;
-    let mut h: u16 = 0;
-    let mut k: u16 = 2;
-    if att_range(p, &raw mut s, &raw mut e) == 0 {
-        return;
-    }
-    batt.buf[0] = 0x5;
-    h = s;
-    while h as i32 <= e as i32 && h as i32 <= H_LAST as i32 {
-        let fmt: u8 = (if ATT_DB[h as usize].flags as i32 & A_128 as i32 != 0 {
-            2u32
-        } else {
-            1u32
-        }) as u8;
-        let ul: u8 = (if fmt as u32 == 2 { 16u32 } else { 2u32 }) as u8;
-        if k as u32 == 2 {
-            batt.buf[1] = fmt;
-        } else if batt.buf[1] as i32 != fmt as i32 {
-            break;
-        }
-        if (k as u32).wrapping_add(2).wrapping_add(ul as u32) > batt.mtu as u32 {
-            break;
-        }
-        ble_wr16((&raw mut batt.buf as *mut u8).offset(k as isize), h as u32);
-        if fmt as u32 == 2 {
-            ble_copy(
-                (&raw mut batt.buf as *mut u8).offset(k as isize).offset(2),
-                MIDI_IO.as_ptr(),
-                16,
-            );
-        } else {
-            ble_wr16(
-                (&raw mut batt.buf as *mut u8).offset(k as isize).offset(2),
-                ATT_DB[h as usize].type_0 as u32,
-            );
-        }
-        k = (k as u32).wrapping_add(2).wrapping_add(ul as u32) as u16;
-        h = h.wrapping_add(1);
-    }
-    if k as u32 == 2 {
-        att_error(*p, s, ATT_ERR_NOT_FOUND as u8);
-    } else {
-        att_send(k);
+fn read(pdu: &[u8], values: &Values, out: &mut [u8]) -> Reply {
+    // Only Read Blob carries an offset. Check that the request includes
+    // both octets of each field before inspecting the attribute table.
+    let (handle, offset) = match *pdu {
+        [0x0a, a, b, ..] => (u16::from_le_bytes([a, b]), 0),
+        [0x0c, a, b, c, d, ..] => (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])),
+        _ => return Err((0, ATT_ERR_PDU)),
     };
+    if !(1..=H_LAST).contains(&handle) {
+        return Err((handle, ATT_ERR_HANDLE));
+    }
+    if ATT_DB[usize::from(handle)].flags & A_R == 0 {
+        return Err((handle, ATT_ERR_READ));
+    }
+    let value = values
+        .get(handle)
+        .get(usize::from(offset)..)
+        .ok_or((handle, ATT_ERR_OFFSET))?;
+    let len = value.len().min(out.len() - 1);
+    out[0] = pdu[0] + 1;
+    out[1..][..len].copy_from_slice(&value[..len]);
+    Ok(1 + len)
 }
 
-unsafe fn att_find_by_type(p: *const u8, n: u16) {
-    let mut s: u16 = 0;
-    let mut e: u16 = 0;
-    let mut h: u16 = 0;
-    let mut k: u16 = 1;
-    let type_0: u16 = ble_rd16(p.offset(5));
-    if att_range(p, &raw mut s, &raw mut e) == 0 {
-        return;
-    }
-    batt.buf[0] = 0x7;
-    h = s;
-    while h as i32 <= e as i32
-        && h as i32 <= H_LAST as i32
-        && (k as u32).wrapping_add(4) <= batt.mtu as u32
-    {
-        let mut v: *const u8 = core::ptr::null::<u8>();
-        let mut vl: u8 = 0;
-        if !(ATT_DB[h as usize].flags as i32 & A_128 as i32 != 0
-            || ATT_DB[h as usize].type_0 as i32 != type_0 as i32)
-        {
-            vl = att_len(h, &raw mut v);
-            if !(vl as u32 != (n as u32).wrapping_sub(7) || ble_eq(v, p.offset(7), vl as u32) == 0)
-            {
-                ble_wr16((&raw mut batt.buf as *mut u8).offset(k as isize), h as u32);
-                ble_wr16(
-                    (&raw mut batt.buf as *mut u8).offset(k as isize).offset(2),
-                    (if ATT_DB[h as usize].flags as i32 & A_SVC as i32 != 0 {
-                        att_group_end(h) as i32
-                    } else {
-                        h as i32
-                    }) as u32,
-                );
-                k = (k as u32).wrapping_add(4) as u16;
-            }
-        }
-        h = h.wrapping_add(1);
-    }
-    if k as u32 == 1 {
-        att_error(*p, s, ATT_ERR_NOT_FOUND as u8);
-    } else {
-        att_send(k);
+fn discover(pdu: &[u8], values: &Values, out: &mut [u8]) -> Reply {
+    let &[op, a, b, c, d, ref args @ ..] = pdu else {
+        return Err((0, ATT_ERR_PDU));
     };
-}
+    match op {
+        0x04 if args.is_empty() => (),
+        0x06 if args.len() >= 2 => (),
+        0x08 | 0x10 if matches!(args.len(), 2 | 16) => (),
+        _ => return Err((0, ATT_ERR_PDU)),
+    }
+    let start = u16::from_le_bytes([a, b]);
+    let end = u16::from_le_bytes([c, d]);
+    if start == 0 || start > end {
+        return Err((start, ATT_ERR_HANDLE));
+    }
+    if op == 0x10 && !matches!(uuid16(args), Some(0x2800 | 0x2801)) {
+        return Err((start, ATT_ERR_GROUP));
+    }
 
-unsafe fn att_read_by(p: *const u8, n: u16) {
-    let mut s: u16 = 0;
-    let mut e: u16 = 0;
-    let mut h: u16 = 0;
-    let mut k: u16 = 2;
-    let grp: u16 = (*p as u32 == 0x10) as u16;
-    let ul: u16 = (n as u32).wrapping_sub(5) as u16;
-    let mut t: u16 = 0;
-    if ul as u32 != 2 && ul as u32 != 16 {
-        att_error(*p, 0, ATT_ERR_PDU as u8);
-        return;
-    }
-    if att_range(p, &raw mut s, &raw mut e) == 0 {
-        return;
-    }
-    t = att_uuid16(p.offset(5), ul);
-    if grp != 0 && t as u32 != 0x2800 && t as u32 != 0x2801 {
-        att_error(*p, s, ATT_ERR_GROUP as u8);
-        return;
-    }
-    batt.buf[0] = (*p as u32).wrapping_add(1) as u8;
-    h = s;
-    while h as i32 <= e as i32 && h as i32 <= H_LAST as i32 {
-        let mut v: *const u8 = core::ptr::null::<u8>();
-        let mut vl: u32 = 0;
-        let mut el: u32 = 0;
-        if !(att_type_is(h, p.offset(5), ul) == 0) {
-            if ATT_DB[h as usize].flags as i32 & A_R as i32 == 0 {
-                if !(k as u32 == 2) {
+    // Responses to Find Information, Read By Type, and Read By Group
+    // have one shared format or record length. End the response when
+    // that would change, so the client can continue at the next handle.
+    let header = if op == 0x06 { 1 } else { 2 };
+    out[0] = op + 1;
+    let mut pos = header;
+    for handle in start..=end.min(H_LAST) {
+        let attribute = &ATT_DB[usize::from(handle)];
+        match op {
+            0x04 => {
+                let short = attribute.uuid.to_le_bytes();
+                let (format, uuid): (u8, &[u8]) = if attribute.flags & A_128 != 0 {
+                    (2, &MIDI_IO)
+                } else {
+                    (1, &short)
+                };
+                if pos != header && out[1] != format {
                     break;
                 }
-                att_error(*p, h, ATT_ERR_READ as u8);
-                return;
-            } else {
-                vl = ble_min(
-                    att_len(h, &raw mut v) as u32,
-                    (batt.mtu as u32).wrapping_sub(2).wrapping_sub(if grp != 0 {
-                        4u32
-                    } else {
-                        2u32
-                    }),
-                );
-                vl = ble_min(vl, 251);
-                el = (if grp != 0 { 4u32 } else { 2u32 }).wrapping_add(vl);
-                if k as u32 == 2 {
-                    batt.buf[1] = el as u8;
-                } else if batt.buf[1] as u32 != el || (k as u32).wrapping_add(el) > batt.mtu as u32
+                out[1] = format;
+                let Some(entry) = out[pos..].get_mut(..2 + uuid.len()) else {
+                    break;
+                };
+                entry[..2].copy_from_slice(&handle.to_le_bytes());
+                entry[2..].copy_from_slice(uuid);
+                pos += entry.len();
+            }
+            0x06 => {
+                // Find By Type Value carries a 16-bit type, then a value.
+                if attribute.flags & A_128 != 0
+                    || attribute.uuid.to_le_bytes() != args[..2]
+                    || values.get(handle) != &args[2..]
                 {
+                    continue;
+                }
+                let Some(entry) = out[pos..].get_mut(..4) else {
+                    break;
+                };
+                let last = if attribute.flags & A_SVC != 0 {
+                    group_end(handle)
+                } else {
+                    handle
+                };
+                entry[..2].copy_from_slice(&handle.to_le_bytes());
+                entry[2..].copy_from_slice(&last.to_le_bytes());
+                pos += entry.len();
+            }
+            _ => {
+                if !attribute.matches(args) {
+                    continue;
+                }
+                if attribute.flags & A_R == 0 {
+                    if pos == header {
+                        return Err((handle, ATT_ERR_READ));
+                    }
                     break;
                 }
-                ble_wr16((&raw mut batt.buf as *mut u8).offset(k as isize), h as u32);
-                if grp != 0 {
-                    ble_wr16(
-                        (&raw mut batt.buf as *mut u8).offset(k as isize).offset(2),
-                        att_group_end(h) as u32,
-                    );
+
+                // Read By Group adds the end handle to each record.
+                // Truncate long values to what would fit in one record.
+                let prefix = if op == 0x10 { 4 } else { 2 };
+                let value = values.get(handle);
+                let value = &value[..value.len().min(out.len() - header - prefix)];
+                let len = prefix + value.len();
+                if pos != header && usize::from(out[1]) != len {
+                    break;
                 }
-                ble_copy(
-                    (&raw mut batt.buf as *mut u8)
-                        .offset(k as isize)
-                        .offset(el as isize)
-                        .offset(-(vl as isize)),
-                    v,
-                    vl,
-                );
-                k = (k as u32).wrapping_add(el) as u16;
+                out[1] = len as u8;
+                let Some(entry) = out[pos..].get_mut(..len) else {
+                    break;
+                };
+                entry[..2].copy_from_slice(&handle.to_le_bytes());
+                if prefix == 4 {
+                    entry[2..4].copy_from_slice(&group_end(handle).to_le_bytes());
+                }
+                entry[prefix..].copy_from_slice(value);
+                pos += len;
             }
         }
-        h = h.wrapping_add(1);
     }
-    if k as u32 == 2 {
-        att_error(*p, s, ATT_ERR_NOT_FOUND as u8);
+    if pos == header {
+        Err((start, ATT_ERR_NOT_FOUND))
     } else {
-        att_send(k);
+        Ok(pos)
+    }
+}
+
+pub(super) unsafe fn ble_att_midi_packet(value: &[u8]) {
+    let last = last_timestamp(value);
+    // SAFETY: Radio handlers run serially. The sink only queues events,
+    // so it cannot access the decoder during this synchronous call.
+    let decoder = unsafe { &mut *(&raw mut batt.dec) };
+    decoder.decode(value, |packet, time| {
+        ble_app_midi_in(u32::from_le_bytes(packet), time, last);
+    });
+}
+
+unsafe fn att_write(handle: u16, value: &[u8]) -> Result<(), u8> {
+    if !(1..=H_LAST).contains(&handle) {
+        return Err(ATT_ERR_HANDLE);
+    }
+    if ATT_DB[usize::from(handle)].flags & A_W == 0 {
+        return Err(ATT_ERR_WRITE);
+    }
+    if handle == H_MIDI_IO {
+        ble_att_midi_packet(value);
+        return Ok(());
+    }
+    let &[flags, _] = value else {
+        return Err(ATT_ERR_VAL_LEN);
     };
-}
-
-unsafe fn att_read(p: *const u8, n: u16) {
-    let h: u16 = ble_rd16(p.offset(1));
-    let off: u16 = (if *p as u32 == 0xc {
-        ble_rd16(p.offset(3)) as u32
-    } else {
-        0u32
-    }) as u16;
-    let mut v: *const u8 = core::ptr::null::<u8>();
-    let mut vl: u32 = 0;
-    if (n as u32) < (if *p as u32 == 0xc { 5u32 } else { 3u32 }) {
-        att_error(*p, 0, ATT_ERR_PDU as u8);
-        return;
-    }
-    if h == 0 || h as i32 > H_LAST as i32 {
-        att_error(*p, h, ATT_ERR_HANDLE as u8);
-        return;
-    }
-    if ATT_DB[h as usize].flags as i32 & A_R as i32 == 0 {
-        att_error(*p, h, ATT_ERR_READ as u8);
-        return;
-    }
-    if att_need_enc(h) != 0 {
-        att_error(*p, h, ATT_ERR_AUTHEN as u8);
-        return;
-    }
-    vl = att_len(h, &raw mut v) as u32;
-    if off as u32 > vl {
-        att_error(*p, h, ATT_ERR_OFFSET as u8);
-        return;
-    }
-    vl = ble_min(
-        vl.wrapping_sub(off as u32),
-        (batt.mtu as u32).wrapping_sub(1),
-    );
-    batt.buf[0] = (*p as u32).wrapping_add(1) as u8;
-    if vl != 0 {
-        ble_copy(
-            (&raw mut batt.buf as *mut u8).offset(1),
-            v.offset(off as isize),
-            vl,
-        );
-    }
-    att_send(1u32.wrapping_add(vl) as u16);
-}
-
-unsafe fn att_midi_in(ctx: *mut core::ffi::c_void, pkt: u32, ts: u16) {
-    ble_app_midi_in(pkt, ts, *(ctx as *const u16));
-}
-
-pub(super) unsafe fn ble_att_midi_packet(v: *const u8, n: u16) {
-    let mut last: u16 = ble_midi_last_ts(v, n);
-    ble_midi_dec(
-        &raw mut batt.dec,
-        v,
-        n,
-        Some(att_midi_in),
-        &raw mut last as *mut core::ffi::c_void,
-    );
-}
-
-unsafe fn att_write(h: u16, v: *const u8, n: u16) -> u8 {
-    if h == 0 || h as i32 > H_LAST as i32 {
-        return ATT_ERR_HANDLE as u8;
-    }
-    if ATT_DB[h as usize].flags as i32 & A_W as i32 == 0 {
-        return ATT_ERR_WRITE as u8;
-    }
-    if att_need_enc(h) != 0 {
-        return ATT_ERR_AUTHEN as u8;
-    }
-    if h as i32 == H_MIDI_IO as i32 {
-        ble_att_midi_packet(v, n);
-        return 0;
-    }
-    if n as u32 != 2 {
-        return ATT_ERR_VAL_LEN as u8;
-    }
-    if h as i32 == H_SC_CCC as i32 {
-        batt.ccc_sc = (*v as u32 & 2u32) as u8;
+    if handle == H_SC_CCC {
+        batt.ccc_sc = flags & 2;
         // This configuration never sends a Service Changed indication.
-        batt.sc_due = 0;
+        batt.sc_due = false;
     } else {
-        let was: u8 = batt.ccc_midi;
-        batt.ccc_midi = (*v as u32 & 1u32) as u8;
-        if batt.ccc_midi as i32 != was as i32 {
+        let was = batt.ccc_midi;
+        batt.ccc_midi = flags & 1;
+        if batt.ccc_midi != was {
             if batt.ccc_midi != 0 {
-                ble_midi_enc_reset(&raw mut batt.enc);
+                batt.enc = Encoder::new();
                 ble_sig_want_fast();
             }
             ble_app_state();
         }
     }
-    return 0;
+    Ok(())
 }
 
-pub(super) unsafe fn ble_att_rx(p: *const u8, n: u16) {
-    let mut op: u8 = 0;
-    let mut err: u8 = 0;
-    if n == 0 {
+pub(super) unsafe fn ble_att_rx(pdu: &[u8]) {
+    let Some(&op) = pdu.first() else { return };
+    if ble_ll_central() != 0 && ble_gattc_rx(pdu) {
         return;
     }
-    op = *p;
-    if ble_ll_central() != 0 && ble_gattc_rx(p, n) != 0 {
-        return;
-    }
-    match op as i32 {
-        2 => {
-            if !(n as u32 != 3) {
-                batt.mtu = ble_min(
-                    if (ble_rd16(p.offset(1)) as u32) < 23 {
-                        23u32
-                    } else {
-                        ble_rd16(p.offset(1)) as u32
-                    },
-                    247,
-                ) as u16;
-                batt.buf[0] = 0x3;
-                ble_wr16((&raw mut batt.buf as *mut u8).offset(1), 247);
-                att_send(3);
-                return;
+    match *pdu {
+        [2, a, b] => {
+            ble_att_set_mtu(u16::from_le_bytes([a, b]));
+            att_send(&[3, MAX_MTU as u8, 0]);
+        }
+        [0x04 | 0x06 | 0x08 | 0x0a | 0x0c | 0x10, ..] => {
+            let values = Values {
+                name: ble_gap_name(),
+                service_changed: [batt.ccc_sc, 0],
+                midi: [batt.ccc_midi, 0],
+            };
+            // SAFETY: The current handler owns the response buffer.
+            // The link layer copies the result before returning.
+            let out = unsafe { &mut *(&raw mut batt.buf) };
+            let out = &mut out[..usize::from(batt.mtu)];
+            let result = if matches!(op, 0x0a | 0x0c) {
+                read(pdu, &values, out)
+            } else {
+                discover(pdu, &values, out)
+            };
+            match result {
+                Ok(len) => att_send(&out[..len]),
+                Err((handle, error)) => att_error(op, handle, error),
             }
         }
-        4 => {
-            if !(n as u32 != 5) {
-                att_find_info(p);
-                return;
-            }
-        }
-        6 => {
-            if !((n as u32) < 7) {
-                att_find_by_type(p, n);
-                return;
-            }
-        }
-        8 | 16 => {
-            if !((n as u32) < 7) {
-                att_read_by(p, n);
-                return;
-            }
-        }
-        10 | 12 => {
-            att_read(p, n);
-            return;
-        }
-        18 | 82 => {
-            if !((n as u32) < 3) {
-                err = att_write(
-                    ble_rd16(p.offset(1)),
-                    p.offset(3),
-                    (n as u32).wrapping_sub(3) as u16,
-                );
-                if op as i32 == 0x52 {
-                    return;
+        [0x12 | 0x52, a, b, ref value @ ..] => {
+            let handle = u16::from_le_bytes([a, b]);
+            let result = att_write(handle, value);
+            // A Write Command has no response, even on an invalid handle.
+            if op == 0x12 {
+                match result {
+                    Ok(()) => att_send(&[0x13]),
+                    Err(error) => att_error(op, handle, error),
                 }
-                if err != 0 {
-                    att_error(op, ble_rd16(p.offset(1)), err);
-                } else {
-                    batt.buf[0] = 0x13;
-                    att_send(1);
-                }
-                return;
             }
         }
-        30 => {
-            batt.ind_wait = 0;
-            return;
-        }
-        _ => {
-            if op as u32 & 0x40u32 == 0 && op as u32 & 1u32 == 0 && op as u32 != 0x1e {
-                att_error(op, 0, ATT_ERR_NOT_SUPP as u8);
-            }
-            return;
-        }
+        [0x1e, ..] => batt.ind_wait = false,
+        [2 | 0x12 | 0x52, ..] => att_error(op, 0, ATT_ERR_PDU),
+        _ if op & 0x41 == 0 => att_error(op, 0, ATT_ERR_NOT_SUPP),
+        _ => (),
     }
-    att_error(op, 0, ATT_ERR_PDU as u8);
 }
 
 unsafe fn att_midi_out() {
-    let mut pkt: u32 = 0;
-    let mut t: u32 = 0;
-    let mut k: u32 = 0;
-    let mut h: u16 = H_MIDI_IO as u16;
-    let mut op: u8 = 0x1b;
-    let mut on: u8 = (batt.ccc_midi as u32 & 1u32) as u8;
-    if ble_ll_central() != 0 {
-        h = ble_gattc_midi();
-        op = 0x52;
-        on = (h != 0) as u8;
-    }
-    if on == 0 {
-        while ble_app_midi_peek(&raw mut pkt, &raw mut t) != 0 {
+    // The central writes to the discovered handle. A peripheral sends
+    // notifications only while its peer has a subscription.
+    let (op, handle) = if ble_ll_central() != 0 {
+        (0x52, ble_gattc_midi())
+    } else {
+        (0x1b, if batt.ccc_midi & 1 != 0 { H_MIDI_IO } else { 0 })
+    };
+    if handle == 0 {
+        while ble_app_midi_peek().is_some() {
             ble_app_midi_pop();
         }
         return;
     }
-    k = 0;
-    while k < 2 {
-        let mut len: u16 = 0;
-        if ble_app_midi_peek(&raw mut pkt, &raw mut t) == 0
-            || ble_ll_tx_room() < (batt.mtu as u32).wrapping_add(247u32.wrapping_add(8))
-        {
+    for _ in 0..2 {
+        let mtu = batt.mtu;
+        if ble_app_midi_peek().is_none() || ble_ll_tx_room() < u32::from(mtu) + 255 {
             return;
         }
-        ble_midi_enc_begin(
-            &raw mut batt.enc,
-            (&raw mut batt.buf as *mut u8).offset(3),
-            (batt.mtu as u32).wrapping_sub(3) as u16,
-        );
-        while ble_app_midi_peek(&raw mut pkt, &raw mut t) != 0 {
-            let r: i32 = ble_midi_enc_add(&raw mut batt.enc, pkt, t);
-            if r == 0 {
+
+        // SAFETY: This event exclusively owns the encoder and buffer.
+        // The queue callbacks do not reenter ATT. The first three bytes
+        // are reserved for the opcode and little-endian handle.
+        let (enc, buf) = unsafe { (&mut *(&raw mut batt.enc), &mut *(&raw mut batt.buf)) };
+        let mut packet = enc.begin(&mut buf[3..usize::from(mtu)]);
+        while let Some((event, time)) = ble_app_midi_peek() {
+            if packet.add(event.to_le_bytes(), time) == Encode::Deferred {
                 break;
             }
             ble_app_midi_pop();
         }
-        len = ble_midi_enc_len(&raw mut batt.enc);
+        let len = packet.len();
         if len == 0 {
             return;
         }
-        batt.buf[0] = op;
-        ble_wr16((&raw mut batt.buf as *mut u8).offset(1), h as u32);
-        att_send(3u32.wrapping_add(len as u32) as u16);
-        k = k.wrapping_add(1);
+        buf[0] = op;
+        buf[1..3].copy_from_slice(&handle.to_le_bytes());
+        att_send(&buf[..3 + len]);
     }
 }
 
 pub(super) unsafe fn ble_att_event() {
-    if batt.sc_due != 0
-        && batt.ind_wait == 0
-        && ble_ll_tx_room() >= 7u32.wrapping_add(247u32.wrapping_add(8))
-    {
-        batt.buf[0] = 0x1d;
-        ble_wr16((&raw mut batt.buf as *mut u8).offset(1), H_SC);
-        ble_copy(
-            (&raw mut batt.buf as *mut u8).offset(3),
-            &raw const V_SC as *const u8,
-            4,
-        );
-        att_send(7);
-        batt.sc_due = 0;
-        batt.ind_wait = 1;
+    if batt.sc_due && !batt.ind_wait && ble_ll_tx_room() >= 7 + 255 {
+        let mut indication = [0x1d, H_SC as u8, 0, 0, 0, 0, 0];
+        indication[3..].copy_from_slice(&V_SC);
+        att_send(&indication);
+        batt.sc_due = false;
+        batt.ind_wait = true;
     }
     att_midi_out();
 }
@@ -798,9 +486,8 @@ mod tests {
             0xc5, 34, 1, 2, 3, 4, 5, 0xc0, 0xcd, 0xab, 3, 4, 5, 0xc0, 0x6b, 0x4a, 0x65, 0x50, 0x56,
             0x34, 0x12, 2, 0, 0, 6, 0, 0, 0, 72, 0, 255, 255, 255, 255, 31, 7,
         ];
-        // SAFETY: The peer still owns the stack and all 36 request bytes
-        // are readable until the connection handler returns.
-        assert_eq!(unsafe { ble_ll_hw_connect_ind(request.as_ptr(), 36) }, 1);
+        // SAFETY: The peer serializes connection setup with all radio events.
+        assert_eq!(unsafe { ble_ll_hw_connect_ind(&request) }, 1);
         assert_eq!(peer.events(), [Event::Link(1, 0, 0)]);
     }
 
@@ -873,5 +560,42 @@ mod tests {
         peer.rx(&[2, 7, 3, 0, 4, 0, 0x0a, 16, 0]);
         assert_eq!(peer.tx(), [2, 9, 5, 0, 4, 0, 0x01, 0x0a, 16, 0, 0x01]);
         assert!(peer.events().is_empty());
+    }
+
+    #[test]
+    fn truncated_reads_report_invalid_pdu_before_inspecting_the_handle() {
+        let mut peer = Peer::new();
+        connect(&mut peer);
+        for request in [&[0x0a][..], &[0x0a, 3], &[0x0c, 3, 0, 4]] {
+            let mut packet = [2, 0, 0, 0, 4, 0, 0, 0, 0, 0];
+            packet[1] = (request.len() + 4) as u8;
+            packet[2] = request.len() as u8;
+            packet[6..][..request.len()].copy_from_slice(request);
+            peer.rx(&packet[..6 + request.len()]);
+            assert_eq!(peer.tx(), [2, 9, 5, 0, 4, 0, 1, request[0], 0, 0, 4]);
+        }
+    }
+
+    #[test]
+    fn service_discovery_stops_at_a_change_in_uuid_width() {
+        let mut peer = Peer::new();
+        connect(&mut peer);
+
+        // The first two primary services use 16-bit UUIDs. ATT requires
+        // one record length per response, so MIDI starts another page.
+        peer.rx(&[2, 11, 7, 0, 4, 0, 0x10, 1, 0, 0xff, 0xff, 0, 0x28]);
+        assert_eq!(
+            peer.tx(),
+            [
+                2, 18, 14, 0, 4, 0, 0x11, 6, 1, 0, 7, 0, 0, 0x18, 8, 0, 11, 0, 1, 0x18
+            ]
+        );
+
+        // This 128-bit UUID plus two handles and the response header
+        // fit in the default 23-byte MTU with one byte to spare.
+        peer.rx(&[2, 11, 7, 0, 4, 0, 0x10, 12, 0, 0xff, 0xff, 0, 0x28]);
+        let response = peer.tx();
+        assert_eq!(response[..12], [2, 26, 22, 0, 4, 0, 0x11, 20, 12, 0, 15, 0]);
+        assert_eq!(response[12..], super::MIDI_SERVICE);
     }
 }
