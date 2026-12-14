@@ -1,0 +1,47 @@
+name: fm1-bluetooth
+
+on:
+  pull_request:
+    paths: &fm1-bluetooth-paths
+      - 'fm1-bluetooth/**'
+      - fm1/targets/pi32v2-none.json
+      - Cargo.toml
+      - Cargo.lock
+      - '.cargo/**'
+      - .github/workflows/fm1-bluetooth.yml
+      - .github/workflows/pi32v2-build.yml
+  push:
+    branches: [main]
+    paths: *fm1-bluetooth-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable test -p fm1-bluetooth --all-features --locked
+
+  # Compile the target-only attributes before the BSP supplies the radio hooks.
+  pi32v2:
+    uses: ./.github/workflows/pi32v2-build.yml
+    with:
+      args: |
+        --locked
+        -p
+        fm1-bluetooth
+        --lib

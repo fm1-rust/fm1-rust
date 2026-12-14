@@ -1,0 +1,13 @@
+[package]
+name = "fm1-bluetooth"
+version = "0.2.0-pre"
+edition = "2024"
+rust-version.workspace = true
+description = "Bluetooth stack for the M-VAVE FM-1"
+license = "MPL-2.0 AND Apache-2.0"
+repository = "https://github.com/fm1-rust/fm1-rust"
+keywords = ["bluetooth", "fm1"]
+categories = ["embedded", "no-std"]
+
+[lints]
+workspace = true
