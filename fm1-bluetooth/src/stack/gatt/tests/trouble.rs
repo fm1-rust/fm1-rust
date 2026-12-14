@@ -1,7 +1,7 @@
 //! Cross-check the FM-1 central against TrouBLE's ATT codec and zmidi's
 //! service definitions. The existing byte fixtures remain independent.
 
-use super::{Event, Peer, ble_att_event, connect};
+use super::{Event, Peer, connect};
 use alloc::vec::Vec;
 use trouble_host::att::{Att, AttClient, AttCmd, AttErrorCode, AttReq, AttRsp, AttServer, AttUns};
 use zmidi_ble::gatt::{CHARACTERISTIC_PROPERTIES, CHARACTERISTIC_UUID_LE, SERVICE_UUID_LE};
@@ -134,8 +134,7 @@ fn discover_by_group_and_subscribe_across_a_handle_carry() {
 
     // In the reverse direction the central must write without response.
     peer.send([9, 0x90, 60, 100], 1);
-    // SAFETY: The peer holds the stack lock for this synchronous event.
-    unsafe { ble_att_event() };
+    peer.stack().ble_att_event();
     assert!(matches!(
         decode(&peer.tx()),
         Att::Client(AttClient::Command(AttCmd::Write { handle: 0xff, data })) if data == note

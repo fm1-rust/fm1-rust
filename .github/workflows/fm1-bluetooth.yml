@@ -4,7 +4,9 @@ on:
   pull_request:
     paths: &fm1-bluetooth-paths
       - 'fm1-bluetooth/**'
-      - fm1/targets/pi32v2-none.json
+      - 'fm1/**'
+      - 'fm1-cli/**'
+      - 'tools/ble-hercules/**'
       - Cargo.toml
       - Cargo.lock
       - '.cargo/**'
@@ -34,14 +36,17 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable test -p fm1-bluetooth --no-default-features --locked
       - run: cargo +stable test -p fm1-bluetooth --all-features --locked
+      - run: cargo +stable test -p fm1 --features bluetooth --lib --locked -- bluetooth
 
-  # Compile the target-only attributes before the BSP supplies the radio hooks.
+  # Link the BSP radio driver and interrupt entry points into the monitor.
   pi32v2:
     uses: ./.github/workflows/pi32v2-build.yml
     with:
+      script: tools/ble-hercules/build.sh
       args: |
-        --locked
-        -p
-        fm1-bluetooth
-        --lib
+        --features
+        proactive-pairing
+      artifact-name: ble-hercules
+      artifact-path: tools/ble-hercules/target/firmware/ble-hercules.fwsc

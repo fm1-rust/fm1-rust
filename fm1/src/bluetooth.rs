@@ -1,0 +1,178 @@
+//! Low-level WL82 Bluetooth LE radio on CPU0.
+//!
+//! The BSP owns the registers, DMA arena, and interrupt vectors 29 and 45.
+//! A [`Handler`] owns the state that interprets link packets. For the BLE MIDI
+//! central and peripheral, use the `fm1-bluetooth` crate with its `fm1` feature.
+//! Link radio firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.
+
+mod hardware;
+use core::sync::atomic::{AtomicBool, Ordering};
+pub use hardware::adapter::{Foreground, Radio, Storage};
+
+/// The board's idle WL82. Starting the radio consumes the only port.
+#[derive(Debug)]
+pub struct BluetoothPort(crate::Token);
+
+impl crate::Board {
+    /// Take the idle WL82 before moving other board fields into tasks.
+    /// Returns `None` after the first claim. The interrupt vectors and
+    /// handler storage stay reserved until reset, even after shutdown.
+    #[must_use]
+    pub fn take_bluetooth(&self) -> Option<BluetoothPort> {
+        static CLAIMED: AtomicBool = AtomicBool::new(false);
+        (!CLAIMED.swap(true, Ordering::Relaxed)).then(|| BluetoothPort(crate::Token::new()))
+    }
+}
+
+impl BluetoothPort {
+    /// Calibrate on CPU0 and initialize the handler with a static random
+    /// address before enabling either interrupt. Call once before launching
+    /// CPU1. The handler and scratch storage stay reserved until reset.
+    ///
+    /// # Errors
+    /// Returns [`StartError`] if another runtime owns the vectors, CPU1 is
+    /// running, calibration or address generation fails, or this is a host.
+    pub fn start<C: Handler>(
+        self,
+        storage: &'static Storage<C>,
+        init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
+    ) -> Result<Foreground<C>, StartError> {
+        #[cfg(fm1)]
+        {
+            // SAFETY: Board issues exactly one CPU0 token after initializing
+            // the timer. Passing it consumes the sole right to start the radio.
+            unsafe { hardware::adapter::start(self.0, storage, init) }
+        }
+        #[cfg(not(fm1))]
+        {
+            let _ = (self.0, storage, init);
+            Err(StartError::Unavailable)
+        }
+    }
+}
+
+/// Reason the radio could not start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum StartError {
+    /// CPU1 is already running.
+    Cpu1Active,
+    /// An interrupt runtime already enabled one of the two radio vectors.
+    InterruptInUse,
+    /// Radio initialization or calibration failed. Reset before retrying.
+    Calibration,
+    /// The random source returned only reserved addresses. Reset before retrying.
+    Address,
+    /// There is no FM-1 radio on the host.
+    Unavailable,
+}
+/// Link parameters from a legacy `CONNECT_IND` packet.
+///
+/// Timing fields retain their on-air units so the radio can schedule
+/// connection events without rounding to whole milliseconds.
+#[derive(Copy, Clone, Debug)]
+pub struct Connection {
+    /// Access address for data channel packets.
+    pub aa: u32,
+    /// Initial value of the 24-bit packet CRC.
+    pub crc_init: u32,
+    /// Width of the first transmit window in units of 1.25 ms.
+    pub win_size: u8,
+    /// Offset of the first transmit window after the transmit window delay,
+    /// in units of 1.25 ms.
+    pub win_offset: u16,
+    /// Time between connection events in units of 1.25 ms.
+    pub interval: u16,
+    /// Maximum number of consecutive events the peripheral may skip.
+    pub latency: u16,
+    /// Supervision timeout in units of 10 ms.
+    pub timeout: u16,
+    /// Data channel map. Bit 0 of the first byte selects channel 0,
+    /// and bit 4 of the last byte selects channel 36.
+    pub chm: [u8; 5],
+    /// Channel selection algorithm #1 hop increment, from 5 through 16.
+    pub hop: u8,
+    /// Central sleep clock accuracy class, from 0 through 7.
+    pub sca: u8,
+}
+
+/// New timing parameters from an `LL_CONNECTION_UPDATE_IND` packet.
+#[derive(Copy, Clone, Debug)]
+pub struct ConnectionUpdate {
+    /// Width of the transmit window at the instant in units of 1.25 ms.
+    pub win_size: u8,
+    /// Offset from the old anchor point at the instant in units of 1.25 ms.
+    pub win_offset: u16,
+    /// New time between connection events in units of 1.25 ms.
+    pub interval: u16,
+    /// Maximum number of consecutive events the peripheral may skip.
+    pub latency: u16,
+    /// Supervision timeout in units of 10 ms.
+    pub timeout: u16,
+    /// Wrapping connection event counter at which the update takes effect.
+    pub instant: u16,
+}
+
+/// Client of a single radio. The driver calls these methods synchronously
+/// on CPU0. Keep callbacks bounded. The radio borrow ends with each call.
+///
+/// The driver owns DMA storage. Received packets are snapshots, and a
+/// transmit packet is copied to the available slot after the callback.
+pub trait Handler: Send + 'static {
+    /// Finish an active link or scan when the foreground handle is dropped.
+    fn stop(&mut self, radio: &mut Radio);
+    /// A received advertisement or scan response and its raw signal strength.
+    fn advertisement(&mut self, radio: &mut Radio, pdu: &[u8], rssi: u16);
+    /// Handle a CONNECT_IND while advertising. Return true to accept it.
+    fn connection_request(&mut self, radio: &mut Radio, pdu: &[u8]) -> bool;
+    /// The radio has started a connection as central.
+    fn central_connected(&mut self, radio: &mut Radio);
+    /// A new data PDU, including its header, and private decryption scratch.
+    fn receive(&mut self, radio: &mut Radio, pdu: &[u8], plaintext: &mut [u8; 251]);
+    /// Write a data PDU with its two-byte header. Return its length or zero.
+    fn transmit(&mut self, radio: &mut Radio, pdu: &mut [u8; 257]) -> u16;
+    /// Whether there is more data after the outstanding transmission.
+    fn tx_pending(&mut self, radio: &mut Radio) -> bool;
+    /// The last transmission was acknowledged by the peer.
+    fn tx_acked(&mut self, radio: &mut Radio);
+    /// Finish an event, reporting its wrapping counter and reception status.
+    fn event_end(&mut self, radio: &mut Radio, counter: u16, received: bool);
+}
+
+#[cfg(all(test, not(fm1)))]
+mod tests {
+    use super::*;
+
+    struct Idle;
+
+    impl Handler for Idle {
+        fn stop(&mut self, _: &mut Radio) {}
+        fn advertisement(&mut self, _: &mut Radio, _: &[u8], _: u16) {}
+        fn connection_request(&mut self, _: &mut Radio, _: &[u8]) -> bool {
+            false
+        }
+        fn central_connected(&mut self, _: &mut Radio) {}
+        fn receive(&mut self, _: &mut Radio, _: &[u8], _: &mut [u8; 251]) {}
+        fn transmit(&mut self, _: &mut Radio, _: &mut [u8; 257]) -> u16 {
+            0
+        }
+        fn tx_pending(&mut self, _: &mut Radio) -> bool {
+            false
+        }
+        fn tx_acked(&mut self, _: &mut Radio) {}
+        fn event_end(&mut self, _: &mut Radio, _: u16, _: bool) {}
+    }
+
+    #[test]
+    fn host_has_no_radio() {
+        static STORAGE: Storage<Idle> = Storage::new(Idle);
+        let mut initialized = false;
+        let board = crate::Board::init();
+        let port = board.take_bluetooth().expect("first claim");
+        assert!(board.take_bluetooth().is_none());
+        let result = port.start(&STORAGE, |_, _, _| initialized = true);
+        assert!(matches!(result, Err(StartError::Unavailable)));
+        assert!(!initialized);
+        assert!(board.take_bluetooth().is_none());
+    }
+}

@@ -1,64 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! GAP, L2CAP reassembly, signalling, and dispatch to ATT and SMP.
 
-use super::adapter::ble_app_state;
-use super::att::{ble_att_event, ble_att_reset, ble_att_rx};
-use super::central::{
-    ble_central_connected, ble_central_disconnected, ble_central_event, ble_central_sig,
-};
-use super::initiator::ble_ll_central;
-use super::link::{
-    ble_ll_connected, ble_ll_enable, ble_ll_init, ble_ll_interval, ble_ll_send, ble_ll_set_adv_data,
-};
 use super::midi::MIDI_SERVICE;
-use super::security::{ble_smp_connected, ble_smp_reset, ble_smp_rx, ble_smp_stk};
 
 pub(super) const L2CAP_CID_ATT: u32 = 4;
 pub(super) const L2CAP_CID_SMP: u32 = 6;
 const L2CAP_CID_SIG: u32 = 5;
 
 const NAME_LEN: u8 = 9;
-static mut GAP_NAME: [u8; NAME_LEN as usize] = *b"FM-1 0000";
-
-pub(super) unsafe fn ble_gap_name() -> [u8; 9] {
-    GAP_NAME
-}
-
-pub(super) unsafe fn ble_init(addr: &[u8; 6], addr_random: u8) {
-    // The advertising data holds the flags followed by a complete list of
-    // 128-bit service UUIDs. Each length includes its type and payload.
-    let mut ad = [0; 21];
-    ad[..5].copy_from_slice(&[2, 0x01, 0x06, 17, 0x07]);
-    ad[5..].copy_from_slice(&MIDI_SERVICE);
-
-    // Display the low two address bytes as four hexadecimal digits.
-    // BLE supplies the least significant byte first, so display byte 1 first.
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let high = addr[1];
-    let low = addr[0];
-    let mut name = *b"FM-1 0000";
-    name[5] = HEX[usize::from(high >> 4)];
-    name[6] = HEX[usize::from(high & 15)];
-    name[7] = HEX[usize::from(low >> 4)];
-    name[8] = HEX[usize::from(low & 15)];
-    GAP_NAME = name;
-
-    // The scan response and the local GATT attribute return the same name.
-    let mut response = [0; NAME_LEN as usize + 2];
-    response[..2].copy_from_slice(&[NAME_LEN + 1, 0x09]);
-    response[2..].copy_from_slice(&name);
-    ble_ll_init(addr, addr_random);
-    ble_ll_set_adv_data(&ad, &response);
-    ble_att_reset();
-}
-
-pub(super) unsafe fn ble_enable(on: i32) {
-    ble_ll_enable(on);
-}
-
-pub(super) unsafe fn ble_connected() -> i32 {
-    ble_ll_connected()
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Interval {
@@ -68,66 +17,218 @@ enum Interval {
     Done,
 }
 
-static mut INTERVAL: Interval = Interval::Idle;
-static mut SIG_ID: u8 = 0;
-
-pub(super) unsafe fn ble_host_connected() {
-    RX.need = 0;
-    INTERVAL = Interval::Idle;
-    ble_att_reset();
-    ble_smp_connected();
-    ble_central_connected();
-    ble_app_state();
+struct LinkKey {
+    rand: [u8; 8],
+    ltk: [u8; 16],
+    ediv: u16,
 }
 
-pub(super) unsafe fn ble_host_disconnected(reason: u8) {
-    RX.need = 0;
-    ble_att_reset();
-    ble_smp_reset();
-    ble_central_disconnected(reason);
-    ble_app_state();
+pub(super) struct HostState {
+    gap_name: [u8; NAME_LEN as usize],
+    interval: Interval,
+    sig_id: u8,
+    rx: Reassembly,
+    key: Option<LinkKey>,
 }
 
-unsafe fn sig_send(code: u8, id: u8, data: &[u8]) {
-    let mut packet = [0; 12];
-    let Some(body) = packet[4..].get_mut(..data.len()) else {
-        return;
-    };
-    body.copy_from_slice(data);
-    packet[..4].copy_from_slice(&[code, id, data.len() as u8, 0]);
-    ble_ll_send(L2CAP_CID_SIG as u16, &packet[..4 + data.len()]);
-}
+pub(super) const INITIAL: HostState = HostState {
+    // ble_init fills in the name before enabling advertising.
+    gap_name: [0; NAME_LEN as usize],
+    interval: Interval::Idle,
+    sig_id: 0,
+    rx: Reassembly::new(),
+    key: None,
+};
 
-unsafe fn sig_conn_params(lo: u16, hi: u16, timeout: u16) {
-    // The third word is peripheral latency in skipped connection events.
-    // Zero latency asks the controller to attend every event.
-    let mut data = [0; 8];
-    data[..2].copy_from_slice(&lo.to_le_bytes());
-    data[2..4].copy_from_slice(&hi.to_le_bytes());
-    data[6..].copy_from_slice(&timeout.to_le_bytes());
-    SIG_ID = SIG_ID.wrapping_add(1).max(1);
-    sig_send(0x12, SIG_ID, &data);
-}
-
-pub(super) unsafe fn ble_sig_want_fast() {
-    let interval = ble_ll_interval();
-    if ble_ll_central() != 0 || !matches!(INTERVAL, Interval::Idle) || interval == 0 {
-        return;
+impl<R: crate::Radio> super::Session<'_, R> {
+    pub(super) fn ble_gap_name(&self) -> [u8; 9] {
+        self.state.host.gap_name
     }
 
-    // Connection intervals use units of 1.25 ms, and timeout uses 10 ms.
-    // Prefer 7.5 to 11.25 ms between events and one second of supervision.
-    if (6..=9).contains(&interval) {
-        INTERVAL = Interval::Done;
-    } else {
-        INTERVAL = Interval::Requested;
-        sig_conn_params(6, 9, 100);
-    }
-}
+    pub(super) fn ble_init(&mut self, addr: &[u8; 6], addr_random: u8) {
+        // The advertising data holds the flags followed by a complete list of
+        // 128-bit service UUIDs. Each length includes its type and payload.
+        let mut ad = [0; 21];
+        ad[..5].copy_from_slice(&[2, 0x01, 0x06, 17, 0x07]);
+        ad[5..].copy_from_slice(&MIDI_SERVICE);
 
-pub(super) unsafe fn ble_host_audio() -> i32 {
-    // The MIDI-only host never enables the original audio mode.
-    0
+        // Display the low two address bytes as four hexadecimal digits.
+        // BLE supplies the least significant byte first, so display byte 1 first.
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let high = addr[1];
+        let low = addr[0];
+        let mut name = *b"FM-1 0000";
+        name[5] = HEX[usize::from(high >> 4)];
+        name[6] = HEX[usize::from(high & 15)];
+        name[7] = HEX[usize::from(low >> 4)];
+        name[8] = HEX[usize::from(low & 15)];
+        self.state.host.gap_name = name;
+
+        // The scan response and the local GATT attribute return the same name.
+        let mut response = [0; NAME_LEN as usize + 2];
+        response[..2].copy_from_slice(&[NAME_LEN + 1, 0x09]);
+        response[2..].copy_from_slice(&name);
+        self.ble_ll_init(addr, addr_random);
+        self.ble_ll_set_adv_data(&ad, &response);
+        self.ble_att_reset();
+    }
+
+    pub(super) fn ble_enable(&mut self, on: i32) {
+        self.ble_ll_enable(on);
+    }
+
+    pub(super) fn ble_host_connected(&mut self) {
+        self.state.host.rx.need = 0;
+        self.state.host.interval = Interval::Idle;
+        self.ble_att_reset();
+        self.ble_smp_connected();
+        self.ble_central_connected();
+        self.ble_app_state();
+    }
+
+    pub(super) fn ble_host_disconnected(&mut self, reason: u8) {
+        self.state.host.rx.need = 0;
+        self.ble_att_reset();
+        self.ble_smp_reset();
+        self.ble_central_disconnected(reason);
+        self.ble_app_state();
+    }
+
+    fn sig_send(&mut self, code: u8, id: u8, data: &[u8]) {
+        let mut packet = [0; 12];
+        let Some(body) = packet[4..].get_mut(..data.len()) else {
+            return;
+        };
+        body.copy_from_slice(data);
+        packet[..4].copy_from_slice(&[code, id, data.len() as u8, 0]);
+        self.ble_ll_send(L2CAP_CID_SIG as u16, &packet[..4 + data.len()]);
+    }
+
+    fn sig_conn_params(&mut self, lo: u16, hi: u16, timeout: u16) {
+        // The third word is peripheral latency in skipped connection events.
+        // Zero latency asks the controller to attend every event.
+        let mut data = [0; 8];
+        data[..2].copy_from_slice(&lo.to_le_bytes());
+        data[2..4].copy_from_slice(&hi.to_le_bytes());
+        data[6..].copy_from_slice(&timeout.to_le_bytes());
+        self.state.host.sig_id = self.state.host.sig_id.wrapping_add(1).max(1);
+        self.sig_send(0x12, self.state.host.sig_id, &data);
+    }
+
+    pub(super) fn ble_sig_want_fast(&mut self) {
+        let interval = self.ble_ll_interval();
+        if self.ble_ll_central() != 0 || self.state.host.interval != Interval::Idle || interval == 0
+        {
+            return;
+        }
+
+        // Connection intervals use units of 1.25 ms, and timeout uses 10 ms.
+        // Prefer 7.5 to 11.25 ms between events and one second of supervision.
+        if (6..=9).contains(&interval) {
+            self.state.host.interval = Interval::Done;
+        } else {
+            self.state.host.interval = Interval::Requested;
+            self.sig_conn_params(6, 9, 100);
+        }
+    }
+
+    pub(super) fn ble_host_audio(&self) -> i32 {
+        // The MIDI-only host never enables the original audio mode.
+        0
+    }
+
+    fn sig_rx(&mut self, packet: &[u8]) {
+        let Some((code, id, data)) = signal(packet) else {
+            return;
+        };
+        match code {
+            0x13 => {
+                let &[lo, hi, ..] = data else { return };
+                if id != self.state.host.sig_id {
+                    return;
+                }
+                // A rejected fast interval gets one fallback request for 15 ms.
+                if u16::from_le_bytes([lo, hi]) != 0
+                    && self.state.host.interval == Interval::Requested
+                {
+                    self.state.host.interval = Interval::Fallback;
+                    self.sig_conn_params(12, 12, 100);
+                } else {
+                    self.state.host.interval = Interval::Done;
+                }
+            }
+            0x01 => {
+                if id == self.state.host.sig_id {
+                    self.state.host.interval = Interval::Done;
+                }
+            }
+            7 | 21 | 22 | 24 | 26 => (),
+            0x12 if self.ble_ll_central() != 0 => {
+                let result = self.ble_central_sig(data);
+                self.sig_send(0x13, id, &[result, 0]);
+            }
+            _ => self.sig_send(1, id, &[0, 0]),
+        }
+    }
+
+    fn l2cap_frame(&mut self, frame: &[u8]) {
+        let &[_, _, lo, hi, ref data @ ..] = frame else {
+            return;
+        };
+        match u32::from(u16::from_le_bytes([lo, hi])) {
+            L2CAP_CID_ATT => self.ble_att_rx(data),
+            L2CAP_CID_SIG => self.sig_rx(data),
+            L2CAP_CID_SMP => self.ble_smp_rx(data),
+            _ => (),
+        }
+    }
+
+    // Only fragmented frames need this stack copy. Dispatch may close the
+    // link and reset the reassembly buffer, so release its borrow first.
+    #[inline(never)]
+    fn dispatch_reassembled(&mut self, len: usize) {
+        let frame = self.state.host.rx.buf;
+        self.l2cap_frame(&frame[..len]);
+    }
+
+    pub(super) fn ble_host_rx(&mut self, payload: &[u8], start: bool) {
+        if start && let Some(frame) = frame_len(payload).and_then(|len| payload.get(..len)) {
+            self.state.host.rx.need = 0;
+            self.l2cap_frame(frame);
+            return;
+        }
+
+        if let Some(len) = self.state.host.rx.push(payload, start) {
+            self.dispatch_reassembled(len);
+        }
+    }
+
+    pub(super) fn ble_host_event(&mut self) {
+        self.ble_central_event();
+        self.ble_att_event();
+    }
+
+    pub(super) fn ble_host_set_key(&mut self, rand: &[u8; 8], ediv: u16, ltk: &[u8; 16]) {
+        self.state.host.key = Some(LinkKey {
+            rand: *rand,
+            ediv,
+            ltk: *ltk,
+        });
+    }
+
+    pub(super) fn ble_host_ltk(&self, rand: &[u8; 8], ediv: u16, ltk: &mut [u8; 16]) -> i32 {
+        if self.ble_smp_stk(rand, ediv, ltk) != 0 {
+            return 1;
+        }
+        if let Some(key) = &self.state.host.key
+            && key.ediv == ediv
+            && key.rand == *rand
+        {
+            *ltk = key.ltk;
+            return 1;
+        }
+        0
+    }
 }
 
 fn signal(packet: &[u8]) -> Option<(u8, u8, &[u8])> {
@@ -139,38 +240,6 @@ fn signal(packet: &[u8]) -> Option<(u8, u8, &[u8])> {
     }
     let len = usize::from(u16::from_le_bytes([lo, hi]));
     Some((code, id, data.get(..len)?))
-}
-
-unsafe fn sig_rx(packet: &[u8]) {
-    let Some((code, id, data)) = signal(packet) else {
-        return;
-    };
-    match code {
-        0x13 => {
-            let &[lo, hi, ..] = data else { return };
-            if id != SIG_ID {
-                return;
-            }
-            // A rejected fast interval gets one fallback request for 15 ms.
-            if u16::from_le_bytes([lo, hi]) != 0 && matches!(INTERVAL, Interval::Requested) {
-                INTERVAL = Interval::Fallback;
-                sig_conn_params(12, 12, 100);
-            } else {
-                INTERVAL = Interval::Done;
-            }
-        }
-        0x01 => {
-            if id == SIG_ID {
-                INTERVAL = Interval::Done;
-            }
-        }
-        7 | 21 | 22 | 24 | 26 => (),
-        0x12 if ble_ll_central() != 0 => {
-            let result = ble_central_sig(data);
-            sig_send(0x13, id, &[result, 0]);
-        }
-        _ => sig_send(1, id, &[0, 0]),
-    }
 }
 
 // The L2CAP Basic header carries a little-endian payload length followed
@@ -221,83 +290,32 @@ impl Reassembly {
     }
 }
 
-static mut RX: Reassembly = Reassembly::new();
-
-unsafe fn l2cap_frame(frame: &[u8]) {
-    let &[_, _, lo, hi, ref data @ ..] = frame else {
-        return;
-    };
-    match u32::from(u16::from_le_bytes([lo, hi])) {
-        L2CAP_CID_ATT => ble_att_rx(data),
-        L2CAP_CID_SIG => sig_rx(data),
-        L2CAP_CID_SMP => ble_smp_rx(data),
-        _ => (),
-    }
-}
-
-// Keep the stack copy off the common unfragmented path. A callback can
-// close the link and reset RX, so no borrow of RX may span dispatch.
-#[inline(never)]
-unsafe fn dispatch_reassembled(len: usize) {
-    let frame = RX.buf;
-    l2cap_frame(&frame[..len]);
-}
-
-pub(super) unsafe fn ble_host_rx(payload: &[u8], start: bool) {
-    if start && let Some(frame) = frame_len(payload).and_then(|len| payload.get(..len)) {
-        RX.need = 0;
-        l2cap_frame(frame);
-        return;
-    }
-
-    let rx = &raw mut RX;
-    // SAFETY: The serialized radio callback exclusively owns the assembly
-    // buffer for this copy. push does not call back into the stack.
-    let len = unsafe { (*rx).push(payload, start) };
-    if let Some(len) = len {
-        dispatch_reassembled(len);
-    }
-}
-
-pub(super) unsafe fn ble_host_event() {
-    ble_central_event();
-    ble_att_event();
-}
-
-#[derive(Clone, Copy)]
-struct LinkKey {
-    rand: [u8; 8],
-    ltk: [u8; 16],
-    ediv: u16,
-}
-
-static mut KEY: Option<LinkKey> = None;
-
-pub(super) unsafe fn ble_host_set_key(rand: &[u8; 8], ediv: u16, ltk: &[u8; 16]) {
-    KEY = Some(LinkKey {
-        rand: *rand,
-        ediv,
-        ltk: *ltk,
-    });
-}
-
-pub(super) unsafe fn ble_host_ltk(rand: &[u8; 8], ediv: u16, ltk: &mut [u8; 16]) -> i32 {
-    if ble_smp_stk(rand, ediv, ltk) != 0 {
-        return 1;
-    }
-    if let Some(key) = KEY
-        && key.ediv == ediv
-        && key.rand == *rand
-    {
-        *ltk = key.ltk;
-        return 1;
-    }
-    0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack::simulation::{Event, Peer};
+
+    #[test]
+    fn peers_keep_separate_gap_names_and_partial_frames() {
+        let mut first = Peer::new();
+        let mut second = Peer::new();
+        first.stack().ble_init(&[0x23, 0x01, 3, 4, 5, 0xc0], 1);
+        second.stack().ble_init(&[0x67, 0x45, 3, 4, 5, 0xc0], 1);
+        assert_eq!(first.stack().ble_gap_name(), *b"FM-1 0123");
+        assert_eq!(second.stack().ble_gap_name(), *b"FM-1 4567");
+
+        // Interleave ATT Write Commands to the MIDI characteristic. Each
+        // start carries its own timestamp and note. Only the velocity
+        // arrives in the continuation, after both peers have begun.
+        let a = [8, 0, 4, 0, 0x52, 14, 0, 0x80, 0x81, 0x90, 60];
+        let b = [8, 0, 4, 0, 0x52, 14, 0, 0x80, 0x82, 0x90, 64];
+        first.stack().ble_host_rx(&a, true);
+        second.stack().ble_host_rx(&b, true);
+        first.stack().ble_host_rx(&[100], false);
+        second.stack().ble_host_rx(&[90], false);
+        assert_eq!(first.events(), [Event::Midi([9, 0x90, 60, 100], 1, 1)]);
+        assert_eq!(second.events(), [Event::Midi([9, 0x90, 64, 90], 2, 2)]);
+    }
 
     #[test]
     fn maximum_frame_can_split_inside_the_channel_identifier() {

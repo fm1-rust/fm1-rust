@@ -1,13 +1,12 @@
 //! Synchronous peer at the link layer boundary, following the fake baseband
 //! in fm1-base's tests/bt/ble_central_test.c and ble_stack_test.c.
 //!
-//! The real stack still handles connection state, L2CAP, ATT, and MIDI.
-//! Only the radio, time source, and foreground callbacks are simulated.
+//! Each peer runs the real protocols with its own radio, clock, and queues.
+//! Two peers can exchange packets in a test without sharing any state.
 
-use super::{baseband::*, central, gatt, host, link, scan};
+use super::{Session, Stack};
+use crate::{Connection, ConnectionUpdate};
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
-use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Event {
@@ -15,120 +14,126 @@ pub(super) enum Event {
     Midi([u8; 4], u16, u16),
 }
 
-std::thread_local! {
-    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
-    static OUTGOING: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
-    static PAIRING: Cell<bool> = const { Cell::new(false) };
-    static TIME_US: Cell<u32> = const { Cell::new(1_000_000) };
+pub(super) struct Radio {
+    events: Vec<Event>,
+    outgoing: Option<(u32, u32)>,
+    pairing: bool,
+    time_us: u32,
 }
 
-// A thread-local event log alone would still leave the stack globals shared.
-// Hold the lock from initialization through the final callback of each test.
-pub(super) struct Peer(MutexGuard<'static, ()>);
+pub(super) struct Peer {
+    pub(super) state: Stack,
+    radio: Radio,
+    plaintext: [u8; 251],
+}
 
 impl Peer {
+    pub(super) const ADDR: [u8; 6] = [0xcd, 0xab, 3, 4, 5, 0xc0];
+    pub(super) const REMOTE: [u8; 6] = [0x37, 0x37, 0x4b, 0x65, 0x79, 0xc4];
+
     pub(super) fn new() -> Self {
-        static RADIO: Mutex<()> = Mutex::new(());
-        let guard = RADIO.lock().expect("another radio test panicked");
-        EVENTS.take();
-        OUTGOING.set(None);
-        PAIRING.set(false);
-        TIME_US.set(1_000_000);
-        let address = [0xcd, 0xab, 3, 4, 5, 0xc0];
-        // SAFETY: Only this peer can access the stack. Initialization copies
-        // the six address bytes and no interrupt can run on the host.
-        unsafe {
-            scan::bscan.r = 0;
-            scan::bscan.w = 0;
-            gatt::ble_gattc_reset();
-            host::ble_init(&address, 1);
+        Self {
+            state: Stack::new(),
+            radio: Radio {
+                events: Vec::new(),
+                outgoing: None,
+                pairing: false,
+                time_us: 1_000_000,
+            },
+            plaintext: [0; 251],
         }
-        Self(guard)
+    }
+
+    pub(super) fn stack(&mut self) -> Session<'_, Radio> {
+        self.state.bind(&mut self.radio)
     }
 
     pub(super) fn rx(&mut self, packet: &[u8]) {
-        // SAFETY: The peer owns the stack until synchronous dispatch returns.
-        unsafe { link::ble_ll_hw_rx(packet) };
+        self.state
+            .bind(&mut self.radio)
+            .receive(packet, &mut self.plaintext);
     }
 
     pub(super) fn enable_pairing(&mut self) {
-        PAIRING.set(true);
+        self.radio.pairing = true;
     }
 
     /// Run just the central's host procedures, without scheduling radio
     /// control traffic or simulating every intervening connection event.
     pub(super) fn central_event(&mut self, elapsed_us: u32) {
-        TIME_US.set(TIME_US.get().wrapping_add(elapsed_us));
-        // SAFETY: This peer holds the stack lock for the entire event.
-        unsafe { central::ble_central_event() };
+        let clock = &mut self.radio.time_us;
+        *clock = clock.wrapping_add(elapsed_us);
+        self.stack().ble_central_event();
     }
 
     pub(super) fn tx(&mut self) -> Vec<u8> {
         // Two link header octets plus at most 255 payload and MIC octets.
         let mut packet = [0; 257];
-        // SAFETY: The peer owns the stack and provides a full output buffer.
-        let n = unsafe { link::ble_ll_hw_tx(&mut packet) };
+        let n = self.stack().transmit(&mut packet);
         if n != 0 {
-            // SAFETY: Acknowledge this packet exactly once before the next.
-            unsafe { link::ble_ll_hw_tx_acked() };
+            self.stack().tx_acked();
         }
         packet[..usize::from(n)].to_vec()
     }
 
     pub(super) fn events(&mut self) -> Vec<Event> {
-        EVENTS.take()
+        core::mem::take(&mut self.radio.events)
     }
 
     pub(super) fn send(&mut self, message: [u8; 4], timestamp_ms: u32) {
-        assert!(OUTGOING.get().is_none());
-        OUTGOING.set(Some((u32::from_le_bytes(message), timestamp_ms)));
+        let slot = &mut self.radio.outgoing;
+        assert!(slot.is_none());
+        *slot = Some((u32::from_le_bytes(message), timestamp_ms));
     }
 }
 
-pub(crate) fn fm1_ble_link(connected: u32, subscribed: u32, initiating: u32) {
-    EVENTS.with_borrow_mut(|events| events.push(Event::Link(connected, subscribed, initiating)));
-}
-
-pub(crate) fn fm1_ble_rx(packet: u32, time_ms: u16, last_ms: u16) {
-    EVENTS
-        .with_borrow_mut(|events| events.push(Event::Midi(packet.to_le_bytes(), time_ms, last_ms)));
-}
-
-pub(crate) fn fm1_ble_tx_peek() -> Option<(u32, u32)> {
-    OUTGOING.get()
-}
-
-pub(crate) fn fm1_ble_tx_pop() {
-    assert!(OUTGOING.take().is_some());
-}
-
-pub(crate) fn fm1_ble_pairing_allowed() -> i32 {
-    i32::from(PAIRING.get())
-}
-
-pub(super) fn ble_hw_time_us() -> u32 {
-    TIME_US.get()
-}
-
-pub(super) fn ble_hw_rand(out: &mut [u8]) {
-    // Use a fixed valid access address for repeatable connection requests.
-    let bytes = 0x5065_4a6b_u32.to_le_bytes();
-    for chunk in out.chunks_mut(4) {
-        chunk.copy_from_slice(&bytes[..chunk.len()]);
+impl crate::Radio for Radio {
+    fn link(&mut self, connected: bool, subscribed: bool, initiating: bool) {
+        self.events.push(Event::Link(
+            connected.into(),
+            subscribed.into(),
+            initiating.into(),
+        ));
     }
-}
 
-// Connection events are delivered explicitly by the peer. No hardware
-// register writes or asynchronous callbacks run during these requests.
-pub(super) fn ble_hw_adv_start(_: *const ble_hw_adv) {}
-pub(super) fn ble_hw_adv_stop() {}
-pub(super) fn ble_hw_scan_start(_: *const ble_hw_scan) {}
-pub(super) fn ble_hw_scan_stop() {}
-pub(super) fn ble_hw_init_start(_: *const ble_hw_init) {}
-pub(super) fn ble_hw_init_stop() {}
-pub(super) fn ble_hw_conn_start(_: *const ble_hw_conn) {}
-pub(super) fn ble_hw_conn_stop() {}
-pub(super) fn ble_hw_conn_update(_: *const ble_hw_conn_upd) {}
-pub(super) fn ble_hw_chmap_update(_: *const u8, _: u16) {}
-pub(super) fn ble_hw_set_lengths(_: u8, _: u8) {}
-pub(super) fn ble_hw_tx_kick() {}
+    fn midi_in(&mut self, packet: u32, time_ms: u16, last_ms: u16) {
+        self.events
+            .push(Event::Midi(packet.to_le_bytes(), time_ms, last_ms));
+    }
+
+    fn midi_peek(&self) -> Option<(u32, u32)> {
+        self.outgoing
+    }
+
+    fn midi_pop(&mut self) {
+        assert!(self.outgoing.take().is_some());
+    }
+
+    fn pairing_allowed(&self) -> bool {
+        self.pairing
+    }
+
+    fn time_us(&self) -> u32 {
+        self.time_us
+    }
+
+    fn rand(&self, out: &mut [u8]) {
+        // Use a fixed valid access address for repeatable connection requests.
+        let bytes = 0x5065_4a6b_u32.to_le_bytes();
+        for chunk in out.chunks_mut(4) {
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+    }
+
+    // The test supplies connection events explicitly.
+    fn adv_start(&mut self, _: &[u8; 39], _: u8, _: &[u8; 39], _: u8, _: u16, _: u8) {}
+    fn adv_stop(&mut self) {}
+    fn scan_start(&mut self, _: u16, _: u16, _: u8, _: u8, _: &[u8; 6]) {}
+    fn scan_stop(&mut self) {}
+    fn init_start(&mut self, _: u16, _: u16, _: &[u8; 36], _: &Connection) {}
+    fn init_stop(&mut self) {}
+    fn conn_start(&mut self, _: &Connection) {}
+    fn conn_stop(&mut self) {}
+    fn conn_update(&mut self, _: &ConnectionUpdate) {}
+    fn chmap_update(&mut self, _: &[u8; 5], _: u16) {}
+}

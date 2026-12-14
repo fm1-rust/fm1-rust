@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Radio calibration and trim records from felucca-bsp's fm1_rf_cal.h.
 
+#![allow(unsafe_op_in_unsafe_fn)]
+
 use super::registers::{fm1_delay_us, fm1_ticks};
 use super::rf::{fm1_bbp, fm1_bbp_win_rd, fm1_bbp_win_wr, fm1_ble_rf_stat};
 use super::tables::ble_rf_fields;
@@ -78,7 +80,7 @@ unsafe fn fm1_rfc_put32(p: *mut u8, v: u32) {
     *p.offset(3) = (v >> 24) as u8;
 }
 
-unsafe fn fm1_rfc_sext10(mut v: u32) -> i32 {
+fn fm1_rfc_sext10(mut v: u32) -> i32 {
     v = v & 0x3ffu32;
     return if v & 0x200u32 != 0 {
         v as i32 - 0x400i32
@@ -102,7 +104,7 @@ unsafe fn fm1_rfc_get(sel: u32) -> u32 {
     return core::ptr::read_volatile(0x11978usize as *mut u32);
 }
 
-static mut fm1_rfc_en_tab: [u16; 29] = [
+static FM1_RFC_EN_TAB: [u16; 29] = [
     ((0u32 >> 2i32) << 8i32 | (23i32 << 3i32) as u32 | FM1_RFC_F_A) as u16,
     ((0x4u32 >> 2i32) << 8i32 | (15i32 << 3i32) as u32 | FM1_RFC_F_RX) as u16,
     ((0xcu32 >> 2i32) << 8i32 | (4i32 << 3i32) as u32 | FM1_RFC_F_R) as u16,
@@ -140,8 +142,6 @@ unsafe fn fm1_rfc_en_set(mode: u32) {
     let txc: u32 = (mode == 2) as u32;
     let rxc: u32 = (mode == 3) as u32;
     let rxdc: u32 = (mode == 4) as u32;
-    let mut i: u32 = 0;
-    let mut e: u32 = 0;
     let mut f: [u32; 6] = [0; 6];
     f[FM1_RFC_F_A as usize] = rxc | rx | txc | rxdc;
     f[FM1_RFC_F_RX as usize] = rx;
@@ -149,19 +149,17 @@ unsafe fn fm1_rfc_en_set(mode: u32) {
     f[FM1_RFC_F_T as usize] = rxc | tx | txc;
     f[FM1_RFC_F_TXC as usize] = txc;
     f[FM1_RFC_F_RXC as usize] = rxc;
-    i = 0;
-    while i < (size_of::<[u16; 29]>() as u32).wrapping_div(size_of::<u16>() as u32) {
-        e = fm1_rfc_en_tab[i as usize] as u32;
+    for &entry in &FM1_RFC_EN_TAB {
+        let e = u32::from(entry);
         fm1_rfc_bit(
             0x11900u32.wrapping_add(4u32.wrapping_mul(e >> 8)),
             e >> 3 & 31u32,
             f[(e & 7u32) as usize],
         );
-        i = i.wrapping_add(1);
     }
 }
 
-static mut fm1_rfc_vga: [[u8; 4]; 42] = [
+static FM1_RFC_VGA: [[u8; 4]; 42] = [
     [1, 0, 0x10, 0],
     [1, 0, 0x11, 0],
     [1, 0, 0x12, 0],
@@ -207,18 +205,17 @@ static mut fm1_rfc_vga: [[u8; 4]; 42] = [
 ];
 
 unsafe fn fm1_rfc_vga_gain(g: u32) {
-    let v: *const u8 = &raw const *(&raw const fm1_rfc_vga as *const [u8; 4])
-        .offset((if g < 42 { g } else { 41u32 }) as isize) as *const u8;
-    fm1_rfc_bit(0x11910, 22, *v as u32);
-    fm1_rfc_bit(0x11910, 23, (*v as i32 >> 1) as u32);
-    fm1_rfc_bit(0x11910, 24, (*v as i32 >> 2) as u32);
-    fm1_rfc_bit(0x11910, 25, *v.offset(1) as u32);
-    fm1_rfc_bit(0x11910, 26, (*v.offset(1) as i32 >> 1) as u32);
-    fm1_rfc_rmw(0x11914, 7u32 << 15, (*v.offset(2) as u32) << 15);
-    fm1_rfc_bit(0x11914, 12, (*v.offset(2) as i32 >> 4) as u32);
-    fm1_rfc_bit(0x11914, 13, (*v.offset(2) as i32 >> 5) as u32);
-    fm1_rfc_bit(0x11914, 14, (*v.offset(2) as i32 >> 6) as u32);
-    fm1_rfc_rmw(0x11914, 7u32 << 5, (*v.offset(3) as u32) << 5);
+    let v = FM1_RFC_VGA[(g as usize).min(FM1_RFC_VGA.len() - 1)].map(u32::from);
+    fm1_rfc_bit(0x11910, 22, v[0]);
+    fm1_rfc_bit(0x11910, 23, v[0] >> 1);
+    fm1_rfc_bit(0x11910, 24, v[0] >> 2);
+    fm1_rfc_bit(0x11910, 25, v[1]);
+    fm1_rfc_bit(0x11910, 26, v[1] >> 1);
+    fm1_rfc_rmw(0x11914, 7 << 15, v[2] << 15);
+    fm1_rfc_bit(0x11914, 12, v[2] >> 4);
+    fm1_rfc_bit(0x11914, 13, v[2] >> 5);
+    fm1_rfc_bit(0x11914, 14, v[2] >> 6);
+    fm1_rfc_rmw(0x11914, 7 << 5, v[3] << 5);
 }
 
 unsafe fn fm1_rfc_hp_open() {
@@ -583,7 +580,7 @@ unsafe fn fm1_rfc_tx_set(c: *mut fm1_rf_cal, k: u32, v: i32) {
 }
 
 unsafe fn fm1_rfc_rx_tune(c: *mut fm1_rf_cal) -> i32 {
-    static mut code: [u16; 3] = [0x1fc, 0x122, 0xa0];
+    static CODES: [u16; 3] = [0x1fc, 0x122, 0xa0];
     let mut k: u32 = 0;
     let mut t0: u32 = 0;
     let mut r6: u32 = 0;
@@ -597,7 +594,7 @@ unsafe fn fm1_rfc_rx_tune(c: *mut fm1_rf_cal) -> i32 {
     );
     k = 0;
     while k < 3 {
-        fm1_rfc_rmw(0x11968, 0x3fe, code[k as usize] as u32);
+        fm1_rfc_rmw(0x11968, 0x3fe, CODES[k as usize] as u32);
         fm1_rfc_rmw(0x11968, 0x7fu32 << 11, 15u32 << 11);
         let fresh52 = 0x11968usize as *mut u32;
         core::ptr::write_volatile(
@@ -741,7 +738,7 @@ unsafe fn fm1_rfc_txiq_tune(c: *mut fm1_rf_cal) -> i32 {
 }
 
 unsafe fn fm1_rfc_rxdc_tune(c: *mut fm1_rf_cal) -> i32 {
-    static mut gs: [[u8; 3]; 4] = [[0, 0, 127], [1, 0, 127], [1, 3, 69], [1, 9, 14]];
+    static GAINS: [[u8; 3]; 4] = [[0, 0, 127], [1, 0, 127], [1, 3, 69], [1, 9, 14]];
     let t0: u32 = fm1_ticks();
     let mut g: u32 = 0;
     let mut j: u32 = 0;
@@ -766,9 +763,9 @@ unsafe fn fm1_rfc_rxdc_tune(c: *mut fm1_rf_cal) -> i32 {
     (*c).abort = 0;
     g = 0;
     while g < 4 && (*c).abort == 0 {
-        fm1_rfc_rmw(0x1190c, 3u32 << 6, (gs[g as usize][0] as u32) << 6);
-        fm1_rfc_rmw(0x11910, 0xfu32 << 8, (gs[g as usize][1] as u32) << 8);
-        fm1_rfc_rmw(0x11910, 0x7f, gs[g as usize][2] as u32);
+        fm1_rfc_rmw(0x1190c, 3u32 << 6, (GAINS[g as usize][0] as u32) << 6);
+        fm1_rfc_rmw(0x11910, 0xfu32 << 8, (GAINS[g as usize][1] as u32) << 8);
+        fm1_rfc_rmw(0x11910, 0x7f, GAINS[g as usize][2] as u32);
         fm1_rfc_anl_rxdc(7, 16, 0);
         fm1_rfc_anl_rxdc(17, 26, 0);
         bq = 0;
@@ -960,7 +957,7 @@ unsafe fn fm1_rf_cal_trim(c: *mut fm1_rf_cal, x187: *mut u8) -> i32 {
     return (*c).err;
 }
 
-unsafe fn fm1_rfc_anl_field(mut v: u32, shift: u32, sbit: u32, dc: i32) -> u32 {
+fn fm1_rfc_anl_field(mut v: u32, shift: u32, sbit: u32, dc: i32) -> u32 {
     let d: i16 = dc as i16;
     v = v & !(0x1ffu32 << shift);
     if d as i32 >= 0 {

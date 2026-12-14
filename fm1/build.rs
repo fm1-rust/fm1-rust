@@ -96,6 +96,10 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
             "watermark.S",
         ],
     )?;
+    if env::var_os("CARGO_FEATURE_BLUETOOTH").is_some() {
+        archive(&bin, &out, "libfm1_ble_entry.a", &["ble_entry.S"])?;
+        println!("cargo::rustc-link-lib=static=fm1_ble_entry");
+    }
     if env::var_os("CARGO_FEATURE_FLASH_STORAGE").is_some() {
         archive(&bin, &out, "libfm1_storage.a", &["storage.c"])?;
         fs::copy("runtime/fm1-storage.x", out.join("fm1-storage.x"))?;

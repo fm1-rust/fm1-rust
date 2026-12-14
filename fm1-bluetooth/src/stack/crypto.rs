@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! AES-128, BLE packet protection (CCM), and legacy pairing primitives.
 
-#![forbid(unsafe_code)]
-
 use aes::{Aes128Enc, cipher::BlockCipherEncrypt};
 use ccm::{
     AeadInOut, Ccm, KeyInit, Nonce,

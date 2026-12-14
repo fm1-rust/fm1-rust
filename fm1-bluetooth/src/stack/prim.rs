@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Channel maps and access addresses.
 
-#![forbid(unsafe_code)]
-
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub(super) struct ble_chmap {

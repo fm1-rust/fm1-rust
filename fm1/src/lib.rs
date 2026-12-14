@@ -10,6 +10,8 @@ pub use embedded_io;
 
 #[cfg(feature = "audio")]
 pub mod audio;
+#[cfg(feature = "bluetooth")]
+pub mod bluetooth;
 mod cpu0;
 #[cfg(feature = "cpu1-probe")]
 pub mod cpu1;

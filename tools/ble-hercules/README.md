@@ -18,8 +18,13 @@ parallel blocks and reduces peak interrupt stack use. The build script
 applies this setting only to `aes` in the monitor's firmware profile.
 Recheck stack use and timing when changing the backend or toolchain.
 
-For host tests, use a regular Rust toolchain and run
-`cargo test --locked --manifest-path tools/ble-hercules/Cargo.toml`.
+Use a regular Rust toolchain for the protocol and BSP tests on the host.
+
+```sh
+cargo test --locked -p fm1-bluetooth --all-features
+cargo test --locked -p fm1-bluetooth --no-default-features
+cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth
+```
 
 ## On the FM-1
 
@@ -73,12 +78,22 @@ code. `PAIR TIMEOUT 0xFF` is the local 30-second pairing timeout.
 
 ## Integration
 
-The monitor compiles the private `fm1-bluetooth` sources by path until
-the BSP has a public Bluetooth API. The controller filter lives in
-`src/main.rs`. The device adapter supplies the Rust platform hooks and
-bridges the existing BSP and assembly entry points. The interrupt stubs
-in `src/entry.S` are adapted from [Henri David's WL82 code][irq] under
-MPL-2.0. See the [stack README][stack] for source and license details.
+The monitor uses [`fm1-bluetooth`][stack] with its default `fm1` feature.
+This enables the [BSP's WL82 radio driver][bsp]. The monitor claims the
+radio with `board.take_bluetooth()` and imports `fm1_bluetooth::BluetoothExt`
+to call `port.start_midi_central(pairing)`. The controller name filter
+and retry logic live in [`src/main.rs`](src/main.rs). See the
+[BSP's Bluetooth sources][radio] for radio and assembly credits.
 
-[irq]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/fm1_ble.h
+The monitor's own Cargo features select the pairing policy at startup.
+Disabling the monitor's defaults leaves the stack's `fm1` feature enabled.
+
+| Options passed to `build.sh` | Policy |
+| --- | --- |
+| `--no-default-features` | `Pairing::Disabled` |
+| Default (`pairing`) | `Pairing::OnRequest` |
+| `--features proactive-pairing` | `Pairing::Proactive` |
+
+[bsp]: ../../fm1/README.md#bluetooth-le-radio
+[radio]: ../../fm1/README.md#bluetooth-sources
 [stack]: ../../fm1-bluetooth/README.md

@@ -5,11 +5,7 @@
 //! and reads use an immutable database and a snapshot of the few values
 //! that change during a connection (Bluetooth Core, Vol 3, Part F, 3.4).
 
-use super::adapter::{ble_app_midi_in, ble_app_midi_peek, ble_app_midi_pop, ble_app_state};
-use super::gatt::{ble_gattc_midi, ble_gattc_rx};
-use super::host::{L2CAP_CID_ATT, ble_gap_name, ble_sig_want_fast};
-use super::initiator::ble_ll_central;
-use super::link::{ble_ll_connected, ble_ll_send, ble_ll_tx_room};
+use super::host::L2CAP_CID_ATT;
 use super::midi::{Decoder, Encode, Encoder, MIDI_IO, MIDI_SERVICE, last_timestamp};
 
 const MAX_MTU: u16 = 247;
@@ -111,7 +107,7 @@ impl Values {
     }
 }
 
-struct AttState {
+pub(super) struct AttState {
     mtu: u16,
     ccc_sc: u8,
     ccc_midi: u8,
@@ -122,8 +118,10 @@ struct AttState {
     buf: [u8; MAX_MTU as usize],
 }
 
-static mut batt: AttState = AttState {
-    mtu: 23,
+pub(super) const INITIAL: AttState = AttState {
+    // Keep the unstarted stack in BSS. ble_init calls ble_att_reset
+    // to install the default MTU before any ATT traffic is possible.
+    mtu: 0,
     ccc_sc: 0,
     ccc_midi: 0,
     sc_due: false,
@@ -132,37 +130,6 @@ static mut batt: AttState = AttState {
     dec: Decoder::new(),
     buf: [0; MAX_MTU as usize],
 };
-
-pub(super) unsafe fn ble_att_reset() {
-    batt.mtu = 23;
-    batt.ind_wait = false;
-    batt.sc_due = false;
-    batt.ccc_midi = 0;
-    batt.ccc_sc = 0;
-    batt.enc = Encoder::new();
-    batt.dec = Decoder::new();
-}
-
-pub(super) unsafe fn ble_midi_ready() -> i32 {
-    i32::from(if ble_ll_central() != 0 {
-        ble_gattc_midi() != 0
-    } else {
-        ble_ll_connected() != 0 && batt.ccc_midi & 1 != 0
-    })
-}
-
-pub(super) unsafe fn ble_att_set_mtu(client_mtu: u16) {
-    batt.mtu = client_mtu.clamp(23, MAX_MTU);
-}
-
-unsafe fn att_send(bytes: &[u8]) {
-    ble_ll_send(L2CAP_CID_ATT as u16, bytes);
-}
-
-unsafe fn att_error(op: u8, handle: u16, err: u8) {
-    let [lo, hi] = handle.to_le_bytes();
-    att_send(&[1, op, lo, hi, err]);
-}
 
 // A 16-bit UUID can also be sent embedded in the Bluetooth Base UUID.
 // The low word of the 32-bit short form occupies wire bytes 12 and 13.
@@ -314,180 +281,209 @@ fn discover(pdu: &[u8], values: &Values, out: &mut [u8]) -> Reply {
     }
 }
 
-pub(super) unsafe fn ble_att_midi_packet(value: &[u8]) {
-    let last = last_timestamp(value);
-    // SAFETY: Radio handlers run serially. The sink only queues events,
-    // so it cannot access the decoder during this synchronous call.
-    let decoder = unsafe { &mut *(&raw mut batt.dec) };
-    decoder.decode(value, |packet, time| {
-        ble_app_midi_in(u32::from_le_bytes(packet), time, last);
-    });
-}
+impl<R: crate::Radio> super::Session<'_, R> {
+    pub(super) fn ble_att_reset(&mut self) {
+        // Each response overwrites its entire transmitted prefix, so resetting
+        // a link need not clear the MTU-sized scratch buffer.
+        self.state.att.mtu = 23;
+        self.state.att.ind_wait = false;
+        self.state.att.sc_due = false;
+        self.state.att.ccc_midi = 0;
+        self.state.att.ccc_sc = 0;
+        self.state.att.enc = Encoder::new();
+        self.state.att.dec = Decoder::new();
+    }
 
-unsafe fn att_write(handle: u16, value: &[u8]) -> Result<(), u8> {
-    if !(1..=H_LAST).contains(&handle) {
-        return Err(ATT_ERR_HANDLE);
+    pub(super) fn ble_midi_ready(&self) -> i32 {
+        i32::from(if self.ble_ll_central() != 0 {
+            self.ble_gattc_midi() != 0
+        } else {
+            self.state.connected() && self.state.att.ccc_midi & 1 != 0
+        })
     }
-    if ATT_DB[usize::from(handle)].flags & A_W == 0 {
-        return Err(ATT_ERR_WRITE);
-    }
-    if handle == H_MIDI_IO {
-        ble_att_midi_packet(value);
-        return Ok(());
-    }
-    let &[flags, _] = value else {
-        return Err(ATT_ERR_VAL_LEN);
-    };
-    if handle == H_SC_CCC {
-        batt.ccc_sc = flags & 2;
-        // This configuration never sends a Service Changed indication.
-        batt.sc_due = false;
-    } else {
-        let was = batt.ccc_midi;
-        batt.ccc_midi = flags & 1;
-        if batt.ccc_midi != was {
-            if batt.ccc_midi != 0 {
-                batt.enc = Encoder::new();
-                ble_sig_want_fast();
-            }
-            ble_app_state();
-        }
-    }
-    Ok(())
-}
 
-pub(super) unsafe fn ble_att_rx(pdu: &[u8]) {
-    let Some(&op) = pdu.first() else { return };
-    if ble_ll_central() != 0 && ble_gattc_rx(pdu) {
-        return;
+    pub(super) fn ble_att_set_mtu(&mut self, client_mtu: u16) {
+        self.state.att.mtu = client_mtu.clamp(23, MAX_MTU);
     }
-    match *pdu {
-        [2, a, b] => {
-            ble_att_set_mtu(u16::from_le_bytes([a, b]));
-            att_send(&[3, MAX_MTU as u8, 0]);
+
+    fn att_send(&mut self, bytes: &[u8]) {
+        self.ble_ll_send(L2CAP_CID_ATT as u16, bytes);
+    }
+
+    fn att_error(&mut self, op: u8, handle: u16, err: u8) {
+        let [lo, hi] = handle.to_le_bytes();
+        self.att_send(&[1, op, lo, hi, err]);
+    }
+
+    pub(super) fn ble_att_midi_packet(&mut self, value: &[u8]) {
+        let last = last_timestamp(value);
+        self.state.att.dec.decode(value, |packet, time| {
+            self.radio.midi_in(u32::from_le_bytes(packet), time, last);
+        });
+    }
+
+    fn att_write(&mut self, handle: u16, value: &[u8]) -> Result<(), u8> {
+        if !(1..=H_LAST).contains(&handle) {
+            return Err(ATT_ERR_HANDLE);
         }
-        [0x04 | 0x06 | 0x08 | 0x0a | 0x0c | 0x10, ..] => {
-            let values = Values {
-                name: ble_gap_name(),
-                service_changed: [batt.ccc_sc, 0],
-                midi: [batt.ccc_midi, 0],
-            };
-            // SAFETY: The current handler owns the response buffer.
-            // The link layer copies the result before returning.
-            let out = unsafe { &mut *(&raw mut batt.buf) };
-            let out = &mut out[..usize::from(batt.mtu)];
-            let result = if matches!(op, 0x0a | 0x0c) {
-                read(pdu, &values, out)
-            } else {
-                discover(pdu, &values, out)
-            };
-            match result {
-                Ok(len) => att_send(&out[..len]),
-                Err((handle, error)) => att_error(op, handle, error),
+        if ATT_DB[usize::from(handle)].flags & A_W == 0 {
+            return Err(ATT_ERR_WRITE);
+        }
+        if handle == H_MIDI_IO {
+            self.ble_att_midi_packet(value);
+            return Ok(());
+        }
+        let &[flags, _] = value else {
+            return Err(ATT_ERR_VAL_LEN);
+        };
+        if handle == H_SC_CCC {
+            self.state.att.ccc_sc = flags & 2;
+            // This configuration never sends a Service Changed indication.
+            self.state.att.sc_due = false;
+        } else {
+            let was = self.state.att.ccc_midi;
+            self.state.att.ccc_midi = flags & 1;
+            if self.state.att.ccc_midi != was {
+                if self.state.att.ccc_midi != 0 {
+                    self.state.att.enc = Encoder::new();
+                    self.ble_sig_want_fast();
+                }
+                self.ble_app_state();
             }
         }
-        [0x12 | 0x52, a, b, ref value @ ..] => {
-            let handle = u16::from_le_bytes([a, b]);
-            let result = att_write(handle, value);
-            // A Write Command has no response, even on an invalid handle.
-            if op == 0x12 {
+        Ok(())
+    }
+
+    pub(super) fn ble_att_rx(&mut self, pdu: &[u8]) {
+        let Some(&op) = pdu.first() else { return };
+        if self.ble_ll_central() != 0 && self.ble_gattc_rx(pdu) {
+            return;
+        }
+        match *pdu {
+            [2, a, b] => {
+                self.ble_att_set_mtu(u16::from_le_bytes([a, b]));
+                self.att_send(&[3, MAX_MTU as u8, 0]);
+            }
+            [0x04 | 0x06 | 0x08 | 0x0a | 0x0c | 0x10, ..] => {
+                let values = Values {
+                    name: self.ble_gap_name(),
+                    service_changed: [self.state.att.ccc_sc, 0],
+                    midi: [self.state.att.ccc_midi, 0],
+                };
+                let out = &mut self.state.att.buf[..usize::from(self.state.att.mtu)];
+                let result = if matches!(op, 0x0a | 0x0c) {
+                    read(pdu, &values, out)
+                } else {
+                    discover(pdu, &values, out)
+                };
                 match result {
-                    Ok(()) => att_send(&[0x13]),
-                    Err(error) => att_error(op, handle, error),
+                    Ok(len) => {
+                        self.state.link.send(L2CAP_CID_ATT as u16, &out[..len]);
+                    }
+                    Err((handle, error)) => self.att_error(op, handle, error),
                 }
             }
-        }
-        [0x1e, ..] => batt.ind_wait = false,
-        [2 | 0x12 | 0x52, ..] => att_error(op, 0, ATT_ERR_PDU),
-        _ if op & 0x41 == 0 => att_error(op, 0, ATT_ERR_NOT_SUPP),
-        _ => (),
-    }
-}
-
-unsafe fn att_midi_out() {
-    // The central writes to the discovered handle. A peripheral sends
-    // notifications only while its peer has a subscription.
-    let (op, handle) = if ble_ll_central() != 0 {
-        (0x52, ble_gattc_midi())
-    } else {
-        (0x1b, if batt.ccc_midi & 1 != 0 { H_MIDI_IO } else { 0 })
-    };
-    if handle == 0 {
-        while ble_app_midi_peek().is_some() {
-            ble_app_midi_pop();
-        }
-        return;
-    }
-    for _ in 0..2 {
-        let mtu = batt.mtu;
-        if ble_app_midi_peek().is_none() || ble_ll_tx_room() < u32::from(mtu) + 255 {
-            return;
-        }
-
-        // SAFETY: This event exclusively owns the encoder and buffer.
-        // The queue callbacks do not reenter ATT. The first three bytes
-        // are reserved for the opcode and little-endian handle.
-        let (enc, buf) = unsafe { (&mut *(&raw mut batt.enc), &mut *(&raw mut batt.buf)) };
-        let mut packet = enc.begin(&mut buf[3..usize::from(mtu)]);
-        while let Some((event, time)) = ble_app_midi_peek() {
-            if packet.add(event.to_le_bytes(), time) == Encode::Deferred {
-                break;
+            [0x12 | 0x52, a, b, ref value @ ..] => {
+                let handle = u16::from_le_bytes([a, b]);
+                let result = self.att_write(handle, value);
+                // A Write Command has no response, even on an invalid handle.
+                if op == 0x12 {
+                    match result {
+                        Ok(()) => self.att_send(&[0x13]),
+                        Err(error) => self.att_error(op, handle, error),
+                    }
+                }
             }
-            ble_app_midi_pop();
+            [0x1e, ..] => self.state.att.ind_wait = false,
+            [2 | 0x12 | 0x52, ..] => self.att_error(op, 0, ATT_ERR_PDU),
+            _ if op & 0x41 == 0 => self.att_error(op, 0, ATT_ERR_NOT_SUPP),
+            _ => (),
         }
-        let len = packet.len();
-        if len == 0 {
+    }
+
+    fn att_midi_out(&mut self) {
+        // The central writes to the discovered handle. A peripheral sends
+        // notifications only while its peer has a subscription.
+        let (op, handle) = if self.ble_ll_central() != 0 {
+            (0x52, self.ble_gattc_midi())
+        } else {
+            (
+                0x1b,
+                if self.state.att.ccc_midi & 1 != 0 {
+                    H_MIDI_IO
+                } else {
+                    0
+                },
+            )
+        };
+        if handle == 0 {
+            while self.radio.midi_peek().is_some() {
+                self.radio.midi_pop();
+            }
             return;
         }
-        buf[0] = op;
-        buf[1..3].copy_from_slice(&handle.to_le_bytes());
-        att_send(&buf[..3 + len]);
-    }
-}
+        for _ in 0..2 {
+            let mtu = self.state.att.mtu;
+            if self.radio.midi_peek().is_none() || self.ble_ll_tx_room() < u32::from(mtu) + 255 {
+                return;
+            }
 
-pub(super) unsafe fn ble_att_event() {
-    if batt.sc_due && !batt.ind_wait && ble_ll_tx_room() >= 7 + 255 {
-        let mut indication = [0x1d, H_SC as u8, 0, 0, 0, 0, 0];
-        indication[3..].copy_from_slice(&V_SC);
-        att_send(&indication);
-        batt.sc_due = false;
-        batt.ind_wait = true;
+            // Reserve the first three bytes for the opcode and little-endian handle.
+            let buf = &mut self.state.att.buf;
+            let mut packet = self.state.att.enc.begin(&mut buf[3..usize::from(mtu)]);
+            while let Some((event, time)) = self.radio.midi_peek() {
+                if packet.add(event.to_le_bytes(), time) == Encode::Deferred {
+                    break;
+                }
+                self.radio.midi_pop();
+            }
+            let len = packet.len();
+            if len == 0 {
+                return;
+            }
+            buf[0] = op;
+            buf[1..3].copy_from_slice(&handle.to_le_bytes());
+            self.state.link.send(L2CAP_CID_ATT as u16, &buf[..3 + len]);
+        }
     }
-    att_midi_out();
+
+    pub(super) fn ble_att_event(&mut self) {
+        if self.state.att.sc_due && !self.state.att.ind_wait && self.ble_ll_tx_room() >= 7 + 255 {
+            let mut indication = [0x1d, H_SC as u8, 0, 0, 0, 0, 0];
+            indication[3..].copy_from_slice(&V_SC);
+            self.att_send(&indication);
+            self.state.att.sc_due = false;
+            self.state.att.ind_wait = true;
+        }
+        self.att_midi_out();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ble_att_event;
-    use crate::stack::host::ble_enable;
-    use crate::stack::link::{LL_ADV, ble_ll_hw_connect_ind, ble_ll_hw_event_end, bll};
-    use crate::stack::radio::{Event, Peer};
+    use crate::stack::link::LL_ADV;
+    use crate::stack::simulation::{Event, Peer};
 
     fn connect(peer: &mut Peer) {
-        // SAFETY: The peer owns the stack lock. Copy both advertising packets
-        // while the simulated radio is idle so no borrow of link state escapes.
-        let (state, adv, adv_len, scan, scan_len) = unsafe {
-            ble_enable(1);
-            (bll.state, bll.adv, bll.adv_len, bll.sr, bll.sr_len)
-        };
-        assert_eq!(u32::from(state), LL_ADV);
+        peer.stack().start(&Peer::ADDR, false);
+        let link = &peer.state.link;
+        assert_eq!(u32::from(link.state), LL_ADV);
         // The advertisement lists the 128-bit MIDI service in wire order.
         // The scan response carries a complete name derived from the address.
         assert_eq!(
-            &adv[11..usize::from(adv_len)],
+            &link.adv[11..usize::from(link.adv_len)],
             &[
                 17, 7, 0, 0xc7, 0xc4, 0x4e, 0xe3, 0x6c, 0x51, 0xa7, 0x33, 0x4b, 0xe8, 0xed, 0x5a,
                 0x0e, 0xb8, 3
             ]
         );
-        assert_eq!(&scan[8..usize::from(scan_len)], b"\x0a\x09FM-1 ABCD");
+        assert_eq!(&link.sr[8..usize::from(link.sr_len)], b"\x0a\x09FM-1 ABCD");
 
         let request: [u8; 36] = [
             0xc5, 34, 1, 2, 3, 4, 5, 0xc0, 0xcd, 0xab, 3, 4, 5, 0xc0, 0x6b, 0x4a, 0x65, 0x50, 0x56,
             0x34, 0x12, 2, 0, 0, 6, 0, 0, 0, 72, 0, 255, 255, 255, 255, 31, 7,
         ];
-        // SAFETY: The peer serializes connection setup with all radio events.
-        assert_eq!(unsafe { ble_ll_hw_connect_ind(&request) }, 1);
+        assert!(peer.stack().connection_request(&request));
         assert_eq!(peer.events(), [Event::Link(1, 0, 0)]);
     }
 
@@ -529,8 +525,7 @@ mod tests {
         peer.rx(&[2, 9, 5, 0, 4, 0, 0x12, 15, 0, 1, 0]);
         assert_eq!(peer.events(), [Event::Link(1, 1, 0)]);
         peer.send([9, 0x90, 60, 100], 8191);
-        // SAFETY: The peer serializes this ATT event with all radio callbacks.
-        unsafe { ble_att_event() };
+        peer.stack().ble_att_event();
 
         // The write response sets the link's More Data bit because the MIDI
         // notification follows it in the transmit queue.
@@ -541,13 +536,9 @@ mod tests {
         );
 
         peer.rx(&[3, 2, 2, 0x13]);
-        // SAFETY: The peer still holds the lock as the radio ends this event.
-        let state = unsafe {
-            ble_ll_hw_event_end(0, 1);
-            bll.state
-        };
+        peer.stack().event_end(0, true);
         assert_eq!(peer.events(), [Event::Link(0, 0, 0)]);
-        assert_eq!(u32::from(state), LL_ADV);
+        assert_eq!(u32::from(peer.state.link.state), LL_ADV);
     }
 
     /// Read the first handle beyond the service database, as in [fm1-base].

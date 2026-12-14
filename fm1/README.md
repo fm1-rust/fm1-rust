@@ -49,6 +49,7 @@ queries return `None` on the host.
 | `board.headphones` | Read the raw PB5 jack switch with `is_inserted()` or `InputPin`. |
 | `board.take_power()` | Read the 5 V detector, charger and boot reset flags. Arm or feed the watchdog and reboot the instrument. For battery level, enable PB1 sampling on either panel scanner. |
 | `board.take_trs_midi()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
+| `board.take_bluetooth()` | With the `bluetooth` feature, claim the idle WL82 radio once per boot. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
 | `board.take_usb()` | Acquire the idle port. Use `try_into_midi(identity)` when USB is optional or `into_midi(identity)` when startup failure should panic. |
 | `board.audio.start()` | With the `audio` feature, stream signed Q23 stereo samples to the DAC through ALNK0. Use `into_stream()` to move ownership into an interrupt task. Dropping the stream stops DMA. |
@@ -196,6 +197,23 @@ The FM-1's PLAY button returns to download mode.
 
 [Felucca UART1 setup](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/chip/fm1_uart.h) ·
 [FM-1 receive count observation](https://github.com/zvenson/dxsloop/blob/8c1035b79d860edcb6f23556910206332669dac8/firmware/src/midi_uart.c#L10-L16)
+
+### Bluetooth LE radio
+
+The `bluetooth` feature exposes the WL82 radio through `fm1::bluetooth`.
+The BSP handles calibration, DMA, and CPU0 interrupts 29 and 45. Protocol
+implementations supply a `Handler` and use `Storage` for its state.
+The BSP has no dependency on a Bluetooth protocol stack.
+
+For BLE MIDI, add [`fm1-bluetooth`][ble-stack] with its default `fm1`
+feature. This enables `fm1/bluetooth` and provides the `BluetoothExt`
+trait for the port returned by `board.take_bluetooth()`. Claim it before
+moving other board fields. Link XIP firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.
+Start the radio on CPU0 before launching CPU1 or streaming audio.
+
+Run `cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth`
+on the host. Use the [Hercules monitor][ble-monitor] to check MIDI input,
+encryption, and reconnection on the FM-1.
 
 ### Battery and charging
 
@@ -888,6 +906,26 @@ The green PLAY indicator uses the position measured by [Araminta][play-green].
 Piano expression uses Felucca’s row-drive and probe wiring and the strike curves
 from Charles Vestal’s [MPL-2.0 `fm1-base` touch library][touch-driver].
 
+### Bluetooth sources
+
+The `bluetooth` feature includes the [WL82 driver](src/bluetooth/hardware/)
+translated from [`felucca-bsp`][ble-notice]. The [interrupt entry
+points](runtime/ble_entry.S) adapt [Henri David's WL82 code][ble-irq].
+See the [protocol stack's source history][ble-stack] for the relationship
+between Optimist, `fm1-base`, and `felucca-bsp`.
+
+- [MPL-2.0][mpl] covers the radio headers, copyright (C) 2026 Henri David,
+  and platform code by Leo Kuroshita (Hügelton Instruments) and Charles
+  Vestal, copyright (C) 2026.
+- [Apache-2.0][apache] covers the [startup table][ble-table] and
+  [calibration code][ble-cal]. Optimist recorded and packed the radio writes
+  from M-VAVE's FM-1 V15 firmware, copyright (c) 2026 Zhuhai Shengke / M-VAVE.
+  The radio initialization and calibration originate in the JieLi AC79
+  AIoT SDK, copyright (c) 2024-2026 Zhuhai Jieli Technology Co., Ltd.
+  Charles Vestal rewrote the calibration in C, copyright (C) 2026.
+  The Rust port translates the packed table and uses an unsigned right
+  shift for a constant division by four in the calibration data.
+
 ### Contribution
 
 Changes to files with their own license notices follow those notices. Unless
@@ -903,11 +941,18 @@ intentionally submit to this crate under the [MIT License][mit].
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
 [fm1-rticx]: https://docs.rs/fm1-rticx/
+[ble-stack]: ../fm1-bluetooth/README.md
+[ble-monitor]: ../tools/ble-hercules/README.md
 [usb-log-reader]: https://github.com/fm1-rust/fm1-rust/tree/main/fm1-cli
 [waveform-example]: https://github.com/fm1-rust/fm1-rust/blob/862c16498a68b92a2d174140edf0e73e021aaf22/fm1-rticx/examples/rticx-waveform.rs
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/LICENSE
 [mit-0]: https://spdx.org/licenses/MIT-0.html
 [mpl]: https://www.mozilla.org/MPL/2.0/
+[apache]: https://www.apache.org/licenses/LICENSE-2.0
+[ble-notice]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/NOTICE#L72-L84
+[ble-irq]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/fm1_ble.h
+[ble-table]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/ble_rf_tables_v15.h
+[ble-cal]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/fm1_rf_cal.h
 [blink-origin]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink-rust
 [c-blink]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink
 [blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.2.6/fm1/examples/blink.rs

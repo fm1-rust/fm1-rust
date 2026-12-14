@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! BLE-MIDI packet framing, running status, timestamps, and SysEx.
 
-#![forbid(unsafe_code)]
-
 // Both roles expose the same BLE-MIDI service and characteristic.
 // The UUID octets appear least significant first on the wire.
 pub(super) static MIDI_SERVICE: [u8; 16] = [
