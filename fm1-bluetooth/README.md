@@ -9,6 +9,12 @@ builds as a library. The stack is private and still uses unsafe code and
 shared state. Its callbacks use the Rust ABI. Firmware must supply the
 interrupt entry points, platform hooks, and MIDI queues.
 
+The stack uses RustCrypto's [`aes`](https://crates.io/crates/aes) and
+[`ccm`](https://crates.io/crates/ccm) without default features. Each
+encrypted link shares one expanded AES-128 key between the two directions
+and tracks their packet counters separately. The stack still implements
+the BLE nonce, header mask, byte order, and LE Legacy Pairing procedures.
+
 ## Testing
 
 Run `cargo test --locked -p fm1-bluetooth --all-features` on the host.
