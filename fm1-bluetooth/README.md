@@ -5,8 +5,21 @@
 
 This `no_std` crate contains a Rust translation of the Bluetooth Low Energy
 MIDI central and peripheral stack for the M-VAVE FM-1's WL82 radio. It
-builds as a library. The translated module is private, and the BSP still
-needs to supply the interrupt entry points, platform hooks, and MIDI queues.
+builds as a library. The stack is private and still uses unsafe code and
+shared state. Its callbacks use the Rust ABI. Firmware must supply the
+interrupt entry points, platform hooks, and MIDI queues.
+
+## Testing
+
+Run `cargo test --locked -p fm1-bluetooth --all-features` on the host.
+Tests live beside the code they exercise in `src/stack/`. For example,
+the GATT tests simulate a peer through service discovery, subscription,
+and MIDI exchange. The shared test harness in `simulation.rs` serializes
+access to the single link and substitutes a radio, clock, and callbacks.
+
+The tests cover selected cases from the [upstream suite][tests], including
+packet primitives, cryptography, and MIDI encoding. Pairing, bond storage,
+and radio timing still need separate integration and hardware testing.
 
 ## Source history
 
@@ -42,6 +55,7 @@ The crate's SPDX expression is `MPL-2.0 AND Apache-2.0`. See the
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
 [ble]: https://github.com/charlesvestal/fm1-base/tree/a62027dd80f663e1bec8e22662c8343872d76cb8/bt/ble
+[tests]: https://github.com/charlesvestal/fm1-base/tree/a62027dd80f663e1bec8e22662c8343872d76cb8/tests/bt
 [offer]: https://github.com/w0ts/optimist/commit/3274ce561fcf95c77fecdb1cbb6b838d1fbe7ee3
 [credits]: https://github.com/charlesvestal/fm1-base/blob/a62027dd80f663e1bec8e22662c8343872d76cb8/LICENSING.md#L37-L39
 [notice]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/NOTICE#L72-L84

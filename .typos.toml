@@ -16,11 +16,3 @@ extend-glob = ["ota.c"]
 [type.felucca-ota.extend-identifiers]
 UPDATA_PARM = "UPDATA_PARM"
 parm = "parm"
-
-# Preserve the original C names in the translated Bluetooth stack.
-[type.bluetooth-generated]
-extend-glob = ["generated.rs"]
-
-[type.bluetooth-generated.extend-identifiers]
-ble_cpy = "ble_cpy"
-hw_cpy = "hw_cpy"

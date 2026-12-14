@@ -11,4 +11,10 @@
 
 #![no_std]
 
-mod generated;
+#[cfg(test)]
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+pub(crate) mod platform;
+pub(crate) mod stack;
