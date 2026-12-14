@@ -144,7 +144,11 @@ pub(crate) unsafe fn fm1_ble_report(pdu: &mut [u8; 39]) -> usize {
     ble_ll_scan_take(pdu).map_or(0, |(n, _)| n)
 }
 
-pub(crate) unsafe fn fm1_ble_connect(addr: &[u8; 6], random: bool) -> bool {
+pub(crate) unsafe fn fm1_ble_connect(
+    addr: &[u8; 6],
+    random: bool,
+    prefer_encryption: bool,
+) -> bool {
     let mut peer = ble_peer {
         addr: *addr,
         addr_rand: u8::from(random),
@@ -162,7 +166,7 @@ pub(crate) unsafe fn fm1_ble_connect(addr: &[u8; 6], random: bool) -> bool {
     if saved.bonded != 0 && saved.addr_rand == peer.addr_rand && saved.addr == *addr {
         peer = saved;
     }
-    let started = ble_ll_scanning() != 0 && ble_central_connect(&peer) != 0;
+    let started = ble_ll_scanning() != 0 && ble_central_connect(&peer, prefer_encryption) != 0;
     if started {
         core::ptr::write_volatile(
             &raw mut bscan.r,
@@ -191,11 +195,23 @@ pub(crate) unsafe fn fm1_ble_failure() -> u32 {
     return failure;
 }
 
-pub(crate) unsafe fn fm1_ble_encrypted() -> u32 {
+pub(crate) unsafe fn fm1_ble_encryption() -> (bool, Option<bool>, Option<super::PairingStage>) {
     hold_radio(1);
-    let encrypted: u32 = ble_ll_encrypted() as u32;
+    let active = ble_ll_encrypted() != 0;
+    let supported = super::link::ble_ll_encryption_support();
+    let stage = if ble_connected() == 0 {
+        None
+    } else if bcen.pairing != 0 {
+        super::security::pairing_stage()
+    } else if bcen.enc_tried != 0 && bcen.encrypted == 0 {
+        Some(super::PairingStage::Resume)
+    } else if bcen.defer_discovery && bcen.encrypted == 0 {
+        Some(super::PairingStage::Features)
+    } else {
+        None
+    };
     hold_radio(0);
-    return encrypted;
+    (active, supported, stage)
 }
 
 pub(crate) unsafe fn fm1_ble_passkey() -> u32 {

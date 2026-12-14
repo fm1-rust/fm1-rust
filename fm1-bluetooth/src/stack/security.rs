@@ -444,6 +444,19 @@ pub(super) unsafe fn smp_init_timed_out(now: u32) -> i32 {
     1
 }
 
+pub(super) unsafe fn pairing_stage() -> Option<super::PairingStage> {
+    use super::PairingStage;
+
+    match bsmp.st {
+        I_RSP => Some(PairingStage::Response),
+        I_CONFIRM => Some(PairingStage::Confirm),
+        I_RANDOM => Some(PairingStage::Random),
+        I_ENC => Some(PairingStage::Encryption),
+        I_KEYS => Some(PairingStage::Keys),
+        _ => None,
+    }
+}
+
 pub(super) unsafe fn ble_central_passkey() -> u32 {
     if smp_init_busy() {
         smp_passkey

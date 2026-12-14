@@ -3,7 +3,9 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
-use ble_hercules::{BluetoothPort, Failure, Link, MidiCentral, ReceiveError, StartError};
+use ble_hercules::{
+    BluetoothPort, Failure, Link, MidiCentral, PairingStage, ReceiveError, StartError,
+};
 use core::fmt::Write;
 use fm1::display::graphics::embedded_graphics::{
     mono_font::{MonoTextStyleBuilder, ascii::FONT_9X18_BOLD},
@@ -39,6 +41,7 @@ struct Monitor {
     overruns: u32,
     last: Option<[u8; 4]>,
     reason: &'static str,
+    code: Option<u8>,
     paused: bool,
 }
 
@@ -54,11 +57,26 @@ impl Monitor {
                 // Do not repeat pairing prompts without a deliberate retry.
                 self.paused = matches!(
                     failure,
-                    Some(Failure::Pairing(_) | Failure::PairingRequired)
+                    Some(
+                        Failure::Pairing(_)
+                            | Failure::PairingDisconnected(_)
+                            | Failure::PairingRequired
+                    )
                 );
+                self.code = match failure {
+                    Some(
+                        Failure::Pairing(code)
+                        | Failure::PairingDisconnected(code)
+                        | Failure::Disconnected(code)
+                        | Failure::Discovery(code),
+                    ) => Some(code),
+                    _ => None,
+                };
                 self.reason = match failure {
                     Some(Failure::PairingRequired) => "PAIRING REQUIRED",
+                    Some(Failure::Pairing(0xff)) => "PAIR TIMEOUT",
                     Some(Failure::Pairing(_)) => "PAIRING FAILED",
+                    Some(Failure::PairingDisconnected(_)) => "PAIR LINK LOST",
                     Some(Failure::NoMidi) => "NO MIDI SERVICE",
                     Some(Failure::Disconnected(_)) => "LINK LOST",
                     Some(_) => "DISCOVERY FAILED",
@@ -79,6 +97,8 @@ impl Monitor {
                         && central.connect(report.peer)
                     {
                         self.attempts = self.attempts.wrapping_add(1);
+                        self.code = None;
+                        self.reason = "";
                     }
                 }
             }
@@ -102,11 +122,21 @@ impl Monitor {
     }
 
     fn draw(&self, lcd: &mut MipidsiDisplay, central: &mut MidiCentral) {
+        let encryption = central.midi().encryption();
         let status = match self.previous {
             _ if self.paused => "TAP PLAY TO RETRY",
             Some(Link::Connecting) => "CONNECTING",
-            Some(Link::Connected) => "DISCOVERING MIDI",
-            Some(Link::Ready) if central.midi().encrypted() => "READY  /  ENCRYPTED",
+            Some(Link::Connected) => match encryption.stage {
+                Some(PairingStage::Features) => "CHECKING FEATURES",
+                Some(PairingStage::Response) => "PAIR / WAIT RESPONSE",
+                Some(PairingStage::Confirm) => "PAIR / CONFIRM",
+                Some(PairingStage::Random) => "PAIR / RANDOM",
+                Some(PairingStage::Encryption) => "PAIR / ENCRYPT",
+                Some(PairingStage::Keys) => "PAIR / KEYS",
+                Some(PairingStage::Resume) => "RESUMING ENCRYPTION",
+                None => "DISCOVERING MIDI",
+            },
+            Some(Link::Ready) if encryption.active => "READY  /  ENCRYPTED",
             Some(Link::Ready) => "READY  /  OPEN",
             _ => "SCANNING",
         };
@@ -119,6 +149,17 @@ impl Monitor {
         let mut text = String::<48>::new();
         if let Some(key) = central.passkey() {
             let _ = write!(text, "PASSKEY {key:06}");
+            line(lcd, 86, &text, Rgb565::YELLOW);
+            text.clear();
+        } else if matches!(self.previous, Some(Link::Connected | Link::Ready)) {
+            let support = match encryption.supported {
+                Some(true) => "ENC SUPPORT: YES",
+                Some(false) => "ENC SUPPORT: NO",
+                None => "ENC SUPPORT: UNKNOWN",
+            };
+            line(lcd, 86, support, Rgb565::WHITE);
+        } else if let Some(code) = self.code {
+            let _ = write!(text, "{} 0x{code:02X}", self.reason);
             line(lcd, 86, &text, Rgb565::YELLOW);
             text.clear();
         } else {
@@ -192,6 +233,7 @@ fn run(mut board: Board) -> ! {
             {
                 monitor.paused = false;
                 monitor.reason = "";
+                monitor.code = None;
             }
         }
         if let Ok(central) = &mut radio {

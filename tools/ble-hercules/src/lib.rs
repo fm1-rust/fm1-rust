@@ -6,9 +6,11 @@
 //! interrupt. A central may write MIDI before subscribing to notifications.
 //!
 //! Links are open by default. `pairing` adds LE Legacy Pairing on
-//! peer request, with one volatile bond. It does not require encryption or
-//! authenticate a device by name. Treat incoming data as untrusted and keep
-//! it separate from firmware update handlers.
+//! peer request, with one volatile bond. `proactive-pairing` asks for
+//! encryption before discovery when the peer reports support. Both
+//! options allow open links. A device name does not authenticate the
+//! peer. Treat incoming data as untrusted and keep it separate from
+//! firmware update handlers.
 
 #![no_std]
 
@@ -20,6 +22,7 @@ mod bluetooth;
 use bluetooth::platform;
 #[cfg(any(fm1, test))]
 use bluetooth::stack;
+pub use bluetooth::stack::PairingStage;
 #[cfg(fm1)]
 use stack::adapter as raw;
 #[cfg(fm1)]
@@ -106,6 +109,18 @@ pub enum ReceiveError {
     Disconnected,
     /// The receive queue filled. The backlog was discarded.
     Overrun,
+}
+
+/// Link-layer encryption state at one instant on the current connection.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Encryption {
+    /// Whether this link is currently encrypted.
+    pub active: bool,
+    /// Mutual LE Encryption support, if the local build advertises it
+    /// and the peer supplied a valid feature octet.
+    pub supported: Option<bool>,
+    /// Current pairing or key reuse operation, if any.
+    pub stage: Option<PairingStage>,
 }
 
 /// Exclusive CPU0 BLE MIDI endpoint. Dropping it stops the radio and
@@ -201,13 +216,24 @@ impl BleMidi {
     /// link without authenticating the identity of the other device.
     #[must_use]
     pub fn encrypted(&self) -> bool {
+        self.encryption().active
+    }
+
+    /// Read both indicators without initiating pairing or feature exchange.
+    #[must_use]
+    pub fn encryption(&self) -> Encryption {
         #[cfg(all(fm1, feature = "pairing"))]
         {
             // SAFETY: a snapshot on CPU0 with both radio vectors masked.
-            unsafe { raw::fm1_ble_encrypted() != 0 }
+            let (active, supported, stage) = unsafe { raw::fm1_ble_encryption() };
+            Encryption {
+                active,
+                supported,
+                stage,
+            }
         }
         #[cfg(not(all(fm1, feature = "pairing")))]
-        false
+        Encryption::default()
     }
 
     /// Queue a cable-zero event with the sender's wrapping millisecond
