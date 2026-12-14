@@ -17,6 +17,31 @@ use super::radio::{
 use super::scan::ll_scan_start;
 use super::security::ble_host_encrypted;
 use crate::platform::fm1_ble_pairing_allowed;
+
+// A peer can reject feature exchange without reporting a feature octet.
+// Stop requesting features in that case, but keep it distinct from a
+// valid response with all bits clear.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(super) enum FeatureExchange {
+    Pending = 0,
+    Unavailable,
+    Received(u8),
+}
+
+impl FeatureExchange {
+    pub(super) fn pending(self) -> bool {
+        matches!(self, Self::Pending)
+    }
+
+    pub(super) fn supports(self, mask: u8) -> Option<bool> {
+        match self {
+            Self::Received(features) => Some(features & mask != 0),
+            Self::Pending | Self::Unavailable => None,
+        }
+    }
+}
+
 const LL_MIN_USED_CHANNELS_IND: u32 = 25;
 pub(super) const LL_PHY_UPDATE_IND: u32 = 24;
 const LL_PHY_RSP: u32 = 23;
@@ -82,8 +107,7 @@ pub(super) struct LinkState {
     pub(super) max_tx: u8,
     pub(super) max_rx: u8,
     pub(super) peer_len: [u16; 4],
-    pub(super) peer_feat: u8,
-    pub(super) feat_known: u8,
+    pub(super) features: FeatureExchange,
     pub(super) ver_sent: u8,
     pub(super) len_done: u8,
     pub(super) peer: [u8; 6],
@@ -165,8 +189,7 @@ const EMPTY: LinkState = LinkState {
     max_tx: 0,
     max_rx: 0,
     peer_len: [0; 4],
-    peer_feat: 0,
-    feat_known: 0,
+    features: FeatureExchange::Pending,
     ver_sent: 0,
     len_done: 0,
     peer: [0; 6],
@@ -290,6 +313,17 @@ pub(super) unsafe fn ble_ll_encrypted() -> i32 {
     return (bll.state as i32 == LL_CONN as i32 && bll.enc_tx != 0) as i32;
 }
 
+pub(super) unsafe fn ble_ll_encryption_support() -> Option<bool> {
+    // Bluetooth Core, Vol 6, Part B, sections 4.6 and 5.1.4. Bit 0 of
+    // the response is shared LE Encryption support. A peer request
+    // carries its own bit, so the caller must also enable it locally.
+    if bll.state == LL_CONN as u8 {
+        bll.features.supports(1)
+    } else {
+        None
+    }
+}
+
 pub(super) unsafe fn ll_close_by(reason: u8, by: u8) {
     ble_hw_time_us();
     ble_hw_conn_stop();
@@ -391,8 +425,7 @@ pub(super) unsafe fn ll_conn_begin(c: &ble_hw_conn, peer: &[u8; 6], peer_rand: u
     // state or clearing the 1 KiB ring. Equal cursors discard old packets.
     bll.established = 0;
     bll.peer_len = [0; 4];
-    bll.peer_feat = 0;
-    bll.feat_known = 0;
+    bll.features = FeatureExchange::Pending;
     bll.ver_sent = 0;
     bll.len_done = 0;
     bll.upd_pending = 0;
@@ -470,7 +503,7 @@ pub(super) unsafe fn ll_unknown(op: u8) {
 }
 
 pub(super) unsafe fn ll_reject(op: u8, err: u8) {
-    if bll.feat_known != 0 && bll.peer_feat & (1 << 2) != 0 {
+    if bll.features.supports(1 << 2) == Some(true) {
         ll_ctrl(LL_REJECT_EXT_IND as u8, &[op, err]);
     } else {
         ll_ctrl(LL_REJECT_IND as u8, &[err]);
@@ -627,8 +660,7 @@ unsafe fn our_features() -> u8 {
 }
 
 pub(super) unsafe fn ll_features(op: u8, peer: u8) {
-    bll.peer_feat = peer;
-    bll.feat_known = 1;
+    bll.features = FeatureExchange::Received(peer);
     if op != 0 {
         let mut features = [0; 8];
         features[0] = our_features() & peer;
@@ -798,12 +830,17 @@ pub(super) unsafe fn ll_rx_ctrl(p: &[u8]) {
             return;
         }
         7 | 13 | 17 => {
+            // A legacy reject omits the rejected opcode. Only associate it
+            // with feature exchange while that procedure is outstanding.
+            let feature_rejected = match u32::from(op) {
+                LL_REJECT_IND => bll.lproc == P_FEAT as u8,
+                _ => matches!(u32::from(p[1]), LL_FEATURE_REQ | LL_PERIPHERAL_FEATURE_REQ),
+            };
+            if feature_rejected && bll.features.pending() {
+                bll.features = FeatureExchange::Unavailable;
+            }
             if bll.lproc as i32 == P_FEAT as i32 || bll.lproc as i32 == P_LEN as i32 {
                 bll.lproc = P_NONE as u8;
-            }
-            if op as i32 == LL_UNKNOWN_RSP as i32 && p[1] as i32 == LL_PERIPHERAL_FEATURE_REQ as i32
-            {
-                bll.feat_known = 1;
             }
             if op as i32 == LL_UNKNOWN_RSP as i32 && p[1] as i32 == LL_LENGTH_REQ as i32 {
                 bll.len_done = 1;
@@ -918,9 +955,9 @@ unsafe fn ll_start_procs(now: u32) {
         return;
     }
     let elapsed = bll.last_evt.wrapping_add(1) >= 6;
-    let length_supported = bll.peer_feat & (1 << 5) != 0;
+    let length_supported = bll.features.supports(1 << 5) == Some(true);
     if bll.len_done == 0
-        && (if bll.feat_known == 0 {
+        && (if bll.features.pending() {
             elapsed
         } else {
             length_supported
@@ -931,7 +968,7 @@ unsafe fn ll_start_procs(now: u32) {
             bll.lproc = P_LEN as u8;
             bll.lproc_t = now;
         }
-    } else if bll.feat_known == 0 && elapsed {
+    } else if bll.features.pending() && elapsed {
         d[0] = our_features();
         if ll_ctrl(LL_PERIPHERAL_FEATURE_REQ as u8, &d) != 0 {
             bll.lproc = P_FEAT as u8;

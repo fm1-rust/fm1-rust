@@ -77,6 +77,8 @@ pub enum Failure {
     PairingRequired,
     /// Pairing, authentication, or key exchange failed, with the peer or stack code.
     Pairing(u8),
+    /// Link-layer reason for a disconnect during pairing.
+    PairingDisconnected(u8),
     /// Discovery or subscription failed, with ATT error code if available.
     Discovery(u8),
 }
@@ -124,7 +126,13 @@ impl MidiCentral {
         {
             // SAFETY: CPU0 owns the radio. The driver copies the address
             // before returning and masks both radio vectors during setup.
-            unsafe { fm1_ble_connect(&peer.address, peer.random) }
+            unsafe {
+                fm1_ble_connect(
+                    &peer.address,
+                    peer.random,
+                    cfg!(feature = "proactive-pairing"),
+                )
+            }
         }
         #[cfg(not(fm1))]
         {
@@ -173,6 +181,7 @@ impl MidiCentral {
                 2 => Some(Failure::NoMidi),
                 3 | 4 | 6 | 7 => Some(Failure::Pairing(code)),
                 8 => Some(Failure::PairingRequired),
+                9 => Some(Failure::PairingDisconnected(code)),
                 _ => Some(Failure::Discovery(code)),
             }
         }

@@ -30,6 +30,40 @@ The monitor filters advertisements by name. A name does not authenticate
 the peer. The default build accepts open links and supports LE Legacy
 Pairing on request. It keeps one bond in RAM until reset.
 
+At `READY`, the first line shows whether the current link is `OPEN` or
+`ENCRYPTED`. The second line reports mutual LE Encryption support from
+the normal Bluetooth feature exchange.
+
+* `ENC SUPPORT: YES` means both devices reported support. The link can
+  still be open, and successful pairing is a separate test.
+* `ENC SUPPORT: NO` means the feature exchange returned a clear bit 0.
+* `ENC SUPPORT: UNKNOWN` means no valid feature mask is available for
+  this connection, or the monitor was built without `pairing`.
+
+A passkey prompt takes priority over the support line.
+
+## Test proactive pairing
+
+To test central-initiated pairing, build the same app with
+`./tools/ble-hercules/build.sh --features proactive-pairing`.
+
+With `proactive-pairing`, the FM-1 waits up to two seconds for the feature
+exchange. On `YES`, it uses a matching bond or initiates LE Legacy Pairing
+before MIDI discovery. It waits for encryption and key distribution to
+finish. A peer security request can start the same exchange earlier.
+On `NO` or after the feature wait expires, the monitor allows open MIDI.
+This option tests interoperability and does not enforce encryption.
+
+Look for `READY  /  ENCRYPTED` and check that moving a fader increments
+`RX`. Power-cycle only the controller to test reconnection with the
+FM-1's in-memory bond. The controller may retain pairing information
+after the FM-1 resets.
+
+If pairing fails, the monitor pauses until a tap on PLAY. Record the
+full second line before retrying. `PAIR LINK LOST` includes the link
+termination reason. `PAIRING FAILED` includes the peer or stack error
+code. `PAIR TIMEOUT 0xFF` is the local 30-second pairing timeout.
+
 ## Integration
 
 The monitor compiles the private `fm1-bluetooth` sources by path until

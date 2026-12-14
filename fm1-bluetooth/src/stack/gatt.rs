@@ -416,8 +416,16 @@ mod tests {
     use crate::stack::radio::{Event, Peer};
     use crate::stack::scan::ble_ll_scan;
 
-    fn connect() -> Peer {
+    // L2CAP on the ATT and SMP fixed channels, respectively.
+    const EXCHANGE_MTU: [u8; 9] = [2, 7, 3, 0, 4, 0, 0x02, 247, 0];
+    const PAIR_REQUEST: [u8; 13] = [2, 11, 7, 0, 6, 0, 1, 0, 0, 5, 16, 3, 3];
+    const ENCRYPTION_SUPPORTED: [u8; 11] = [3, 9, 9, 0x21, 0, 0, 0, 0, 0, 0, 0];
+
+    fn start(prefer_encryption: bool, allow_pairing: bool) -> Peer {
         let mut peer = Peer::new();
+        if allow_pairing {
+            peer.enable_pairing();
+        }
         let remote = ble_peer {
             addr: [0x37, 0x37, 0x4b, 0x65, 0x79, 0xc4],
             addr_rand: 1,
@@ -433,12 +441,124 @@ mod tests {
         unsafe {
             ble_ll_scan(1);
             ble_enable(1);
-            assert_eq!(ble_central_connect(&remote), 1);
+            assert_eq!(ble_central_connect(&remote, prefer_encryption), 1);
             ble_ll_hw_master_start();
         }
         assert_eq!(peer.events(), [Event::Link(1, 0, 0)]);
-        assert_eq!(peer.tx(), [2, 7, 3, 0, 4, 0, 0x02, 247, 0]);
         peer
+    }
+
+    fn connect() -> Peer {
+        let mut peer = start(false, false);
+        assert_eq!(peer.tx(), EXCHANGE_MTU);
+        peer
+    }
+
+    #[test]
+    fn proactive_pairing_requires_opt_in_and_local_support() {
+        for (prefer, allowed) in [(false, true), (true, false)] {
+            let mut peer = start(prefer, allowed);
+            assert_eq!(peer.tx(), EXCHANGE_MTU);
+            peer.rx(&ENCRYPTION_SUPPORTED);
+            peer.central_event(1);
+            assert!(peer.tx().is_empty());
+        }
+    }
+
+    #[test]
+    fn pair_once_before_discovery_and_keep_the_rejection_code() {
+        let mut peer = start(true, true);
+        assert!(peer.tx().is_empty());
+        peer.rx(&ENCRYPTION_SUPPORTED);
+        peer.central_event(1);
+        assert_eq!(peer.tx(), PAIR_REQUEST);
+        // A concurrent SMP Security Request must not start a second exchange.
+        peer.rx(&[2, 6, 2, 0, 6, 0, 0x0b, 1]);
+        peer.central_event(2_000_000);
+        assert!(peer.tx().is_empty());
+
+        // Pairing Not Supported must end the attempt without sending ATT.
+        peer.rx(&[2, 6, 2, 0, 6, 0, 5, 5]);
+        peer.central_event(1);
+        assert_eq!(peer.tx(), [3, 2, 2, 0x13]);
+        // SAFETY: The peer still holds the stack lock after link teardown.
+        assert_eq!(unsafe { ble_central_code() }, 5);
+    }
+
+    #[test]
+    fn early_security_request_takes_precedence_over_feature_timeout() {
+        let mut peer = start(true, true);
+        peer.rx(&[2, 6, 2, 0, 6, 0, 0x0b, 1]);
+        assert_eq!(peer.tx(), PAIR_REQUEST);
+        peer.central_event(2_000_000);
+        assert!(peer.tx().is_empty());
+        peer.rx(&ENCRYPTION_SUPPORTED);
+        peer.central_event(28_000_001);
+        // SAFETY: The peer owns the stack and no interrupt can run.
+        assert_eq!(unsafe { ble_central_code() }, 0xff);
+        peer.central_event(1);
+        assert_eq!(peer.tx(), [3, 2, 2, 0x13]);
+    }
+
+    #[test]
+    fn unsupported_or_missing_features_allow_open_discovery_once() {
+        for mask in [Some(0x20), None] {
+            let mut peer = start(true, true);
+            if let Some(features) = mask {
+                peer.rx(&[3, 9, 9, features, 0, 0, 0, 0, 0, 0, 0]);
+            } else {
+                peer.central_event(1_999_999);
+                assert!(peer.tx().is_empty());
+            }
+            peer.central_event(1);
+            assert_eq!(peer.tx(), EXCHANGE_MTU);
+            peer.central_event(1);
+            assert!(peer.tx().is_empty());
+        }
+    }
+
+    #[test]
+    fn encryption_support_is_independent_of_link_encryption() {
+        use crate::stack::link::{
+            ble_ll_encrypted, ble_ll_encryption_support, ble_ll_hw_event_end,
+        };
+
+        for (features, supported) in [(0x00, false), (0x20, false), (0x21, true)] {
+            let mut peer = connect();
+            // SAFETY: The simulated peer holds the stack lock until drop.
+            unsafe {
+                assert_eq!(ble_ll_encryption_support(), None);
+                // LL_FEATURE_RSP, including all eight feature octets.
+                peer.rx(&[3, 9, 9, features, 0, 0, 0, 0, 0, 0, 0]);
+                assert_eq!(ble_ll_encryption_support(), Some(supported));
+                assert_eq!(ble_ll_encrypted(), 0);
+
+                // LL_TERMINATE_IND takes effect at the end of the event.
+                peer.rx(&[3, 2, 2, 0x13]);
+                ble_ll_hw_event_end(0, 1);
+                assert_eq!(ble_ll_encryption_support(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_feature_octets_do_not_mean_no_encryption_support() {
+        use crate::stack::link::ble_ll_encryption_support;
+
+        let mut peer = connect();
+        // SAFETY: The simulated peer holds the stack lock until drop.
+        unsafe {
+            // A short LL_FEATURE_RSP and an LL_UNKNOWN_RSP to a peripheral
+            // feature request supply no usable feature mask.
+            peer.rx(&[3, 2, 9, 1]);
+            assert_eq!(ble_ll_encryption_support(), None);
+            peer.rx(&[3, 2, 7, 14]);
+            assert_eq!(ble_ll_encryption_support(), None);
+
+            // A later LL_PERIPHERAL_FEATURE_REQ supplies the peer's mask.
+            peer.rx(&[3, 9, 14, 1, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(ble_ll_encryption_support(), Some(true));
+        }
     }
 
     fn exchange_mtu(peer: &mut Peer) {

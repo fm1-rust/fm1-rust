@@ -39,6 +39,18 @@ mod scan;
 mod security;
 mod tables;
 
+/// What the central is waiting for during connection setup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PairingStage {
+    Features,
+    Response,
+    Confirm,
+    Random,
+    Encryption,
+    Keys,
+    Resume,
+}
+
 #[cfg(not(test))]
 use driver as radio;
 #[cfg(test)]

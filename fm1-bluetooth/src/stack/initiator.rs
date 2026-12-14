@@ -359,7 +359,7 @@ pub(super) unsafe fn llc_start_procs(now: u32) {
         }
         return;
     }
-    if bll.feat_known == 0 {
+    if bll.features.pending() {
         // Always advertise connection parameters, extended rejection,
         // peripheral feature exchange, and data length extension. Only
         // include encryption and LE Ping when pairing is available.
@@ -374,7 +374,7 @@ pub(super) unsafe fn llc_start_procs(now: u32) {
         }
         return;
     }
-    if bll.len_done == 0 && bll.peer_feat & (1 << 5) != 0 {
+    if bll.len_done == 0 && bll.features.supports(1 << 5) == Some(true) {
         let mut lengths = [0; 8];
         ll_our_lengths(&mut lengths);
         if ll_ctrl(LL_LENGTH_REQ as u8, &lengths) != 0 {

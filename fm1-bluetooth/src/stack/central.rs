@@ -9,12 +9,17 @@ use super::initiator::{
 };
 use super::link::{
     BLE_ERR_MIC_FAILURE, BLE_ERR_PIN_KEY_MISSING, BLE_ERR_REMOTE_USER, ble_ll_disconnect,
-    ble_ll_tx_room, ll_params_ok,
+    ble_ll_encryption_support, ble_ll_tx_room, ll_params_ok,
 };
 use super::radio::ble_hw_time_us;
 use super::security::{ble_smp_pair, smp_init_rsp_late, smp_init_timed_out};
 use crate::platform::fm1_ble_pairing_allowed;
 const BLE_CF_NEED_PAIR: u32 = 8;
+const BLE_CF_PAIR_LOST: u8 = 9;
+
+// A missing feature report should not block an otherwise usable MIDI
+// connection. This bounds only the wait for features, never pairing.
+const FEATURE_WAIT_US: u32 = 2_000_000;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -32,6 +37,8 @@ pub(super) struct CentralState {
     pub(super) prompted: u8,
     pub(super) gatt_after_keys: u8,
     pub(super) late_due: u8,
+    pub(super) defer_discovery: bool,
+    connected_at: u32,
     pub(super) leave_t: u32,
     pub(super) peer: ble_peer,
 }
@@ -74,6 +81,8 @@ pub(super) static mut bcen: CentralState = CentralState {
     prompted: 0,
     gatt_after_keys: 0,
     late_due: 0,
+    defer_discovery: false,
+    connected_at: 0,
     leave_t: 0,
     peer: ble_peer {
         addr: [0; 6],
@@ -94,11 +103,12 @@ pub(super) unsafe fn ble_central_code() -> u8 {
     return bcen.code;
 }
 
-pub(super) unsafe fn ble_central_connect(peer: &ble_peer) -> i32 {
+pub(super) unsafe fn ble_central_connect(peer: &ble_peer, prefer_encryption: bool) -> i32 {
     if ble_ll_connect(&peer.addr, peer.addr_rand) == 0 {
         return 0;
     }
     bcen.prompted = 0;
+    bcen.defer_discovery = prefer_encryption && fm1_ble_pairing_allowed() != 0;
     bcen.peer = *peer;
     bcen.st = BLE_CS_CONNECTING as u8;
     bcen.fail = BLE_CF_NONE as u8;
@@ -145,6 +155,10 @@ pub(super) unsafe fn ble_central_connected() {
     } else {
         0u32
     }) as u8;
+    if bcen.defer_discovery {
+        bcen.connected_at = ble_hw_time_us();
+        return;
+    }
     ble_gattc_start();
     if bcen.peer.bonded != 0 {
         bcen.enc_tried = 1;
@@ -155,7 +169,11 @@ pub(super) unsafe fn ble_central_connected() {
 pub(super) unsafe fn ble_central_disconnected(reason: u8) {
     if bcen.st as i32 == BLE_CS_SETUP as i32 || bcen.st as i32 == BLE_CS_READY as i32 {
         if bcen.fail as i32 == BLE_CF_NONE as i32 {
-            bcen.fail = BLE_CF_LOST as u8;
+            bcen.fail = if bcen.pairing != 0 {
+                BLE_CF_PAIR_LOST
+            } else {
+                BLE_CF_LOST as u8
+            };
             bcen.code = reason;
             if bcen.peer.bonded != 0
                 && bcen.enc_tried != 0
@@ -170,6 +188,31 @@ pub(super) unsafe fn ble_central_disconnected(reason: u8) {
         bcen.st = BLE_CS_IDLE as u8;
     }
     ble_gattc_reset();
+}
+
+// The link layer runs feature exchange independently of ATT. Only start
+// discovery once, after the peer confirms encryption and negotiated keys
+// have drained, or after the open-link policy has been selected.
+unsafe fn start_deferred_discovery(now: u32) {
+    if bcen.pairing != 0 || bcen.gatt_after_keys != 0 {
+        return;
+    }
+    if bcen.encrypted == 0 {
+        if bcen.enc_tried != 0 {
+            return;
+        }
+        match ble_ll_encryption_support() {
+            Some(true) => {
+                // Share the Security Request path, including saved-key reuse.
+                bcen_secure(0);
+                return;
+            }
+            None if now.wrapping_sub(bcen.connected_at) < FEATURE_WAIT_US => return,
+            Some(false) | None => {}
+        }
+    }
+    bcen.defer_discovery = false;
+    ble_gattc_start();
 }
 
 unsafe fn bcen_pair() {
@@ -314,6 +357,10 @@ pub(super) unsafe fn ble_central_event() {
     } else if smp_init_timed_out(now) != 0 {
         bcen.pairing = 0;
         bcen_fail(BLE_CF_PAIRING as u8, 0xff);
+    } else if bcen.defer_discovery {
+        // Check timeouts first. The send path samples the clock again,
+        // so its timestamp can be newer than this event's snapshot.
+        start_deferred_discovery(now);
     }
 }
 

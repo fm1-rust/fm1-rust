@@ -11,6 +11,7 @@ publish = false
 
 [features]
 default = ["pairing"]
+proactive-pairing = ["pairing"]
 pairing = []
 
 [dependencies]

@@ -4,7 +4,7 @@
 //! The real stack still handles connection state, L2CAP, ATT, and MIDI.
 //! Only the radio, time source, and foreground callbacks are simulated.
 
-use super::{baseband::*, gatt, host, link, scan};
+use super::{baseband::*, central, gatt, host, link, scan};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use std::sync::{Mutex, MutexGuard};
@@ -18,6 +18,8 @@ pub(super) enum Event {
 std::thread_local! {
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
     static OUTGOING: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
+    static PAIRING: Cell<bool> = const { Cell::new(false) };
+    static TIME_US: Cell<u32> = const { Cell::new(1_000_000) };
 }
 
 // A thread-local event log alone would still leave the stack globals shared.
@@ -30,6 +32,8 @@ impl Peer {
         let guard = RADIO.lock().expect("another radio test panicked");
         EVENTS.take();
         OUTGOING.set(None);
+        PAIRING.set(false);
+        TIME_US.set(1_000_000);
         let address = [0xcd, 0xab, 3, 4, 5, 0xc0];
         // SAFETY: Only this peer can access the stack. Initialization copies
         // the six address bytes and no interrupt can run on the host.
@@ -45,6 +49,18 @@ impl Peer {
     pub(super) fn rx(&mut self, packet: &[u8]) {
         // SAFETY: The peer owns the stack until synchronous dispatch returns.
         unsafe { link::ble_ll_hw_rx(packet) };
+    }
+
+    pub(super) fn enable_pairing(&mut self) {
+        PAIRING.set(true);
+    }
+
+    /// Run just the central's host procedures, without scheduling radio
+    /// control traffic or simulating every intervening connection event.
+    pub(super) fn central_event(&mut self, elapsed_us: u32) {
+        TIME_US.set(TIME_US.get().wrapping_add(elapsed_us));
+        // SAFETY: This peer holds the stack lock for the entire event.
+        unsafe { central::ble_central_event() };
     }
 
     pub(super) fn tx(&mut self) -> Vec<u8> {
@@ -87,11 +103,11 @@ pub(crate) fn fm1_ble_tx_pop() {
 }
 
 pub(crate) fn fm1_ble_pairing_allowed() -> i32 {
-    0
+    i32::from(PAIRING.get())
 }
 
 pub(super) fn ble_hw_time_us() -> u32 {
-    1_000_000
+    TIME_US.get()
 }
 
 pub(super) fn ble_hw_rand(out: &mut [u8]) {

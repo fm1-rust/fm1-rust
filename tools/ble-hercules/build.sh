@@ -12,7 +12,7 @@ export CARGO_BUILD_RUSTFLAGS="${CARGO_BUILD_RUSTFLAGS:-} -Dwarnings"
 export RUSTFLAGS="$CARGO_BUILD_RUSTFLAGS -Dlinker-messages -C link-arg=-Tfm1.ld -C link-arg=-Tfm1-xip-ram.x"
 cargo build --locked --profile firmware --target-dir target \
     --target "$bsp/targets/pi32v2-none.json" -Zjson-target-spec \
-    -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
+    -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem "$@"
 mkdir -p target/firmware
 cp target/pi32v2-none/firmware/ble-hercules target/firmware/ble-hercules.elf
 "$bsp/scripts/host-tool.sh" fm1 package --app-only target/firmware/ble-hercules.elf
