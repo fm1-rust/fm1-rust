@@ -142,17 +142,16 @@ impl MidiCentral {
     /// Why the previous connection ended, if known.
     #[must_use]
     pub fn failure(&self) -> Option<Failure> {
-        let (failure, code) = self.endpoint.foreground.failure();
-        // BLE_CF_* values from the central state machine.
-        match failure {
-            0 => None,
-            1 => Some(Failure::Disconnected(code)),
-            2 => Some(Failure::NoMidi),
-            3 | 4 | 6 | 7 => Some(Failure::Pairing(code)),
-            8 => Some(Failure::PairingRequired),
-            9 => Some(Failure::PairingDisconnected(code)),
-            _ => Some(Failure::Discovery(code)),
-        }
+        use crate::stack::CentralFailure as Cause;
+        let (failure, code) = self.endpoint.foreground.failure()?;
+        Some(match failure {
+            Cause::Lost => Failure::Disconnected(code),
+            Cause::NoMidi => Failure::NoMidi,
+            Cause::Pairing | Cause::Auth | Cause::NeedMitm | Cause::Key => Failure::Pairing(code),
+            Cause::NeedPair => Failure::PairingRequired,
+            Cause::PairLost => Failure::PairingDisconnected(code),
+            Cause::Gatt => Failure::Discovery(code),
+        })
     }
 }
 

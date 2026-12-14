@@ -1,19 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! BLE link, host, and application state for a single radio.
 
-// Confine the remaining C2Rust lint exceptions to translated code.
-#![allow(nonstandard_style, dead_code, unused_assignments, unused_variables)]
-#![allow(
-    clippy::all,
-    clippy::arithmetic_side_effects,
-    clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss
-)]
-#![warn(clippy::unnecessary_cast)]
-
 use crate::Radio;
+
+#[cfg(feature = "fm1")]
+pub(crate) use central::Failure as CentralFailure;
 
 mod att;
 mod central;
@@ -62,7 +53,9 @@ pub struct Stack {
     security: security::PairingState,
     att: att::AttState,
     gatt: gatt::GattClient,
-    remembered: Option<central::ble_peer>,
+    // An unbonded peer is the empty slot. This keeps all of Stack::new()
+    // zero-initialized so the firmware can put the controller in BSS.
+    remembered: central::Peer,
 }
 
 impl Stack {
@@ -78,7 +71,7 @@ impl Stack {
             security: security::INITIAL,
             att: att::INITIAL,
             gatt: gatt::GattClient::new(),
-            remembered: None,
+            remembered: central::INITIAL.peer,
         }
     }
 
@@ -117,50 +110,40 @@ impl<R: Radio> core::fmt::Debug for Session<'_, R> {
 }
 
 impl<R: Radio> Session<'_, R> {
-    fn pairing_allowed(&self) -> i32 {
-        i32::from(self.radio.pairing_allowed())
-    }
-
     fn ble_app_state(&mut self) {
         self.radio.link(
             self.state.connected(),
-            self.ble_midi_ready() != 0,
-            self.ble_ll_initiating() != 0,
+            self.ble_midi_ready(),
+            self.ble_ll_initiating(),
         );
     }
 
     // The stack retains just the central's last bond, in RAM. It does
     // not persist keys for the peripheral role or resolve private addresses.
-    fn ble_app_bond(&mut self, _rand: &[u8; 8], _ediv: u16, _ltk: &[u8; 16]) {}
-
-    fn ble_app_peer_id(&mut self, _irk: &[u8; 16], _addr: &[u8; 6], _random: u8) {}
-
-    fn ble_app_central_keys(&mut self, keys: &security::ble_keys) {
-        self.state.remembered = Some(central::ble_peer {
-            bonded: u8::from(keys.has & 1 != 0),
-            sec: u8::from(keys.has & 4 != 0),
+    fn ble_app_central_keys(&mut self, keys: &security::Keys) {
+        self.state.remembered = central::Peer {
+            bonded: keys.has_ltk,
+            authenticated: keys.authenticated,
             ediv: keys.ediv,
             rand: keys.rand,
             ltk: keys.ltk,
             ..self.state.central.peer
-        });
+        };
     }
 
     /// Start with a static random address. Scan as a central when
     /// `central` is true, otherwise advertise as a MIDI peripheral.
     pub fn start(&mut self, addr: &[u8; 6], central: bool) {
         self.ble_init(addr, 1);
-        if central {
-            self.ble_ll_scan(1);
-        }
-        self.ble_enable(1);
+        self.state.link.scan_want = central;
+        self.ble_ll_enable(true);
     }
 
     /// Stop advertising or scanning and close an established link locally.
     pub fn stop(&mut self) {
-        self.ble_enable(0);
+        self.ble_ll_enable(false);
         if self.state.connected() {
-            self.ll_close_by(link::BLE_ERR_LOCAL_HOST as u8, link::BDC_LOCAL as u8);
+            self.ll_close(link::BLE_ERR_LOCAL_HOST);
         }
     }
 
@@ -168,7 +151,7 @@ impl<R: Radio> Session<'_, R> {
     pub fn cancel(&mut self) {
         let initiating = self.ble_ll_initiating();
         self.ble_central_cancel();
-        if initiating != 0 {
+        if initiating {
             self.ble_app_state();
         }
     }
@@ -180,7 +163,7 @@ impl<R: Radio> Session<'_, R> {
 
     /// Accept a valid CONNECT_IND while advertising.
     pub fn connection_request(&mut self, pdu: &[u8]) -> bool {
-        self.ble_ll_hw_connect_ind(pdu) != 0
+        self.ble_ll_hw_connect_ind(pdu)
     }
 
     /// Notify the central that the radio has started the new link.
@@ -203,7 +186,7 @@ impl<R: Radio> Session<'_, R> {
     /// Whether another PDU is waiting for transmission.
     #[must_use]
     pub fn tx_pending(&self) -> bool {
-        self.ble_ll_hw_tx_pending() != 0
+        self.ble_ll_hw_tx_pending()
     }
 
     /// Commit a transmission acknowledged by the peer.
@@ -213,6 +196,6 @@ impl<R: Radio> Session<'_, R> {
 
     /// Finish a connection event. Set `received` for a valid reception.
     pub fn event_end(&mut self, counter: u16, received: bool) {
-        self.ble_ll_hw_event_end(counter, u8::from(received));
+        self.ble_ll_hw_event_end(counter, received);
     }
 }

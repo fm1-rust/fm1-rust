@@ -95,8 +95,8 @@ impl Foreground {
         });
     }
 
-    pub(super) fn failure(&self) -> (u8, u8) {
-        self.0.read(|c| c.stack.failure())
+    pub(super) fn failure(&self) -> Option<(crate::stack::CentralFailure, u8)> {
+        self.0.read(|c| c.stack.central_failure())
     }
 
     pub(super) fn encryption(&self) -> (bool, Option<bool>, Option<PairingStage>) {

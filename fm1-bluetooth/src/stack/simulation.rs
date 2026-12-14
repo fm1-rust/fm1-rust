@@ -16,6 +16,7 @@ pub(super) enum Event {
 
 pub(super) struct Radio {
     events: Vec<Event>,
+    request: Option<[u8; 36]>,
     outgoing: Option<(u32, u32)>,
     pairing: bool,
     time_us: u32,
@@ -36,6 +37,7 @@ impl Peer {
             state: Stack::new(),
             radio: Radio {
                 events: Vec::new(),
+                request: None,
                 outgoing: None,
                 pairing: false,
                 time_us: 1_000_000,
@@ -56,6 +58,11 @@ impl Peer {
 
     pub(super) fn enable_pairing(&mut self) {
         self.radio.pairing = true;
+    }
+
+    /// CONNECT_IND queued by the central for the selected advertiser.
+    pub(super) fn connection_request(&self) -> Option<&[u8; 36]> {
+        self.radio.request.as_ref()
     }
 
     /// Run just the central's host procedures, without scheduling radio
@@ -130,8 +137,12 @@ impl crate::Radio for Radio {
     fn adv_stop(&mut self) {}
     fn scan_start(&mut self, _: u16, _: u16, _: u8, _: u8, _: &[u8; 6]) {}
     fn scan_stop(&mut self) {}
-    fn init_start(&mut self, _: u16, _: u16, _: &[u8; 36], _: &Connection) {}
-    fn init_stop(&mut self) {}
+    fn init_start(&mut self, _: u16, _: u16, request: &[u8; 36], _: &Connection) {
+        self.request = Some(*request);
+    }
+    fn init_stop(&mut self) {
+        self.request = None;
+    }
     fn conn_start(&mut self, _: &Connection) {}
     fn conn_stop(&mut self) {}
     fn conn_update(&mut self, _: &ConnectionUpdate) {}

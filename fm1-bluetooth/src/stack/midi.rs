@@ -87,7 +87,7 @@ fn kind(cin: u8, bytes: &[u8], open: bool) -> Option<Kind> {
             for (i, &b) in bytes.iter().enumerate() {
                 match b {
                     0xf0 if i == 0 => (),
-                    0xf7 if cin != 4 && i + 1 == bytes.len() => (),
+                    0xf7 if cin != 4 && bytes[i..].len() == 1 => (),
                     0x80.. => return None,
                     _ => (),
                 }
@@ -105,6 +105,10 @@ impl Packet<'_> {
 
     /// Append one USB-MIDI event with its sender time in milliseconds.
     /// A deferred event stays in the queue for the next BLE packet.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "at most three timestamp and data pairs, committed only after the buffer size check"
+    )]
     pub(super) fn add(&mut self, event: [u8; 4], time_ms: u32) -> Encode {
         const LENGTHS: [usize; 16] = [0, 0, 2, 3, 3, 1, 2, 3, 3, 3, 3, 3, 2, 2, 3, 1];
         let cin = event[0] & 15;
@@ -191,7 +195,7 @@ fn visit(packet: &[u8], mut byte: impl FnMut(u8, u16)) -> Option<u16> {
             // wraps every 8192 ms, so discard any carry out of bit 12.
             let lo = u16::from(b & 0x7f);
             if lo < time & 0x7f {
-                time += 128;
+                time = time.wrapping_add(128);
             }
             time = (time & 0x1f80) | lo;
             after_timestamp = true;
@@ -246,6 +250,10 @@ impl Decoder {
         result.is_some()
     }
 
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "short messages finish after at most two data bytes"
+    )]
     fn push(&mut self, byte: u8) -> Option<[u8; 4]> {
         if byte >= 0xf8 {
             return Some([15, byte, 0, 0]);
@@ -298,6 +306,10 @@ impl Decoder {
         Some(event)
     }
 
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "a USB-MIDI SysEx fragment contains at most three bytes"
+    )]
     fn push_sysex(&mut self, byte: u8) -> Option<[u8; 4]> {
         // USB-MIDI uses CIN 4 for full continuation groups. The final
         // group includes F7 and encodes its size in the low two bits.

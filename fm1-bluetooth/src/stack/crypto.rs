@@ -45,12 +45,14 @@ impl BleSession {
     /// bypass encryption, so an encrypted packet has at least five bytes.
     #[inline(never)]
     pub(super) fn encrypt(&mut self, hdr: u8, packet: &mut [u8]) -> bool {
-        if !(5..=255).contains(&packet.len()) {
+        let Some((payload, mic)) = packet.split_last_chunk_mut::<4>() else {
+            return false;
+        };
+        if !(1..=251).contains(&payload.len()) {
             return false;
         }
 
         // Encrypt directly in the transmit buffer and append the detached MIC.
-        let (payload, mic) = packet.split_at_mut(packet.len() - 4);
         let Ok(tag) =
             self.cipher
                 .encrypt_inout_detached(&self.tx.nonce(), &aad(hdr), payload.into())
