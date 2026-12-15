@@ -304,7 +304,26 @@ impl LinkState {
 }
 
 impl super::Controller {
-    pub(super) fn interval(&self) -> u16 {
+    #[cfg(feature = "hci")]
+    pub(crate) fn established(&self) -> bool {
+        self.connected() && self.link.established
+    }
+
+    #[cfg(feature = "hci")]
+    pub(crate) fn timeout(&self) -> u16 {
+        if self.connected() {
+            self.link.timeout
+        } else {
+            0
+        }
+    }
+
+    #[cfg(feature = "hci")]
+    pub(crate) fn send_acl(&mut self, start: bool, payload: &[u8]) -> bool {
+        self.link.can_send() && self.link.data.push_acl(start, payload)
+    }
+
+    pub(crate) fn interval(&self) -> u16 {
         if self.connected() {
             self.link.interval
         } else {
@@ -312,11 +331,11 @@ impl super::Controller {
         }
     }
 
-    pub(super) fn tx_pending(&self) -> bool {
+    pub(crate) fn tx_pending(&self) -> bool {
         self.connected() && self.link.pending()
     }
 
-    pub(super) fn connected(&self) -> bool {
+    pub(crate) fn connected(&self) -> bool {
         self.link.state == State::Connected
     }
 
@@ -337,7 +356,7 @@ impl super::Controller {
 }
 
 impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
-    pub(super) fn initialize(&mut self, addr: &[u8; 6], addr_random: u8) {
+    pub(crate) fn initialize(&mut self, addr: &[u8; 6], addr_random: u8) {
         self.state.link = EMPTY;
         self.state.link.addr = *addr;
         self.state.link.addr_rand = u8::from(addr_random != 0);
@@ -372,7 +391,7 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         self.notify(Event::Disconnected(reason));
     }
 
-    pub(super) fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         match self.state.link.state {
             State::Advertising => self.radio.adv_stop(),
             State::Scanning => self.radio.scan_stop(),
@@ -464,7 +483,7 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         }
     }
 
-    pub(super) fn transmit(&mut self, pdu: &mut [u8; 257]) -> u16 {
+    pub(crate) fn transmit(&mut self, pdu: &mut [u8; 257]) -> u16 {
         let link = &mut self.state.link;
         if link.state != State::Connected {
             return 0;
@@ -506,22 +525,31 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         };
         *length = u8::try_from(length_with_mic).expect("at most 251 data bytes and a 4-byte MIC");
         link.handed = link.handed.wrapping_add(1);
+        #[cfg(feature = "hci")]
+        if llid != 3 {
+            link.data.handed(link.handed);
+        }
         2 + u16::from(*length)
     }
 
-    pub(super) fn tx_acked(&mut self) {
+    pub(crate) fn tx_acked(&mut self) {
         if self.state.link.state != State::Connected
             || self.state.link.acked == self.state.link.handed
         {
             return;
         }
         self.state.link.acked = self.state.link.acked.wrapping_add(1);
+        #[cfg(feature = "hci")]
+        if self.state.link.data.acknowledged(self.state.link.acked) {
+            self.notify(Event::AclCompleted);
+            return;
+        }
         if self.state.link.local_termination == Some(self.state.link.acked) {
             self.close(BLE_ERR_LOCAL_HOST);
         }
     }
 
-    pub(super) fn disconnect(&mut self, reason: u8) {
+    pub(crate) fn disconnect(&mut self, reason: u8) {
         if self.state.link.state != State::Connected
             || self.state.link.lproc == Procedure::Terminate
         {
@@ -740,7 +768,7 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         }
     }
 
-    pub(super) fn receive(&mut self, pdu: &[u8], rxbuf: &mut [u8; 251]) {
+    pub(crate) fn receive(&mut self, pdu: &[u8], rxbuf: &mut [u8; 251]) {
         let &[header, length, ref body @ ..] = pdu else {
             return;
         };
@@ -812,7 +840,7 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         }
     }
 
-    pub(super) fn event_end(&mut self, counter: u16, rx_ok: bool) {
+    pub(crate) fn event_end(&mut self, counter: u16, rx_ok: bool) {
         let now = self.radio.time_us();
         if self.state.link.state != State::Connected {
             return;

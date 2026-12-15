@@ -55,7 +55,7 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         u32::from_le_bytes(b)
     }
 
-    fn connection_parameters(&mut self) -> Connection {
+    fn connection_parameters(&mut self, interval: u16, timeout: u16) -> Connection {
         // Keep the original retry sequence. Mix a different multiple of
         // the odd constant into each retry even if the RNG repeats a word.
         let mut aa = self.random_word();
@@ -68,16 +68,16 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         // Choose the window offset from the upper half of the interval,
         // then choose the hop increment from the twelve values 5..=16.
         // All 37 data channels are initially available.
-        const HALF: u16 = INTERVAL / 2;
+        let half = interval / 2;
         let crc_init = self.random_word() & 0x00ff_ffff;
         let r = self.random_word();
         #[expect(
             clippy::arithmetic_side_effects,
             clippy::cast_possible_truncation,
-            reason = "the moduli bound the window offset to 4..=8 and the hop to 5..=16"
+            reason = "the validated interval is 6..=3200, so interval - half is nonzero, the offset is below interval and the hop is 5..=16"
         )]
         let (win_offset, hop) = (
-            HALF + (r % u32::from(INTERVAL - HALF)) as u16,
+            half + (r % u32::from(interval - half)) as u16,
             5 + ((r >> 8) % 12) as u8,
         );
         Connection {
@@ -85,9 +85,9 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
             crc_init,
             win_size: 2,
             win_offset,
-            interval: INTERVAL,
+            interval,
             latency: 0,
-            timeout: 200,
+            timeout,
             chm: [0xff, 0xff, 0xff, 0xff, 0x1f],
             hop,
             sca: 0,
@@ -95,6 +95,23 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
     }
 
     pub(super) fn initiate(&mut self, peer: &[u8; 6], random: bool) -> bool {
+        self.initiate_with(peer, random, scan::INTERVAL, scan::WINDOW, INTERVAL, 200)
+    }
+
+    // The scan interval and window use 625 us units. The connection
+    // interval uses 1.25 ms units and the supervision timeout uses 10 ms.
+    pub(crate) fn initiate_with(
+        &mut self,
+        peer: &[u8; 6],
+        random: bool,
+        scan_interval: u16,
+        scan_window: u16,
+        interval: u16,
+        timeout: u16,
+    ) -> bool {
+        if !valid_timing(interval, 0, timeout) {
+            return false;
+        }
         // The MIDI host initiates from a scan. A host that has already
         // stopped scanning can initiate directly from idle.
         match self.state.link.state {
@@ -102,7 +119,7 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
             State::Scanning => self.radio.scan_stop(),
             _ => return false,
         }
-        let connection = self.connection_parameters();
+        let connection = self.connection_parameters(interval, timeout);
         let attempt = Initiation {
             connection,
             peer: *peer,
@@ -114,11 +131,11 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         self.state.initiator.attempt = Some(attempt);
         self.state.link.state = State::Initiating;
         self.radio
-            .init_start(scan::INTERVAL, scan::WINDOW, &request, &connection);
+            .init_start(scan_interval, scan_window, &request, &connection);
         true
     }
 
-    pub(super) fn cancel_initiation(&mut self) {
+    pub(crate) fn cancel_initiation(&mut self) {
         if !self.state.initiating() {
             return;
         }
@@ -127,7 +144,7 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         self.state.link.state = State::Off;
     }
 
-    pub(super) fn central_connected(&mut self) {
+    pub(crate) fn central_connected(&mut self) {
         if !self.state.initiating() {
             return;
         }

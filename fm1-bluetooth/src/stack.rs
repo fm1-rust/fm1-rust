@@ -10,8 +10,8 @@ pub(crate) use central::Failure as CentralFailure;
 
 mod att;
 mod central;
-mod connection;
-mod controller;
+pub(crate) mod connection;
+pub(crate) mod controller;
 mod crypto;
 mod gatt;
 mod host;

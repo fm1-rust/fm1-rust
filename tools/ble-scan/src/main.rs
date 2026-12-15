@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! Scan through TrouBLE on the FM-1. Each round checks that the host can
-//! stop an active scan, wait for the controller, and restart from idle.
+//! Exercise TrouBLE's scanner, or connect and verify the HCI data path.
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
+#[cfg(feature = "connect")]
+mod connect;
 mod reports;
 #[cfg(target_os = "none")]
 mod runtime;
@@ -42,6 +43,20 @@ entry!(run);
 type Resources = HostResources<DefaultPacketPool, 1, 1, 0, 0>;
 static RESOURCES: StaticCell<Resources> = StaticCell::new();
 
+type Status = (&'static str, Rgb565);
+
+// The same 60 of every 64 radio slots used by the MIDI central.
+// One legacy LE scan slot lasts 625 microseconds.
+fn scan_config(peers: &[Address]) -> ScanConfig<'_> {
+    ScanConfig {
+        active: true,
+        interval: Duration::from_millis(40),
+        window: Duration::from_micros(37_500),
+        filter_accept_list: peers,
+        ..ScanConfig::default()
+    }
+}
+
 fn run(mut board: Board) -> ! {
     let port = board.take_bluetooth();
     let mut lcd = board
@@ -50,9 +65,19 @@ fn run(mut board: Board) -> ! {
         .expect("LCD");
     lcd.clear(Rgb565::BLACK).expect("clear LCD");
     line(&mut lcd, 10, "FM-1  /  TrouBLE HOST", Rgb565::MAGENTA);
-    line(&mut lcd, 30, "WL82  /  HCI SCAN", Rgb565::WHITE);
+    let mode = if cfg!(feature = "connect") {
+        "WL82  /  HCI CONNECT"
+    } else {
+        "WL82  /  HCI SCAN"
+    };
+    line(&mut lcd, 30, mode, Rgb565::WHITE);
     line(&mut lcd, 62, "STARTING RADIO", Rgb565::CYAN);
-    line(&mut lcd, 210, "HOLD PLAY 2s TO EXIT", Rgb565::CYAN);
+    let hint = if cfg!(feature = "connect") {
+        "PLAY RETRY  HOLD 2s EXIT"
+    } else {
+        "HOLD PLAY 2s TO EXIT"
+    };
+    line(&mut lcd, 210, hint, Rgb565::CYAN);
 
     let mut exit = Exit::default();
     let controller = match port
@@ -77,29 +102,25 @@ fn run(mut board: Board) -> ! {
         .set_random_address(address)
         .build();
     let mut runner = stack.runner();
-    let mut central = stack.central();
-    let mut scanner = Scanner::new(&mut central);
     let reports = Reports::default();
-    let paused = Cell::new(false);
+    let status = Cell::new(("STARTING HOST", Rgb565::CYAN));
     let mut host = pin!(runner.run_with_handler(&reports));
-    let mut scans = pin!(async {
-        // The same 60 of every 64 radio slots used by the MIDI central.
-        // One legacy LE scan slot lasts 625 microseconds.
-        let config = ScanConfig {
-            active: true,
-            interval: Duration::from_millis(40),
-            window: Duration::from_micros(37_500),
-            ..ScanConfig::default()
-        };
+    #[cfg(feature = "connect")]
+    let mut monitor = pin!(connect::monitor(&stack, &reports, &status));
+    #[cfg(not(feature = "connect"))]
+    let mut monitor = pin!(async {
+        let mut central = stack.central();
+        let mut scanner = Scanner::new(&mut central);
+        let config = scan_config(&[]);
         loop {
             let Ok(session) = scanner.scan(&config).await else {
                 return "SCAN FAILED";
             };
             reports.restart();
-            paused.set(false);
+            status.set(("SCANNING", Rgb565::CYAN));
             Timer::after_secs(3).await;
             session.stop().await;
-            paused.set(true);
+            status.set(("PAUSED", Rgb565::YELLOW));
             let last = reports.0.borrow().counts();
             Timer::after_secs(1).await;
             if reports.0.borrow().counts() != last {
@@ -118,13 +139,18 @@ fn run(mut board: Board) -> ! {
         if host.as_mut().poll(&mut cx).is_ready() {
             exit.error(&mut board.panel, &mut lcd, "HOST STOPPED");
         }
-        if let Poll::Ready(message) = scans.as_mut().poll(&mut cx) {
+        if let Poll::Ready(message) = monitor.as_mut().poll(&mut cx) {
             exit.error(&mut board.panel, &mut lcd, message);
         }
         let now = ticks();
+        #[cfg(feature = "connect")]
+        if exit.poll(&mut board.panel, now) {
+            reports.0.borrow_mut().disconnect = true;
+        }
+        #[cfg(not(feature = "connect"))]
         exit.poll(&mut board.panel, now);
         if drawn.is_none_or(|last| now.wrapping_sub(last) >= 10) {
-            draw(&mut lcd, &reports.0.borrow(), paused.get());
+            draw(&mut lcd, &reports.0.borrow(), status.get());
             drawn = Some(now);
         }
     }
@@ -137,18 +163,39 @@ struct Exit {
 }
 
 impl Exit {
-    fn poll(&mut self, play: &mut Play, now: u32) {
+    fn poll(&mut self, play: &mut Play, now: u32) -> bool {
         if self.last_tick == Some(now) {
-            return;
+            return false;
         }
         self.last_tick = Some(now);
-        if play.button().is_pressed() {
-            if now.wrapping_sub(*self.pressed_since.get_or_insert(now)) >= 2 * Timers::TICK_HZ {
-                enter_download_mode();
-            }
-        } else {
-            self.pressed_since = None;
+        match self.sample(play.button().is_pressed(), now) {
+            Press::Hold => enter_download_mode(),
+            Press::Tap => true,
+            Press::None => false,
         }
+    }
+
+    // Only emit a tap on release. Ignore contact bounce shorter than
+    // four 100 Hz ticks, as in the BLE MIDI monitor.
+    fn sample(&mut self, down: bool, now: u32) -> Press {
+        if down {
+            self.pressed_since.get_or_insert(now);
+        }
+        let Some(start) = self.pressed_since else {
+            return Press::None;
+        };
+        let elapsed = now.wrapping_sub(start);
+        if elapsed >= 2 * Timers::TICK_HZ {
+            self.pressed_since = None;
+            return Press::Hold;
+        }
+        if !down {
+            self.pressed_since = None;
+            if elapsed >= 4 {
+                return Press::Tap;
+            }
+        }
+        Press::None
     }
 
     fn error(&mut self, play: &mut Play, lcd: &mut MipidsiDisplay, message: &str) -> ! {
@@ -159,23 +206,33 @@ impl Exit {
     }
 }
 
-fn draw(lcd: &mut MipidsiDisplay, round: &Round, paused: bool) {
+enum Press {
+    None,
+    Tap,
+    Hold,
+}
+
+#[test]
+fn play_retry_fires_only_on_release_of_a_short_press() {
+    let mut button = Exit::default();
+    assert!(matches!(button.sample(true, 10), Press::None));
+    assert!(matches!(button.sample(false, 11), Press::None));
+    assert!(matches!(button.sample(true, 20), Press::None));
+    assert!(matches!(button.sample(false, 26), Press::Tap));
+    assert!(matches!(button.sample(false, 27), Press::None));
+    assert!(matches!(button.sample(true, u32::MAX), Press::None));
+    assert!(matches!(button.sample(true, 198), Press::None));
+    assert!(matches!(button.sample(true, 199), Press::Hold));
+    assert!(matches!(button.sample(false, 200), Press::None));
+}
+
+fn draw(lcd: &mut MipidsiDisplay, round: &Round, (status, color): Status) {
     let mut text = String::<48>::new();
-    let (status, color) = if paused {
-        ("PAUSED", Rgb565::YELLOW)
-    } else if round.number == 0 {
-        ("STARTING HOST", Rgb565::CYAN)
-    } else {
-        ("SCANNING", Rgb565::CYAN)
-    };
     let _ = write!(text, "{status:<13} ROUND {}", round.number);
     line(lcd, 62, &text, color);
     text.clear();
-    let _ = write!(
-        text,
-        "ADV {:<10}RSP {}",
-        round.advertisements, round.responses
-    );
+    let (adv, rsp) = round.counts();
+    let _ = write!(text, "ADV {adv:<10}RSP {rsp}");
     line(lcd, 84, &text, Rgb565::WHITE);
     if let Some(peer) = round.peer {
         let name = if peer.hercules {
@@ -202,6 +259,14 @@ fn draw(lcd: &mut MipidsiDisplay, round: &Round, paused: bool) {
         line(lcd, 118, "NO MIDI DEVICE SEEN", Rgb565::WHITE);
         line(lcd, 140, "", Rgb565::WHITE);
         line(lcd, 162, "", Rgb565::WHITE);
+    }
+    #[cfg(feature = "connect")]
+    {
+        text.clear();
+        if let Some(mtu) = round.mtu {
+            let _ = write!(text, "MTU {mtu:<5} TX DONE {}", round.completed);
+        }
+        line(lcd, 182, &text, Rgb565::WHITE);
     }
 }
 

@@ -6,7 +6,7 @@
 use super::prim::valid_channel_map;
 use crate::{Connection, ConnectionUpdate};
 
-pub(super) fn valid_timing(interval: u16, latency: u16, timeout: u16) -> bool {
+pub(crate) fn valid_timing(interval: u16, latency: u16, timeout: u16) -> bool {
     // The supervision timeout (10 ms units) must exceed two full gaps
     // between attended events. Each gap spans latency + 1 intervals of
     // 1.25 ms units, giving timeout * 10 > 2 * (latency + 1) * interval * 1.25.

@@ -9,6 +9,8 @@ mod device;
 mod queues;
 
 pub use central::{Failure, MidiCentral, Peer, Report};
+#[cfg(feature = "hci")]
+pub(crate) use device::controller_io;
 use queues::Queues;
 
 /// LE Legacy Pairing policy for the lifetime of the radio.

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Typed HCI commands complete in the foreground without a transport.
 
-use super::{Controller, Error, Scan};
+use super::{Action, Controller, Error, Scan, events};
+use crate::stack::{
+    connection::valid_timing,
+    controller::{ACL_COUNT, ACL_SIZE},
+};
 use bt_hci::{
     cmd::{
         self, Cmd, SyncCmd,
@@ -35,7 +39,7 @@ pub(super) struct Parameters {
 
 impl Controller<'_> {
     fn require_idle(&self) -> Result<()> {
-        if self.radio.poll(|rx| rx.scanning()) {
+        if !self.radio.poll(|rx| rx.idle()) {
             return Err(Status::CMD_DISALLOWED.into());
         }
         Ok(())
@@ -44,8 +48,7 @@ impl Controller<'_> {
 
 impl ControllerCmdSync<Reset> for Controller<'_> {
     async fn exec(&self, _: &Reset) -> Result<()> {
-        self.radio.scan(None);
-        self.radio.poll(|rx| rx.mask(Some(false), Some(true)));
+        self.radio.run(Action::Reset)?;
         self.params.set(None);
         self.random.set(None);
         Ok(())
@@ -54,16 +57,27 @@ impl ControllerCmdSync<Reset> for Controller<'_> {
 
 impl ControllerCmdSync<SetEventMask> for Controller<'_> {
     async fn exec(&self, cmd: &SetEventMask) -> Result<()> {
-        self.radio
-            .poll(|rx| rx.mask(Some(cmd.params().is_le_meta_enabled()), None));
+        let mask = cmd.params();
+        self.radio.poll(|rx| {
+            rx.masks(
+                mask.is_le_meta_enabled(),
+                mask.is_disconnection_complete_enabled(),
+            )
+        });
         Ok(())
     }
 }
 
 impl ControllerCmdSync<LeSetEventMask> for Controller<'_> {
     async fn exec(&self, cmd: &LeSetEventMask) -> Result<()> {
-        self.radio
-            .poll(|rx| rx.mask(None, Some(cmd.params().is_le_adv_report_enabled())));
+        let mask = cmd.params();
+        self.radio.poll(|rx| {
+            rx.le_masks(
+                mask.is_le_adv_report_enabled(),
+                mask.is_le_conn_complete_enabled(),
+                mask.is_le_conn_update_complete_enabled(),
+            )
+        });
         Ok(())
     }
 }
@@ -95,10 +109,9 @@ impl ControllerCmdSync<LeSetRandomAddr> for Controller<'_> {
 
 impl ControllerCmdSync<LeReadBufferSize> for Controller<'_> {
     async fn exec(&self, _: &LeReadBufferSize) -> Result<LeReadBufferSizeReturn> {
-        // A scan-only controller supplies no ACL buffers or credits.
         Ok(LeReadBufferSizeReturn {
-            le_acl_data_packet_length: 0,
-            total_num_le_acl_data_packets: 0,
+            le_acl_data_packet_length: ACL_SIZE,
+            total_num_le_acl_data_packets: ACL_COUNT,
         })
     }
 }
@@ -116,6 +129,18 @@ impl ControllerCmdSync<LeClearFilterAcceptList> for Controller<'_> {
     }
 }
 
+// Both scanning and initiation use 625 us units. The WL82 reserves
+// four units between windows and its stop timeout allows 60 units.
+fn scan_timing(interval: u16, window: u16) -> Result<()> {
+    if !(4..=0x4000).contains(&interval) || !(4..=interval).contains(&window) {
+        return Err(Status::INVALID_HCI_PARAMETERS.into());
+    }
+    if window > 60 || interval.saturating_sub(window) < 4 {
+        return Err(Status::UNSUPPORTED.into());
+    }
+    Ok(())
+}
+
 impl ControllerCmdSync<LeSetScanParams> for Controller<'_> {
     async fn exec(&self, cmd: &LeSetScanParams) -> Result<()> {
         self.require_idle()?;
@@ -124,17 +149,10 @@ impl ControllerCmdSync<LeSetScanParams> for Controller<'_> {
         let (interval, window) = (p.le_scan_interval, p.le_scan_window);
         let (interval, window) = (interval.as_u16(), window.as_u16());
         let active = p.le_scan_kind == LeScanKind::Active;
-        // Core 5.4 Vol 4 Part E, 7.8.10. Both clocks count 625 us units.
-        if !(4..=0x4000).contains(&interval) || !(4..=interval).contains(&window) {
-            return Err(Status::INVALID_HCI_PARAMETERS.into());
-        }
-        // The WL82 reserves four units between windows and the stop
-        // timeout allows a 60-unit window. Reject unsupported timings
-        // instead of silently shortening a scan. Passive scans never
-        // transmit, so they can also use the host's default address kind.
-        if window > 60
-            || interval.saturating_sub(window) < 4
-            || p.scanning_filter_policy != ScanningFilterPolicy::BasicUnfiltered
+        scan_timing(interval, window)?;
+        // Passive scans never transmit, so they can also use the host's
+        // default address kind.
+        if p.scanning_filter_policy != ScanningFilterPolicy::BasicUnfiltered
             || !(p.own_addr_kind == AddrKind::RANDOM
                 || (!active && p.own_addr_kind == AddrKind::PUBLIC))
         {
@@ -152,7 +170,7 @@ impl ControllerCmdSync<LeSetScanParams> for Controller<'_> {
 impl ControllerCmdSync<LeSetScanEnable> for Controller<'_> {
     async fn exec(&self, cmd: &LeSetScanEnable) -> Result<()> {
         if !cmd.params().enable {
-            self.radio.scan(None);
+            self.radio.run(Action::Scan(None))?;
             return Ok(());
         }
         self.require_idle()?;
@@ -165,12 +183,12 @@ impl ControllerCmdSync<LeSetScanEnable> for Controller<'_> {
         } else {
             self.address
         };
-        self.radio.scan(Some(Scan {
+        self.radio.run(Action::Scan(Some(Scan {
             interval: p.interval,
             window: p.window,
             active: p.active,
             address,
-        }));
+        })))?;
         Ok(())
     }
 }
@@ -194,9 +212,7 @@ unsupported!(
     SetControllerToHostFlowControl,
     HostNumberOfCompletedPackets<'_>,
     ReadRssi,
-    Disconnect,
     LeAddDeviceToFilterAcceptList,
-    LeCreateConnCancel,
     LeSetExtScanEnable,
     LeSetAdvEnable,
     LeSetExtAdvEnable<'_>,
@@ -206,8 +222,69 @@ unsupported!(
 );
 
 impl ControllerCmdAsync<LeCreateConn> for Controller<'_> {
-    async fn exec(&self, _: &LeCreateConn) -> Result<()> {
-        Err(Status::UNKNOWN_CMD.into())
+    async fn exec(&self, cmd: &LeCreateConn) -> Result<()> {
+        self.require_idle()?;
+        let p = cmd.params();
+        let (interval, window) = (p.le_scan_interval, p.le_scan_window);
+        let (interval, window) = (interval.as_u16(), window.as_u16());
+        scan_timing(interval, window)?;
+        let (min, max, timeout) = (
+            p.conn_interval_min,
+            p.conn_interval_max,
+            p.supervision_timeout,
+        );
+        let (min, max, timeout) = (min.as_u16(), max.as_u16(), timeout.as_u16());
+        let (shortest, longest) = (p.min_ce_length, p.max_ce_length);
+        if !(6..=max).contains(&min)
+            || !valid_timing(max, p.max_latency, timeout)
+            || shortest.as_u16() > longest.as_u16()
+        {
+            return Err(Status::INVALID_HCI_PARAMETERS.into());
+        }
+        // One peer by address, no address resolution. Choose the shortest
+        // requested interval and attend every event. The CE lengths are
+        // informational scheduling hints (Core Vol 4, Part E, 7.8.12).
+        if p.use_filter_accept_list
+            || p.own_addr_kind != AddrKind::RANDOM
+            || !matches!(p.peer_addr_kind, AddrKind::PUBLIC | AddrKind::RANDOM)
+            || p.max_latency != 0
+        {
+            return Err(Status::UNSUPPORTED.into());
+        }
+        let own = self.random.get().ok_or(Status::INVALID_HCI_PARAMETERS)?;
+        let mut peer = [0; 6];
+        peer.copy_from_slice(p.peer_addr.raw());
+        let params = events::Parameters {
+            peer,
+            random: p.peer_addr_kind == AddrKind::RANDOM,
+            interval: min,
+            timeout,
+        };
+        self.radio.run(Action::Create {
+            own,
+            interval,
+            window,
+            params,
+        })?;
+        Ok(())
+    }
+}
+
+impl ControllerCmdSync<LeCreateConnCancel> for Controller<'_> {
+    async fn exec(&self, _: &LeCreateConnCancel) -> Result<()> {
+        self.radio.run(Action::Cancel)?;
+        Ok(())
+    }
+}
+
+impl ControllerCmdSync<Disconnect> for Controller<'_> {
+    async fn exec(&self, cmd: &Disconnect) -> Result<()> {
+        let p = cmd.params();
+        self.radio.run(Action::Disconnect {
+            handle: p.handle.into_inner(),
+            reason: p.reason as u8,
+        })?;
+        Ok(())
     }
 }
 

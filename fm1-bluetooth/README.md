@@ -55,20 +55,20 @@ in milliseconds modulo 8192. Running status ends at a packet boundary.
 Only System Exclusive messages may span packets. The [module example]
 shows a two-note packet that crosses the timestamp wrap.
 
-## Scanning with a different host
+## Scanning and connecting with another host
 
 The optional `hci` feature exposes an experimental
 [`bt-hci` 0.10](https://docs.rs/bt-hci/0.10.1/bt_hci/controller/trait.Controller.html)
-controller for legacy LE scanning. It runs in process. The controller
-uses the link layer's report queue without starting the MIDI host.
-Choose one owner for the radio at startup.
+controller for legacy LE scanning and one direct, unencrypted central
+connection. It runs in process. Choose one owner for the radio at
+startup. Use the built-in MIDI central for pairing and encrypted MIDI.
 
 With the default `fm1` feature, pass the board's Bluetooth port to
 `hci::Controller::start` on CPU0. With [TrouBLE 0.8](https://docs.rs/trouble-host/0.8.0/trouble_host/),
 pass the controller's `address()` to `Address::random` before moving
 the controller into `trouble_host::new`. Call `set_random_address` on
-the builder. Run the host runner alongside the scanner, including while
-stopping a scan. The executor must accept wakeups from radio interrupts.
+the builder. Keep the host runner alive throughout scanning, connecting,
+and disconnecting. The executor must accept wakeups from radio interrupts.
 
 Use a 37.5 ms window every 40 ms. The WL82 needs a 2.5 ms gap and
 supports windows up to 37.5 ms with the current stop timeout. TrouBLE's
@@ -78,16 +78,31 @@ Use active scanning to retrieve names sent in scan responses.
 
 The queue holds 16 reports and drops new arrivals when full. RSSI is
 reported as unavailable until the WL82 readings can be calibrated.
-Directed and extended advertising, connections, ACL data, and pairing
-are outside this observer's scope. Use the existing BLE MIDI central for
-an encrypted connection.
+Directed and extended advertising are unsupported.
+
+Stop the scan before calling `central.connect`. Pass one address in
+TrouBLE's `ConnectConfig` filter list. With a single peer, TrouBLE sends
+a direct LE Create Connection command without programming a controller
+filter list. Supply the same scan timing as above and zero latency.
+The controller chooses the shortest requested connection interval.
+The [connection monitor](../tools/ble-scan/src/connect.rs) uses 11.25 ms
+and a two-second supervision timeout. It waits for the first successful
+radio exchange before reporting connection success.
+
+The host owns L2CAP framing. Each of the four transmit credits covers
+one HCI ACL packet of up to 251 octets, including any L2CAP header.
+The controller returns a credit when the peripheral acknowledges the
+final link fragment. On disconnection the host can reclaim all outstanding
+credits. The receiver holds four fragments. If the runner falls behind
+and a fifth arrives, the controller disconnects to prevent reassembly
+across a gap. Controller-to-host flow control is unsupported.
 
 Without the BSP, create a `hci::SimulatedRadio`, claim it with
-`hci::Controller::simulated`, and feed it raw legacy advertisements.
-The [host test](src/hci/tests/trouble.rs) drives the published TrouBLE
-runner through startup, a rejected scan, discovery, cancellation, and
-restart. The [scan monitor](../tools/ble-scan/README.md) exercises the
-same controller on the board and displays the results of each scan.
+`hci::Controller::simulated`, and supply the radio callbacks yourself.
+The [host tests](src/hci/tests/trouble.rs) drive the published TrouBLE
+runner through discovery, cancellation, ATT MTU exchange, and reconnect.
+The [monitor](../tools/ble-scan/README.md) exercises the same controller
+on the board. Build it with `--features connect` for the ATT test.
 
 ## Protocol stack
 
@@ -102,8 +117,8 @@ Internally, the controller manages scanning, initiating, link control,
 and packet encryption. It passes plaintext fragments to the built-in
 MIDI host during the radio callback. The host reassembles L2CAP frames,
 runs ATT, GATT, and pairing, and decides whether to resume scanning or
-advertising after a disconnect. This interface is private. The optional
-HCI controller still supports scanning only.
+advertising after a disconnect. This interface is private. The HCI
+adapter translates the same link events for a separate host.
 
 The stack uses RustCrypto's [`aes`](https://crates.io/crates/aes) and
 [`ccm`](https://crates.io/crates/ccm) without default features. Each

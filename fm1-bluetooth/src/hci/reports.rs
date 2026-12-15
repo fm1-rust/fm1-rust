@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! Bridge the link layer's scan queue to the host's pending HCI read.
+//! Filter legacy advertisements and format HCI reports outside the radio borrow.
 
-use super::Scan;
+use super::{Scan, events::Buffer};
 use crate::stack::scan;
 use bt_hci::event::{EventKind, EventPacket};
-use core::task::{Poll, Waker};
-
-// LE subevent, report count, event type, address type, six address bytes,
-// data length, up to 31 data bytes, and RSSI (Core 5.4, Vol 4, E, 7.7.65.2).
-pub(super) const MAX_EVENT: usize = 12 + 31;
 
 // Only the mode is needed in the IRQ. The radio copies the timing and
 // address at scan start. An idle scanner and its buffers belong in BSS.
@@ -21,8 +16,6 @@ enum Mode {
 
 pub(super) struct Reports {
     mode: Mode,
-    queue: scan::ScanQueue,
-    pub(super) reader: Option<Waker>,
     meta: bool,
     suppress_reports: bool,
 }
@@ -31,8 +24,6 @@ impl Reports {
     pub(super) const fn new() -> Self {
         Self {
             mode: Mode::Idle,
-            queue: scan::INITIAL,
-            reader: None,
             // The default LE mask includes advertising reports, but the
             // LE Meta event is initially masked on the main event page.
             meta: false,
@@ -41,9 +32,6 @@ impl Reports {
     }
 
     pub(super) fn configure(&mut self, scan: Option<Scan>) {
-        // An outstanding read belongs to the host, not to one scan.
-        // Forget the previous scan's data but keep its reader registered.
-        self.queue.clear();
         self.mode = match scan {
             None => Mode::Idle,
             Some(config) if config.active => Mode::Active,
@@ -60,13 +48,10 @@ impl Reports {
         if let Some(enabled) = advertising {
             self.suppress_reports = !enabled;
         }
-        if !self.meta || self.suppress_reports {
-            self.queue.clear();
-        }
     }
 
-    pub(super) fn advertisement(&mut self, pdu: &[u8], rssi: u16) {
-        if !self.scanning() || !self.meta || self.suppress_reports {
+    pub(super) fn advertisement(&self, queue: &mut scan::ScanQueue, pdu: &[u8], rssi: u16) {
+        if !self.scanning() || !self.enabled() {
             return;
         }
         let [header, length, payload @ ..] = pdu else {
@@ -83,32 +68,20 @@ impl Reports {
             4 if self.mode == Mode::Active => {}
             _ => return,
         }
-        self.queue.enqueue(pdu, rssi);
+        queue.enqueue(pdu, rssi);
     }
 
-    pub(super) fn take_waker(&mut self) -> Option<Waker> {
-        if self.queue.is_empty() {
-            return None;
-        }
-        self.reader.take()
-    }
-
-    pub(super) fn poll_report(&mut self, reader: &mut Option<Waker>) -> Poll<Report> {
-        let mut pdu = [0; 39];
-        if self.queue.take(&mut pdu).is_some() {
-            return Poll::Ready(Report(pdu));
-        }
-        core::mem::swap(reader, &mut self.reader);
-        Poll::Pending
+    pub(super) fn enabled(&self) -> bool {
+        self.meta && !self.suppress_reports
     }
 }
 
 /// Owned snapshot of a validated PDU. Format the HCI event after the
 /// radio interrupts are unmasked, borrowing only the caller's buffer.
-pub(super) struct Report([u8; 39]);
+pub(super) struct Report(pub(super) [u8; 39]);
 
 impl Report {
-    pub(super) fn event(self, buf: &mut [u8; MAX_EVENT]) -> EventPacket<'_> {
+    pub(super) fn event(self, buf: &mut Buffer) -> EventPacket<'_> {
         let [header, len, ..] = self.0;
         // Legacy advertising PDU types and HCI event types have different
         // assignments for ADV_NONCONN_IND and ADV_SCAN_IND. The TxAdd bit
@@ -120,6 +93,8 @@ impl Report {
             4 => 4,
             _ => unreachable!("only legacy reports are queued"),
         };
+        // LE subevent, report count, event type, address type, six address bytes,
+        // data length, up to 31 data bytes, and RSSI (Core 5.4, Vol 4, E, 7.7.65.2).
         let data_len = len.wrapping_sub(6);
         let end = 11 + usize::from(data_len);
         buf[..4].copy_from_slice(&[2, 1, kind, (header >> 6) & 1]);

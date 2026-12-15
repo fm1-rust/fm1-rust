@@ -23,6 +23,12 @@ pub struct Round {
     pub advertisements: u32,
     pub responses: u32,
     pub peer: Option<Peer>,
+    #[cfg(feature = "connect")]
+    pub mtu: Option<u16>,
+    #[cfg(feature = "connect")]
+    pub completed: usize,
+    #[cfg(feature = "connect")]
+    pub disconnect: bool,
     midi_sources: HistoryBuf<Address, 8>,
 }
 
@@ -102,6 +108,12 @@ impl Reports {
 }
 
 impl EventHandler for Reports {
+    #[cfg(feature = "connect")]
+    fn on_packets_completed(&self, count: usize) {
+        let mut round = self.0.borrow_mut();
+        round.completed = round.completed.saturating_add(count);
+    }
+
     fn on_adv_reports(&self, reports: LeAdvReportsIter<'_>) {
         let mut round = self.0.borrow_mut();
         for report in reports.flatten() {
@@ -121,6 +133,23 @@ mod tests {
 
     const NAME: &[u8] = b"\x14\x09DJControl Mix Ultra";
     const MIDI: &[u8] = b"\x11\x07\x00\xc7\xc4\x4e\xe3\x6c\x51\xa7\x33\x4b\xe8\xed\x5a\x0e\xb8\x03";
+
+    #[cfg(feature = "connect")]
+    #[test]
+    fn a_new_attempt_requires_its_own_mtu_and_transmit_completions() {
+        let reports = Reports::default();
+        reports.restart();
+        reports.0.borrow_mut().mtu = Some(247);
+        reports.on_packets_completed(1);
+        reports.on_packets_completed(2);
+        assert_eq!(reports.0.borrow().completed, 3);
+
+        reports.restart();
+        let round = reports.0.borrow();
+        assert_eq!(round.number, 2);
+        assert_eq!(round.mtu, None);
+        assert_eq!(round.completed, 0);
+    }
 
     #[test]
     fn split_reports_work_in_both_orders_and_expire_on_restart() {

@@ -243,7 +243,7 @@ fn a_full_queue_keeps_the_oldest_reports_and_accepts_new_data_once_drained() {
 }
 
 #[test]
-fn observer_never_promises_connections_or_acl_credits() {
+fn idle_controller_advertises_only_the_buffers_it_can_accept() {
     let radio = SimulatedRadio::new();
     let c = Controller::simulated(&radio).expect("available scanner");
     assert_eq!(
@@ -251,10 +251,12 @@ fn observer_never_promises_connections_or_acl_credits() {
         &[0; 6]
     );
     let buffers = ready(LeReadBufferSize::new().exec(&c)).expect("buffers");
-    assert_eq!(buffers.total_num_le_acl_data_packets, 0);
+    assert_eq!(buffers.total_num_le_acl_data_packets, 4);
+    let length = buffers.le_acl_data_packet_length;
+    assert_eq!(length, 251);
     assert!(matches!(
         ready(LeCreateConnCancel::new().exec(&c)),
-        Err(cmd::Error::Hci(Status::UNKNOWN_CMD))
+        Err(cmd::Error::Hci(Status::CMD_DISALLOWED))
     ));
     let data = AclPacket::new(
         ConnHandle::new(1),
@@ -262,5 +264,203 @@ fn observer_never_promises_connections_or_acl_credits() {
         AclBroadcastFlag::PointToPoint,
         &[0, 0, 4, 0],
     );
-    assert_eq!(ready(c.write_acl_data(&data)), Err(Error::Unsupported));
+    assert_eq!(ready(c.write_acl_data(&data)), Err(Error::Disconnected));
+}
+
+mod connected {
+    use super::*;
+    use bt_hci::cmd::{AsyncCmd, le::LeCreateConn, link_control::Disconnect};
+    use bt_hci::param::DisconnectReason;
+
+    fn idle(radio: &SimulatedRadio) -> Controller<'_> {
+        let c = scanning(radio, LeScanKind::Active);
+        enable(&c, false);
+        let mask = EventMask::new()
+            .enable_le_meta(true)
+            .enable_disconnection_complete(true);
+        ready(SetEventMask::new(mask).exec(&c)).expect("connection events");
+        c
+    }
+
+    fn create(min: u16, max: u16) -> LeCreateConn {
+        LeCreateConn::new(
+            Duration::from_u16(64),
+            Duration::from_u16(60),
+            false,
+            AddrKind::RANDOM,
+            BdAddr::new([1, 2, 3, 4, 5, 0xc0]),
+            AddrKind::RANDOM,
+            Duration::from_u16(min),
+            Duration::from_u16(max),
+            0,
+            Duration::from_u16(200),
+            Duration::from_u16(0),
+            Duration::from_u16(0),
+        )
+    }
+
+    fn connect(radio: &SimulatedRadio, c: &Controller<'_>) -> ConnHandle {
+        ready(create(9, 12).exec(c)).expect("create connection");
+        radio.central_connected();
+        empty(c);
+        radio.receive(&[1, 0]);
+        let mut handle = 0;
+        next(c, |data| {
+            assert_eq!(&data[..2], &[1, 0]);
+            handle = u16::from_le_bytes([data[2], data[3]]);
+            assert_eq!(
+                &data[4..],
+                &[0, 1, 1, 2, 3, 4, 5, 0xc0, 9, 0, 0, 0, 200, 0, 0]
+            );
+        });
+        ConnHandle::new(handle)
+    }
+
+    fn event(c: &Controller<'_>, kind: EventKind, expected: &[u8]) {
+        let mut buf = c.alloc_buf().expect("buffer");
+        let ControllerToHostPacket::Event(event) = ready(c.read(&mut buf)).expect("read") else {
+            unreachable!("expected HCI event");
+        };
+        assert_eq!(event.kind, kind);
+        assert_eq!(event.data, expected);
+    }
+
+    fn acl(handle: ConnHandle, data: &[u8]) -> AclPacket<'_> {
+        AclPacket::new(
+            handle,
+            AclPacketBoundary::FirstNonFlushable,
+            AclBroadcastFlag::PointToPoint,
+            data,
+        )
+    }
+
+    #[test]
+    fn failed_establishment_and_cancel_complete_once_before_the_next_create() {
+        let radio = SimulatedRadio::new();
+        let c = idle(&radio);
+        for (min, max) in [(5, 9), (10, 9), (6, 3201), (9, 800)] {
+            assert!(matches!(
+                ready(create(min, max).exec(&c)),
+                Err(cmd::Error::Hci(Status::INVALID_HCI_PARAMETERS))
+            ));
+            assert!(radio.connection_request().is_none());
+        }
+        ready(create(9, 9).exec(&c)).expect("initiate");
+        assert!(ready(LeSetScanEnable::new(true, false).exec(&c)).is_err());
+        radio.central_connected();
+        radio.event_end(7, false, 110_000);
+        assert!(ready(create(9, 9).exec(&c)).is_err());
+        next(&c, |data| assert_eq!(&data[..2], &[1, 0x3e]));
+        empty(&c);
+        ready(create(9, 9).exec(&c)).expect("initiate again");
+        radio.central_connected();
+        ready(LeCreateConnCancel::new().exec(&c)).expect("cancel before establishment");
+        radio.receive(&[1, 0]);
+        next(&c, |data| assert_eq!(&data[..2], &[1, 2]));
+        empty(&c);
+        enable(&c, true);
+    }
+
+    #[test]
+    fn establishment_before_cancel_preserves_the_unread_connection_event() {
+        let radio = SimulatedRadio::new();
+        let c = idle(&radio);
+        ready(create(9, 9).exec(&c)).expect("initiate");
+        radio.central_connected();
+        radio.receive(&[1, 0]);
+
+        // The foreground timeout can race the first packet in the IRQ.
+        // The host still needs the new handle so it can close the link.
+        assert!(matches!(
+            ready(LeCreateConnCancel::new().exec(&c)),
+            Err(cmd::Error::Hci(Status::CMD_DISALLOWED))
+        ));
+        next(&c, |data| assert_eq!(&data[..4], &[1, 0, 1, 0]));
+        empty(&c);
+        let stop = Disconnect::new(
+            ConnHandle::new(1),
+            DisconnectReason::RemoteUserTerminatedConn,
+        );
+        ready(stop.exec(&c)).expect("disconnect");
+        assert_eq!(radio.transmit(&mut [0; 257]), 4);
+        radio.tx_acked();
+        event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x16]);
+        empty(&c);
+        enable(&c, true);
+    }
+
+    #[test]
+    fn credits_follow_final_ack_and_handle_retirement_discards_pending_packets() {
+        let radio = SimulatedRadio::new();
+        let c = idle(&radio);
+        let handle = connect(&radio, &c);
+        let packet = acl(handle, &[7; 28]);
+        let mut pdu = [0; 257];
+        assert_eq!(
+            ready(c.write_acl_data(&acl(handle, &[0; 252]))),
+            Err(Error::InvalidLength)
+        );
+        for _ in 0..4 {
+            ready(c.write_acl_data(&packet)).expect("ACL credit");
+        }
+        assert_eq!(ready(c.write_acl_data(&packet)), Err(Error::NoCredits));
+        for _ in 0..2 {
+            assert_eq!(radio.transmit(&mut pdu), 29);
+            radio.tx_acked();
+            assert_eq!(radio.transmit(&mut pdu), 3);
+            assert_eq!(pdu[0] & 3, 1);
+            assert_eq!(ready(c.write_acl_data(&packet)), Err(Error::NoCredits));
+            radio.tx_acked();
+        }
+        event(&c, EventKind::NumberOfCompletedPackets, &[1, 1, 0, 2, 0]);
+        ready(c.write_acl_data(&packet)).expect("returned credit");
+        assert_eq!(radio.transmit(&mut pdu), 29);
+        radio.tx_acked();
+        assert_eq!(radio.transmit(&mut pdu), 3);
+        radio.tx_acked();
+        radio.receive(&[2, 4, 0, 0, 4, 0]);
+        radio.receive(&[3, 2, 2, 0x13]);
+        radio.event_end(0, true, 11_250);
+        event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x13]);
+        empty(&c);
+        let new = connect(&radio, &c);
+        assert_ne!(new, handle);
+        radio.tx_acked();
+        empty(&c);
+        assert_eq!(ready(c.write_acl_data(&packet)), Err(Error::Disconnected));
+        let disconnect = |h| Disconnect::new(h, DisconnectReason::RemoteUserTerminatedConn);
+        assert!(matches!(
+            ready(disconnect(handle).exec(&c)),
+            Err(cmd::Error::Hci(Status::UNKNOWN_CONN_IDENTIFIER))
+        ));
+        ready(disconnect(new).exec(&c)).expect("disconnect");
+        assert_eq!(radio.transmit(&mut pdu), 4);
+        assert_eq!(&pdu[2..4], &[2, 0x13]);
+        empty(&c);
+        radio.tx_acked();
+        event(&c, EventKind::DisconnectionComplete, &[0, 2, 0, 0x16]);
+    }
+
+    #[test]
+    fn reset_and_receive_overflow_do_not_splice_fragments_across_connections() {
+        let radio = SimulatedRadio::new();
+        let c = idle(&radio);
+        let _ = connect(&radio, &c);
+        radio.receive(&[2, 4, 5, 0, 4, 0]);
+        for _ in 0..4 {
+            radio.receive(&[1, 1, 0]);
+        }
+        let mut tx = [0; 257];
+        assert_eq!(radio.transmit(&mut tx), 4);
+        assert_eq!(&tx[2..4], &[2, 0x13]);
+        radio.tx_acked();
+        event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x16]);
+        let new = connect(&radio, &c);
+        radio.receive(&[2, 4, 0, 0, 4, 0]);
+        ready(c.write_acl_data(&acl(new, &[0, 0, 4, 0]))).expect("new link");
+        ready(Reset::new().exec(&c)).expect("reset");
+        assert!(!radio.tx_pending());
+        radio.tx_acked();
+        empty(&c);
+    }
 }
