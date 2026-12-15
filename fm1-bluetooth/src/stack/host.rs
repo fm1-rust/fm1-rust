@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! GAP, L2CAP reassembly, signalling, and dispatch to ATT and SMP.
 
+use super::controller::{Controller, Event, Host};
+use super::{Idle, Session, att, central, gatt, security};
 use crate::midi::MIDI_SERVICE;
 
 pub(super) const L2CAP_CID_ATT: u16 = 4;
@@ -23,7 +25,15 @@ struct LinkKey {
     ediv: u16,
 }
 
-pub(super) struct HostState {
+/// State specific to the built-in MIDI host. Each stack remembers one
+/// bond in RAM across connections and discards it on reset.
+pub(super) struct MidiHost {
+    pub(super) idle: Idle,
+    pub(super) central: central::CentralState,
+    pub(super) security: security::PairingState,
+    pub(super) att: att::AttState,
+    pub(super) gatt: gatt::GattClient,
+    pub(super) remembered: central::Peer,
     gap_name: [u8; NAME_LEN as usize],
     interval: Interval,
     sig_id: u8,
@@ -31,18 +41,35 @@ pub(super) struct HostState {
     key: Option<LinkKey>,
 }
 
-pub(super) const INITIAL: HostState = HostState {
-    // ble_init fills in the name before enabling advertising.
-    gap_name: [0; NAME_LEN as usize],
-    interval: Interval::Idle,
-    sig_id: 0,
-    rx: Reassembly::new(),
-    key: None,
-};
+impl MidiHost {
+    pub(super) const fn new() -> Self {
+        // An unbonded peer is the empty slot, keeping the initial stack
+        // zero-initialized in BSS. Set the name before advertising.
+        Self {
+            idle: Idle::Off,
+            central: central::INITIAL,
+            security: security::INITIAL,
+            att: att::INITIAL,
+            gatt: gatt::GattClient::new(),
+            remembered: central::INITIAL.peer,
+            gap_name: [0; NAME_LEN as usize],
+            interval: Interval::Idle,
+            sig_id: 0,
+            rx: Reassembly::new(),
+            key: None,
+        }
+    }
+}
 
-impl<R: crate::Radio> super::Session<'_, R> {
+impl<R: crate::Radio> Session<'_, R> {
+    fn reset_link(&mut self) {
+        self.state.rx.need = 0;
+        self.ble_att_reset();
+        self.ble_smp_reset();
+    }
+
     pub(super) fn ble_gap_name(&self) -> [u8; 9] {
-        self.state.host.gap_name
+        self.state.gap_name
     }
 
     pub(super) fn ble_init(&mut self, addr: &[u8; 6], addr_random: u8) {
@@ -62,59 +89,42 @@ impl<R: crate::Radio> super::Session<'_, R> {
         name[6] = HEX[usize::from(high & 15)];
         name[7] = HEX[usize::from(low >> 4)];
         name[8] = HEX[usize::from(low & 15)];
-        self.state.host.gap_name = name;
+        self.state.gap_name = name;
 
         // The scan response and the local GATT attribute return the same name.
         let mut response = [0; NAME_LEN as usize + 2];
         response[..2].copy_from_slice(&[NAME_LEN + 1, 0x09]);
         response[2..].copy_from_slice(&name);
-        self.ble_ll_init(addr, addr_random);
-        self.ble_ll_set_adv_data(&ad, &response);
+        self.driver().initialize(addr, addr_random);
+        self.driver().set_advertising_data(&ad, &response);
         self.ble_att_reset();
-    }
-
-    pub(super) fn ble_host_connected(&mut self) {
-        self.state.host.rx.need = 0;
-        self.state.host.interval = Interval::Idle;
-        self.ble_att_reset();
-        self.ble_smp_reset();
-        self.ble_central_connected();
-        self.ble_app_state();
-    }
-
-    pub(super) fn ble_host_disconnected(&mut self, reason: u8) {
-        self.state.host.rx.need = 0;
-        self.ble_att_reset();
-        self.ble_smp_reset();
-        self.ble_central_disconnected(reason);
-        self.ble_app_state();
     }
 
     fn sig_conn_params(&mut self, lo: u16, hi: u16, timeout: u16) {
         // L2CAP signalling identifiers skip zero. The four payload words
         // specify an interval range, zero peripheral latency (attend every
         // connection event), and the supervision timeout.
-        self.state.host.sig_id = self.state.host.sig_id.wrapping_add(1).max(1);
+        self.state.sig_id = self.state.sig_id.wrapping_add(1).max(1);
         let mut request = [0; 12];
-        request[..4].copy_from_slice(&[0x12, self.state.host.sig_id, 8, 0]);
+        request[..4].copy_from_slice(&[0x12, self.state.sig_id, 8, 0]);
         request[4..6].copy_from_slice(&lo.to_le_bytes());
         request[6..8].copy_from_slice(&hi.to_le_bytes());
         request[10..].copy_from_slice(&timeout.to_le_bytes());
-        self.state.link.send(L2CAP_CID_SIG, &request);
+        self.controller.link.send(L2CAP_CID_SIG, &request);
     }
 
     pub(super) fn ble_sig_want_fast(&mut self) {
-        let interval = self.ble_ll_interval();
-        if self.ble_ll_central() || self.state.host.interval != Interval::Idle || interval == 0 {
+        let interval = self.controller.interval();
+        if self.controller.central() || self.state.interval != Interval::Idle || interval == 0 {
             return;
         }
 
         // Connection intervals use units of 1.25 ms, and timeout uses 10 ms.
         // Prefer 7.5 to 11.25 ms between events and one second of supervision.
         if (6..=9).contains(&interval) {
-            self.state.host.interval = Interval::Done;
+            self.state.interval = Interval::Done;
         } else {
-            self.state.host.interval = Interval::Requested;
+            self.state.interval = Interval::Requested;
             self.sig_conn_params(6, 9, 100);
         }
     }
@@ -126,34 +136,34 @@ impl<R: crate::Radio> super::Session<'_, R> {
         match code {
             0x13 => {
                 let &[lo, hi, ..] = data else { return };
-                if id != self.state.host.sig_id {
+                if id != self.state.sig_id {
                     return;
                 }
                 // A rejected fast interval gets one fallback request for 15 ms.
-                if u16::from_le_bytes([lo, hi]) != 0
-                    && self.state.host.interval == Interval::Requested
-                {
-                    self.state.host.interval = Interval::Fallback;
+                if u16::from_le_bytes([lo, hi]) != 0 && self.state.interval == Interval::Requested {
+                    self.state.interval = Interval::Fallback;
                     self.sig_conn_params(12, 12, 100);
                 } else {
-                    self.state.host.interval = Interval::Done;
+                    self.state.interval = Interval::Done;
                 }
             }
             0x01 => {
-                if id == self.state.host.sig_id {
-                    self.state.host.interval = Interval::Done;
+                if id == self.state.sig_id {
+                    self.state.interval = Interval::Done;
                 }
             }
             7 | 21 | 22 | 24 | 26 => (),
-            0x12 if self.ble_ll_central() => {
+            0x12 if self.controller.central() => {
                 let result = self.ble_central_sig(data);
-                self.state
+                self.controller
                     .link
                     .send(L2CAP_CID_SIG, &[0x13, id, 2, 0, result, 0]);
             }
             _ => {
                 // Command Reject with reason "command not understood".
-                self.state.link.send(L2CAP_CID_SIG, &[1, id, 2, 0, 0, 0]);
+                self.controller
+                    .link
+                    .send(L2CAP_CID_SIG, &[1, id, 2, 0, 0, 0]);
             }
         }
     }
@@ -174,42 +184,72 @@ impl<R: crate::Radio> super::Session<'_, R> {
     // link and reset the reassembly buffer, so release its borrow first.
     #[inline(never)]
     fn dispatch_reassembled(&mut self, len: usize) {
-        let frame = self.state.host.rx.buf;
+        let frame = self.state.rx.buf;
         self.l2cap_frame(&frame[..len]);
     }
 
     pub(super) fn ble_host_rx(&mut self, payload: &[u8], start: bool) {
         if start && let Some(frame) = frame_len(payload).and_then(|len| payload.get(..len)) {
-            self.state.host.rx.need = 0;
+            self.state.rx.need = 0;
             self.l2cap_frame(frame);
             return;
         }
 
-        if let Some(len) = self.state.host.rx.push(payload, start) {
+        if let Some(len) = self.state.rx.push(payload, start) {
             self.dispatch_reassembled(len);
         }
     }
 
-    pub(super) fn ble_host_event(&mut self) {
-        self.ble_central_event();
-        self.ble_att_event();
-    }
-
     pub(super) fn ble_host_set_key(&mut self, rand: &[u8; 8], ediv: u16, ltk: &[u8; 16]) {
-        self.state.host.key = Some(LinkKey {
+        self.state.key = Some(LinkKey {
             rand: *rand,
             ediv,
             ltk: *ltk,
         });
     }
+}
 
-    pub(super) fn ble_host_ltk(&self, rand: &[u8; 8], ediv: u16) -> Option<[u8; 16]> {
-        // During initial pairing, the short-term key takes precedence
-        // over any bond retained from the previous connection.
-        self.ble_smp_stk(rand, ediv).or_else(|| {
-            self.state
-                .host
-                .key
+impl<R: crate::Radio> Host<R> for MidiHost {
+    // Each interrupt path emits a known variant. Specialize dispatch at
+    // the call site so unrelated host procedures stay off the IRQ stack.
+    #[inline(always)]
+    fn event(&mut self, controller: &mut Controller, radio: &mut R, event: Event<'_>) {
+        let mut session = Session {
+            state: self,
+            controller,
+            radio,
+        };
+        match event {
+            Event::Connected => {
+                session.reset_link();
+                session.state.interval = Interval::Idle;
+                session.ble_central_connected();
+                session.ble_app_state();
+            }
+            Event::Disconnected(reason) => {
+                session.reset_link();
+                session.ble_central_disconnected(reason);
+                session.ble_app_state();
+                session.resume();
+            }
+            Event::Data { payload, start } => session.ble_host_rx(payload, start),
+            Event::Encryption(Ok(())) => session.ble_host_encrypted(),
+            Event::Encryption(Err(reason)) => session.ble_host_enc_failed(reason),
+            Event::ConnectionEventEnd => {
+                session.ble_central_event();
+                session.ble_att_event();
+            }
+        }
+    }
+
+    fn encryption_allowed(&self, radio: &R) -> bool {
+        radio.pairing_allowed()
+    }
+
+    fn key(&self, rand: &[u8; 8], ediv: u16) -> Option<[u8; 16]> {
+        // A new pairing's short-term key takes precedence over an old bond.
+        self.short_term_key(rand, ediv).or_else(|| {
+            self.key
                 .as_ref()
                 .filter(|key| key.ediv == ediv && key.rand == *rand)
                 .map(|key| key.ltk)

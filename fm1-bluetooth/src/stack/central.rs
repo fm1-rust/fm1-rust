@@ -2,10 +2,9 @@
 //! Connection, pairing, discovery, and disconnect policy for a central.
 
 use super::PairingStage;
+use super::connection::Parameters;
 use super::gatt::AUTHENTICATION;
-use super::link::{
-    BLE_ERR_MIC_FAILURE, BLE_ERR_PIN_KEY_MISSING, BLE_ERR_REMOTE_USER, ll_params_ok,
-};
+use super::link::{BLE_ERR_MIC_FAILURE, BLE_ERR_PIN_KEY_MISSING, BLE_ERR_REMOTE_USER};
 use super::security::{AUTH_MITM, SMP_E_AUTH_REQ, SMP_E_UNSPEC};
 
 // A missing feature report should not block an otherwise usable MIDI
@@ -106,24 +105,28 @@ impl super::Stack {
     /// Return active encryption, mutual support, and the current pairing stage.
     #[must_use]
     pub fn encryption(&self) -> (bool, Option<bool>, Option<PairingStage>) {
-        let stage = if !self.connected() {
+        let stage = if !self.controller.connected() {
             None
-        } else if self.central.pairing {
-            self.pairing_stage()
+        } else if self.host.central.pairing {
+            self.host.pairing_stage()
         } else {
-            match self.central.encryption {
+            match self.host.central.encryption {
                 Encryption::Resuming => Some(PairingStage::Resume),
-                Encryption::Open if matches!(self.central.phase, Phase::Deferred { .. }) => {
+                Encryption::Open if matches!(self.host.central.phase, Phase::Deferred { .. }) => {
                     Some(PairingStage::Features)
                 }
                 _ => None,
             }
         };
-        (self.encrypted(), self.encryption_support(), stage)
+        (
+            self.controller.encrypted(),
+            self.controller.encryption_support(),
+            stage,
+        )
     }
 
     pub(crate) fn central_failure(&self) -> Option<(Failure, u8)> {
-        self.central.failure
+        self.host.central.failure
     }
 
     /// The last central failure and its protocol-specific reason, or zeros.
@@ -143,7 +146,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         if matches!(self.state.central.failure, Some((Failure::Key, _))) {
             self.state.remembered = INITIAL.peer;
         }
-        if !self.ble_ll_connect(addr, random) {
+        if !self.controller.scanning() || !self.driver().initiate(addr, random) {
             return false;
         }
         let saved = self.state.remembered;
@@ -163,17 +166,18 @@ impl<R: crate::Radio> super::Session<'_, R> {
             peer,
             ..INITIAL
         };
-        self.state.scan.clear();
+        self.controller.scan.clear();
         self.ble_app_state();
         true
     }
 
     pub(super) fn ble_central_cancel(&mut self) {
-        if self.ble_ll_initiating() {
-            self.ble_ll_connect_cancel();
+        if self.controller.initiating() {
+            self.driver().cancel_initiation();
+            self.resume();
             self.state.central.phase = Phase::Idle;
-        } else if self.ble_ll_central() {
-            self.ble_ll_disconnect(BLE_ERR_REMOTE_USER);
+        } else if self.controller.central() {
+            self.driver().disconnect(BLE_ERR_REMOTE_USER);
         }
     }
 
@@ -188,7 +192,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     pub(super) fn ble_central_connected(&mut self) {
-        if !self.ble_ll_central() {
+        if !self.controller.central() {
             return;
         }
         if matches!(
@@ -214,7 +218,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         let Peer {
             ltk, rand, ediv, ..
         } = self.state.central.peer;
-        self.ble_ll_start_enc(&ltk, &rand, ediv);
+        self.driver().start_encryption(&ltk, &rand, ediv);
     }
 
     pub(super) fn ble_central_disconnected(&mut self, reason: u8) {
@@ -251,7 +255,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         match self.state.central.encryption {
             Encryption::Resuming => return,
             Encryption::Encrypted { .. } => {}
-            Encryption::Open => match self.state.encryption_support() {
+            Encryption::Open => match self.controller.encryption_support() {
                 Some(true) => {
                     // Share the Security Request path, including saved-key reuse.
                     self.secure(0);
@@ -364,7 +368,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     pub(super) fn ble_host_enc_failed(&mut self, err: u8) {
-        if !self.ble_ll_central() {
+        if !self.controller.central() {
             return;
         }
         if self.state.central.pairing {
@@ -377,19 +381,19 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     pub(super) fn ble_central_event(&mut self) {
-        if !self.ble_ll_central() {
+        if !self.controller.central() {
             return;
         }
         let now = self.radio.time_us();
         if let Some(requested_at) = self.state.central.disconnect_requested_at {
-            if self.state.link.tx_empty() || now.wrapping_sub(requested_at) > 1_000_000 {
+            if self.controller.link.tx_empty() || now.wrapping_sub(requested_at) > 1_000_000 {
                 self.state.central.disconnect_requested_at = None;
-                self.ble_ll_disconnect(BLE_ERR_REMOTE_USER);
+                self.driver().disconnect(BLE_ERR_REMOTE_USER);
             }
             return;
         }
         self.ble_gattc_event(now);
-        if self.state.central.wait_for_keys && self.state.link.tx_empty() {
+        if self.state.central.wait_for_keys && self.controller.link.tx_empty() {
             self.state.central.wait_for_keys = false;
             self.ble_gattc_retry();
         }
@@ -407,32 +411,17 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     pub(super) fn ble_central_sig(&mut self, data: &[u8]) -> u8 {
-        let Some((min, max, timeout)) = connection_params(data) else {
+        let Some(Parameters { min, max, timeout }) = Parameters::decode(data) else {
             return 1;
         };
-        self.ble_ll_conn_update(min, max, timeout);
+        self.driver().request_update(min, max, timeout);
         0
     }
 }
 
-/// Validate an L2CAP Connection Parameter Update Request before asking
-/// the controller to schedule it (Bluetooth Core, Vol 3, Part A, 4.20).
-fn connection_params(data: &[u8]) -> Option<(u16, u16, u16)> {
-    let &[a, b, c, d, e, f, g, h, ..] = data else {
-        return None;
-    };
-    let min = u16::from_le_bytes([a, b]);
-    let max = u16::from_le_bytes([c, d]);
-    let latency = u16::from_le_bytes([e, f]);
-    let timeout = u16::from_le_bytes([g, h]);
-    // Check the longest permitted interval against the same supervision
-    // timeout and latency rules used when establishing a link.
-    ((6..=max).contains(&min) && ll_params_ok(max, latency, timeout)).then_some((min, max, timeout))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{BLE_ERR_PIN_KEY_MISSING, Failure, INITIAL, connection_params};
+    use super::{BLE_ERR_PIN_KEY_MISSING, Failure, INITIAL};
     use crate::stack::PairingStage;
     use crate::stack::simulation::{Event, Peer};
 
@@ -504,7 +493,7 @@ mod tests {
 
         let mut peer = Peer::new();
         peer.enable_pairing();
-        peer.state.remembered = super::Peer {
+        peer.state.host.remembered = super::Peer {
             addr: ADDR,
             random: true,
             bonded: true,
@@ -517,7 +506,7 @@ mod tests {
         // The same octets in a public address belong to a different peer.
         assert!(peer.stack().connect(&ADDR, false, true));
         assert_eq!(peer.events(), [Event::Link(0, 0, 1)]);
-        assert!(!peer.state.central.peer.bonded);
+        assert!(!peer.state.host.central.peer.bonded);
         peer.stack().cancel();
 
         assert!(peer.stack().connect(&ADDR, true, true));
@@ -547,29 +536,5 @@ mod tests {
             peer.state.encryption(),
             (false, Some(true), Some(PairingStage::Response))
         );
-    }
-
-    #[test]
-    fn supervision_timeout_must_exceed_twice_the_longest_gap() {
-        // At 25 ms per interval, skipping one event gives a 50 ms gap.
-        // A 100 ms timeout is exactly twice the gap. The next tick passes.
-        let mut request = [6, 0, 20, 0, 1, 0, 10, 0];
-        assert_eq!(connection_params(&request), None);
-        request[6] = 11;
-        assert_eq!(connection_params(&request), Some((6, 20, 11)));
-        for len in 0..request.len() {
-            assert_eq!(connection_params(&request[..len]), None);
-        }
-    }
-
-    #[test]
-    fn interval_and_latency_limits_use_both_octets() {
-        let request = [6, 0, 0x80, 0x0c, 0, 0, 0x80, 0x0c];
-        assert_eq!(connection_params(&request), Some((6, 3200, 3200)));
-        assert_eq!(
-            connection_params(&[6, 0, 0x81, 0x0c, 0, 0, 0x80, 0x0c]),
-            None
-        );
-        assert_eq!(connection_params(&[6, 0, 6, 0, 0xf4, 1, 0x80, 0x0c]), None);
     }
 }

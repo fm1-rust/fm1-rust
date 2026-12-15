@@ -22,6 +22,18 @@ pub(super) struct Radio {
     time_us: u32,
 }
 
+impl Radio {
+    pub(super) fn new() -> Self {
+        Self {
+            events: Vec::new(),
+            request: None,
+            outgoing: None,
+            pairing: false,
+            time_us: 1_000_000,
+        }
+    }
+}
+
 pub(super) struct Peer {
     pub(super) state: Stack,
     radio: Radio,
@@ -35,13 +47,7 @@ impl Peer {
     pub(super) fn new() -> Self {
         Self {
             state: Stack::new(),
-            radio: Radio {
-                events: Vec::new(),
-                request: None,
-                outgoing: None,
-                pairing: false,
-                time_us: 1_000_000,
-            },
+            radio: Radio::new(),
             plaintext: [0; 251],
         }
     }

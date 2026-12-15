@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Link layer state, control procedures, and the transmit and receive paths.
 
+mod control;
 mod tx;
 
-use super::crypto::{BleSession, ble_aes128};
+use super::connection::{self, Initiation};
+use super::controller::{Bound, Event, Host};
+use super::crypto::BleSession;
 use super::prim::valid_channel_map;
 use crate::{Connection, ConnectionUpdate};
+pub(super) use control::Control;
 use tx::{ControlQueue, DataQueue};
 
 // A peer can reject feature exchange without reporting a feature octet.
@@ -32,6 +36,7 @@ impl FeatureExchange {
     }
 }
 
+const LL_MIN_USED_CHANNELS_IND: u8 = 25;
 pub(super) const LL_PHY_UPDATE_IND: u8 = 24;
 const LL_PHY_RSP: u8 = 23;
 pub(super) const LL_PHY_REQ: u8 = 22;
@@ -94,9 +99,7 @@ pub(super) enum Procedure {
 
 pub(super) struct LinkState {
     pub(super) state: State,
-    enabled: bool,
     pub(super) addr_rand: u8,
-    pub(super) scan_want: bool,
     pub(super) addr: [u8; 6],
     pub(super) adv: [u8; 39],
     pub(super) adv_len: u8,
@@ -137,9 +140,7 @@ pub(super) struct LinkState {
 
 pub(super) const EMPTY: LinkState = LinkState {
     state: State::Off,
-    enabled: false,
     addr_rand: 0,
-    scan_want: false,
     addr: [0; 6],
     adv: [0; 39],
     adv_len: 0,
@@ -182,7 +183,7 @@ pub(super) const EMPTY: LinkState = LinkState {
     clippy::arithmetic_side_effects,
     reason = "31 data bytes plus 8 header and address bytes fit in u8"
 )]
-fn ll_adv_pdu(pdu: &mut [u8; 39], header: u8, addr: &[u8; 6], data: &[u8]) -> u8 {
+fn advertising_pdu(pdu: &mut [u8; 39], header: u8, addr: &[u8; 6], data: &[u8]) -> u8 {
     // Legacy advertising has a 37-byte payload, including the address.
     let n = data.len().min(31);
     pdu[0] = header;
@@ -193,52 +194,6 @@ fn ll_adv_pdu(pdu: &mut [u8; 39], header: u8, addr: &[u8; 6], data: &[u8]) -> u8
     8 + payload
 }
 
-pub(super) fn ll_params_ok(interval: u16, latency: u16, timeout: u16) -> bool {
-    // The supervision timeout (10 ms units) must exceed two full gaps
-    // between attended events. Each gap spans latency + 1 intervals of
-    // 1.25 ms units, giving timeout * 10 > 2 * (latency + 1) * interval * 1.25.
-    // Divide by 2.5 to compare in integer units (Core, Vol 6, Part B, 4.5.2).
-    // The largest permitted product, 500 x 3200, fits in 32 bits.
-    (6..=3200).contains(&interval)
-        && (10..=3200).contains(&timeout)
-        && latency <= 499
-        && u32::from(timeout) * 4 > (u32::from(latency) + 1).saturating_mul(u32::from(interval))
-}
-
-// CONNECT_IND contains two addresses followed by 22 octets of LLData
-// (Bluetooth Core, Vol 6, Part B, section 2.3.3.1). Decode from octets
-// so the 24-bit CRC seed and unaligned fields do not require pointer casts.
-fn connection_request(pdu: &[u8], addr: &[u8; 6], random: u8) -> Option<(Connection, [u8; 6], u8)> {
-    let p = pdu.first_chunk::<36>()?;
-    if p[0] & 0x0f != 5 || p[1] != 34 || p[0] >> 7 != random || p[8..14] != *addr {
-        return None;
-    }
-    let peer = [p[2], p[3], p[4], p[5], p[6], p[7]];
-    let c = Connection {
-        aa: u32::from_le_bytes([p[14], p[15], p[16], p[17]]),
-        crc_init: u32::from_le_bytes([p[18], p[19], p[20], 0]),
-        win_size: p[21],
-        win_offset: u16::from_le_bytes([p[22], p[23]]),
-        interval: u16::from_le_bytes([p[24], p[25]]),
-        latency: u16::from_le_bytes([p[26], p[27]]),
-        timeout: u16::from_le_bytes([p[28], p[29]]),
-        chm: [p[30], p[31], p[32], p[33], p[34] & 0x1f],
-        hop: p[35] & 0x1f,
-        sca: p[35] >> 5,
-    };
-    if !ll_params_ok(c.interval, c.latency, c.timeout)
-        || !(1..=8).contains(&c.win_size)
-        || u16::from(c.win_size) >= c.interval
-        || c.win_offset > c.interval
-        || !(5..=16).contains(&c.hop)
-        || !valid_channel_map(&c.chm)
-        || c.aa == 0x8e89_bed6
-    {
-        return None;
-    }
-    Some((c, peer, (p[0] >> 6) & 1))
-}
-
 // On LE 1M, each octet takes 8 us. Preamble, access address, header,
 // MIC, and CRC add 1 + 4 + 2 + 4 + 3 = 14 octets to an encrypted packet.
 // The original stack floors both peer limits at the default 27 octets.
@@ -247,7 +202,7 @@ fn length_limit(octets: u16, time_us: u16) -> u8 {
     u8::try_from(octets.min(by_time).clamp(27, 251)).expect("octet limit fits in a byte")
 }
 
-pub(super) fn ll_our_lengths(d: &mut [u8; 8]) {
+pub(super) fn local_lengths(d: &mut [u8; 8]) {
     let [lo, hi] = ((251_u16 + 14) * 8).to_le_bytes();
     *d = [251, 0, lo, hi, 251, 0, lo, hi];
 }
@@ -348,7 +303,19 @@ impl LinkState {
     }
 }
 
-impl super::Stack {
+impl super::Controller {
+    pub(super) fn interval(&self) -> u16 {
+        if self.connected() {
+            self.link.interval
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn tx_pending(&self) -> bool {
+        self.connected() && self.link.pending()
+    }
+
     pub(super) fn connected(&self) -> bool {
         self.link.state == State::Connected
     }
@@ -369,14 +336,14 @@ impl super::Stack {
     }
 }
 
-impl<R: crate::Radio> super::Session<'_, R> {
-    pub(super) fn ble_ll_init(&mut self, addr: &[u8; 6], addr_random: u8) {
+impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
+    pub(super) fn initialize(&mut self, addr: &[u8; 6], addr_random: u8) {
         self.state.link = EMPTY;
         self.state.link.addr = *addr;
         self.state.link.addr_rand = u8::from(addr_random != 0);
     }
 
-    fn ll_adv_start(&mut self) {
+    pub(super) fn advertise(&mut self) {
         // Legacy advertising uses 625 us units and a bit per primary
         // channel. Advertise every 100 ms on channels 37, 38, and 39.
         self.state.link.state = State::Advertising;
@@ -390,59 +357,36 @@ impl<R: crate::Radio> super::Session<'_, R> {
         );
     }
 
-    pub(super) fn ble_ll_set_adv_data(&mut self, ad: &[u8], sr: &[u8]) {
+    pub(super) fn set_advertising_data(&mut self, ad: &[u8], sr: &[u8]) {
         let address = self.state.link.addr;
         let tx_add = self.state.link.addr_rand << 6;
-        self.state.link.adv_len = ll_adv_pdu(&mut self.state.link.adv, tx_add, &address, ad);
-        self.state.link.sr_len = ll_adv_pdu(&mut self.state.link.sr, 4 | tx_add, &address, sr);
+        self.state.link.adv_len = advertising_pdu(&mut self.state.link.adv, tx_add, &address, ad);
+        self.state.link.sr_len = advertising_pdu(&mut self.state.link.sr, 4 | tx_add, &address, sr);
     }
 
-    pub(super) fn ble_ll_interval(&self) -> u16 {
-        if self.state.link.state == State::Connected {
-            self.state.link.interval
-        } else {
-            0
-        }
-    }
-
-    pub(super) fn ll_close(&mut self, reason: u8) {
+    pub(super) fn close(&mut self, reason: u8) {
         self.radio.time_us();
         self.radio.conn_stop();
         self.state.link.session = None;
         self.state.link.state = State::Off;
-        self.ble_host_disconnected(reason);
-        self.ll_idle();
+        self.notify(Event::Disconnected(reason));
     }
 
-    pub(super) fn ll_idle(&mut self) {
-        if self.state.link.enabled && self.state.link.scan_want {
-            self.ll_scan_start();
-            return;
-        }
-        if self.state.link.enabled {
-            self.ll_adv_start();
-        }
-    }
-
-    pub(super) fn ble_ll_enable(&mut self, on: bool) {
-        self.state.link.enabled = on;
-        if on {
-            if self.state.link.state == State::Off {
-                self.ll_idle();
-            }
-            return;
-        }
+    pub(super) fn stop(&mut self) {
         match self.state.link.state {
             State::Advertising => self.radio.adv_stop(),
             State::Scanning => self.radio.scan_stop(),
-            State::Initiating => self.radio.init_stop(),
-            State::Connected => return self.ble_ll_disconnect(BLE_ERR_REMOTE_USER),
+            State::Initiating => return self.cancel_initiation(),
+            State::Connected => {
+                self.disconnect(BLE_ERR_REMOTE_USER);
+                return self.close(BLE_ERR_LOCAL_HOST);
+            }
             State::Off => return,
         }
         self.state.link.state = State::Off;
     }
 
-    pub(super) fn ll_conn_begin(
+    pub(super) fn begin_connection(
         &mut self,
         c: &Connection,
         peer: &[u8; 6],
@@ -450,7 +394,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         central: bool,
     ) {
         let link = &mut self.state.link;
-        // Keep the local identity, advertising configuration, and scan policy.
+        // Keep the local identity and advertising configuration.
         // Equal cursors discard old packets without clearing the 1 KiB ring.
         link.established = false;
         link.features = FeatureExchange::Pending;
@@ -485,39 +429,42 @@ impl<R: crate::Radio> super::Session<'_, R> {
         link.t_start = link.t_rx;
     }
 
-    pub(super) fn ble_ll_hw_connect_ind(&mut self, pdu: &[u8]) -> bool {
+    pub(super) fn connection_request(&mut self, pdu: &[u8]) -> bool {
         if self.state.link.state != State::Advertising {
             return false;
         }
-        let Some((mut conn, peer, random)) =
-            connection_request(pdu, &self.state.link.addr, self.state.link.addr_rand)
+        let Some(Initiation {
+            mut connection,
+            peer,
+            peer_type,
+        }) = Initiation::decode(pdu, &self.state.link.addr, self.state.link.addr_rand)
         else {
             return false;
         };
-        self.ll_conn_begin(&conn, &peer, random, false);
-        conn.latency = 0;
-        self.radio.conn_start(&conn);
-        self.ble_host_connected();
+        self.begin_connection(&connection, &peer, peer_type, false);
+        connection.latency = 0;
+        self.radio.conn_start(&connection);
+        self.notify(Event::Connected);
         true
     }
 
-    pub(super) fn ll_ctrl(&mut self, op: u8, data: &[u8]) -> bool {
+    pub(super) fn queue_control(&mut self, op: u8, data: &[u8]) -> bool {
         self.state.link.control.push(op, data)
     }
 
-    pub(super) fn ll_unknown(&mut self, op: u8) {
-        self.ll_ctrl(LL_UNKNOWN_RSP, &[op]);
+    pub(super) fn unknown(&mut self, op: u8) {
+        self.queue_control(LL_UNKNOWN_RSP, &[op]);
     }
 
-    pub(super) fn ll_reject(&mut self, op: u8, err: u8) {
+    pub(super) fn reject(&mut self, op: u8, err: u8) {
         if self.state.link.features.supports(1 << 2) == Some(true) {
-            self.ll_ctrl(LL_REJECT_EXT_IND, &[op, err]);
+            self.queue_control(LL_REJECT_EXT_IND, &[op, err]);
         } else {
-            self.ll_ctrl(LL_REJECT_IND, &[err]);
+            self.queue_control(LL_REJECT_IND, &[err]);
         }
     }
 
-    pub(super) fn ble_ll_hw_tx(&mut self, pdu: &mut [u8; 257]) -> u16 {
+    pub(super) fn transmit(&mut self, pdu: &mut [u8; 257]) -> u16 {
         let link = &mut self.state.link;
         if link.state != State::Connected {
             return 0;
@@ -562,11 +509,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         2 + u16::from(*length)
     }
 
-    pub(super) fn ble_ll_hw_tx_pending(&self) -> bool {
-        self.state.connected() && self.state.link.pending()
-    }
-
-    pub(super) fn ble_ll_hw_tx_acked(&mut self) {
+    pub(super) fn tx_acked(&mut self) {
         if self.state.link.state != State::Connected
             || self.state.link.acked == self.state.link.handed
         {
@@ -574,11 +517,11 @@ impl<R: crate::Radio> super::Session<'_, R> {
         }
         self.state.link.acked = self.state.link.acked.wrapping_add(1);
         if self.state.link.local_termination == Some(self.state.link.acked) {
-            self.ll_close(BLE_ERR_LOCAL_HOST);
+            self.close(BLE_ERR_LOCAL_HOST);
         }
     }
 
-    pub(super) fn ble_ll_disconnect(&mut self, reason: u8) {
+    pub(super) fn disconnect(&mut self, reason: u8) {
         if self.state.link.state != State::Connected
             || self.state.link.lproc == Procedure::Terminate
         {
@@ -589,179 +532,157 @@ impl<R: crate::Radio> super::Session<'_, R> {
         self.state
             .link
             .begin_procedure(Procedure::Terminate, self.radio.time_us());
-        self.ll_ctrl(LL_TERMINATE_IND, &[reason]);
-    }
-
-    fn ll_lengths(&mut self, d: &[u8]) {
-        let [a, b, c, d, _, _, _, _] = *d else {
-            return;
-        };
-        // The peer's maximum receive octets and time bound our transmissions.
-        self.state.link.max_tx =
-            length_limit(u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]));
-        self.state.link.len_done = true;
+        self.queue_control(LL_TERMINATE_IND, &[reason]);
     }
 
     pub(super) fn our_features(&self) -> u8 {
         // Bits 0 (encryption) and 4 (ping) depend on pairing policy.
-        if self.radio.pairing_allowed() {
+        if self.host.encryption_allowed(self.radio) {
             0x3f
         } else {
             0x2e
         }
     }
 
-    pub(super) fn ll_features(&mut self, op: u8, peer: u8) {
+    pub(super) fn peer_features(&mut self, op: u8, peer: u8) {
         self.state.link.features = FeatureExchange::Received(peer);
         if op != 0 {
             let mut features = [0; 8];
             features[0] = self.our_features() & peer;
-            self.ll_ctrl(op, &features);
+            self.queue_control(op, &features);
         }
     }
 
-    pub(super) fn ll_version_send(&mut self) -> bool {
+    pub(super) fn send_version(&mut self) -> bool {
         if self.state.link.ver_sent {
             return false;
         }
-        self.state.link.ver_sent = self.ll_ctrl(LL_VERSION_IND, &[9, 0xff, 0xff, 1, 0]);
+        self.state.link.ver_sent = self.queue_control(LL_VERSION_IND, &[9, 0xff, 0xff, 1, 0]);
         self.state.link.ver_sent
     }
 
-    fn ll_instant_ok(&self, instant: u16) -> bool {
+    fn valid_instant(&self, instant: u16) -> bool {
         let next_event = self.state.link.last_evt.wrapping_add(1);
         instant.wrapping_sub(next_event) < 32767
     }
 
-    pub(super) fn ll_rx_ctrl(&mut self, p: &[u8]) {
-        // Complete PDU lengths, including the opcode. Validate once before
-        // indexing the fields in either role's opcode handlers.
-        const LEN: [u8; 26] = [
-            12, 8, 2, 23, 13, 1, 1, 2, 9, 9, 1, 1, 6, 2, 9, 24, 24, 3, 1, 1, 9, 9, 3, 3, 5, 3,
-        ];
-        let Some(&op) = p.first() else {
+    pub(super) fn receive_control(&mut self, packet: &[u8]) {
+        let Some((&op, payload)) = packet.split_first() else {
             return;
         };
-        if LEN.get(usize::from(op)).copied().map(usize::from) != Some(p.len()) {
-            self.ll_unknown(op);
+        let Some(command) = Control::decode(op, payload) else {
+            self.unknown(op);
             return;
-        }
-        let word = |i: usize| {
-            let bytes = &p[i..];
-            u16::from_le_bytes([bytes[0], bytes[1]])
         };
         if matches!(
-            op,
-            LL_ENC_RSP | LL_START_ENC_REQ | LL_START_ENC_RSP | LL_PAUSE_ENC_RSP
-        ) && !self.radio.pairing_allowed()
+            command,
+            Control::EncryptionResponse(_)
+                | Control::StartEncryptionRequest
+                | Control::StartEncryptionResponse
+                | Control::PauseEncryptionResponse
+        ) && !self.host.encryption_allowed(self.radio)
         {
-            self.ll_unknown(op);
+            self.unknown(op);
             return;
         }
-        if self.state.link.central && self.llc_rx_ctrl(op, p) {
+        if self.state.link.central && self.central_control(op, command, packet) {
             return;
         }
-        match op {
-            LL_CONNECTION_UPDATE_IND => {
-                let instant = word(10);
-                if !self.ll_instant_ok(instant) {
-                    self.ll_close(BLE_ERR_INSTANT_PASSED);
+        match command {
+            Control::Update(data) => {
+                let mut update = connection::decode_update(data);
+                if !self.valid_instant(update.instant) {
+                    self.close(BLE_ERR_INSTANT_PASSED);
                     return;
                 }
-                let update = ConnectionUpdate {
-                    win_size: p[1],
-                    win_offset: word(2),
-                    interval: word(4),
-                    // Validate the peer's latency below. Our radio attends every event.
-                    latency: 0,
-                    timeout: word(8),
-                    instant,
-                };
-                if !ll_params_ok(update.interval, word(6), update.timeout) {
-                    self.ll_close(BLE_ERR_INVALID_LL_PARAMS);
+                if !connection::valid_timing(update.interval, update.latency, update.timeout) {
+                    self.close(BLE_ERR_INVALID_LL_PARAMS);
                     return;
                 }
+                // Validate the peer's latency above. Our radio attends every event.
+                update.latency = 0;
                 self.state.link.update = Some(update);
                 self.radio.conn_update(&update);
                 if self.state.link.rproc == Procedure::Update {
                     self.state.link.rproc = Procedure::None;
                 }
             }
-            LL_CHANNEL_MAP_IND => {
-                let instant = word(6);
-                if !self.ll_instant_ok(instant) {
-                    self.ll_close(BLE_ERR_INSTANT_PASSED);
+            Control::ChannelMap { channels, instant } => {
+                if !self.valid_instant(instant) {
+                    self.close(BLE_ERR_INSTANT_PASSED);
                     return;
                 }
-                let channels = [p[1], p[2], p[3], p[4], p[5] & 0x1f];
                 if !valid_channel_map(&channels) {
-                    self.ll_close(BLE_ERR_INVALID_LL_PARAMS);
+                    self.close(BLE_ERR_INVALID_LL_PARAMS);
                     return;
                 }
                 self.state.link.channel_instant = Some(instant);
                 self.radio.chmap_update(&channels, instant);
             }
-            LL_TERMINATE_IND => {
-                self.state.link.remote_termination = Some(p[1]);
+            Control::Terminate(reason) => {
+                self.state.link.remote_termination = Some(reason);
             }
-            LL_FEATURE_REQ => {
-                self.ll_features(LL_FEATURE_RSP, p[1]);
-            }
-            LL_FEATURE_RSP => {
-                self.ll_features(0, p[1]);
+            Control::FeatureRequest(peer) => self.peer_features(LL_FEATURE_RSP, peer),
+            Control::FeatureResponse(peer) => {
+                self.peer_features(0, peer);
                 if self.state.link.lproc == Procedure::Features {
                     self.state.link.lproc = Procedure::None;
                 }
             }
-            LL_VERSION_IND => {
+            Control::Version => {
                 if self.state.link.lproc == Procedure::Version {
                     self.state.link.lproc = Procedure::None;
                 }
-                self.ll_version_send();
+                self.send_version();
             }
-            LL_PING_REQ => {
-                self.ll_ctrl(LL_PING_RSP, &[]);
+            Control::Ping => {
+                self.queue_control(LL_PING_RSP, &[]);
             }
-            LL_LENGTH_REQ => {
-                self.ll_lengths(&p[1..]);
-                let mut d = [0; 8];
-                ll_our_lengths(&mut d);
-                self.ll_ctrl(LL_LENGTH_RSP, &d);
-            }
-            LL_LENGTH_RSP => {
-                self.ll_lengths(&p[1..]);
-                if self.state.link.lproc == Procedure::Length {
+            Control::Length { max_tx } => {
+                self.state.link.max_tx = max_tx;
+                self.state.link.len_done = true;
+                if op == LL_LENGTH_REQ {
+                    let mut d = [0; 8];
+                    local_lengths(&mut d);
+                    self.queue_control(LL_LENGTH_RSP, &d);
+                } else if self.state.link.lproc == Procedure::Length {
                     self.state.link.lproc = Procedure::None;
                 }
             }
-            LL_PHY_REQ => {
-                self.ll_ctrl(LL_PHY_RSP, &[1, 1]);
+            Control::PhyRequest => {
+                self.queue_control(LL_PHY_RSP, &[1, 1]);
                 self.state.link.rproc = Procedure::Phy;
                 self.state.link.rproc_t = self.radio.time_us();
             }
-            LL_PHY_UPDATE_IND => {
+            Control::PhyUpdate(phys) => {
                 if self.state.link.rproc == Procedure::Phy {
                     self.state.link.rproc = Procedure::None;
                 }
-                if (p[1] | p[2]) & !1 != 0 {
-                    self.ll_close(BLE_ERR_UNSUPP_REMOTE);
+                if phys & !1 != 0 {
+                    self.close(BLE_ERR_UNSUPP_REMOTE);
                 }
             }
-            LL_CONNECTION_PARAM_REQ => {
-                if !ll_params_ok(word(3), word(5), word(7)) || word(1) > word(3) || word(1) < 6 {
-                    self.ll_reject(op, BLE_ERR_INVALID_LL_PARAMS);
+            Control::Parameters(data) => {
+                let Some(params) = connection::Parameters::decode(data) else {
+                    self.reject(op, BLE_ERR_INVALID_LL_PARAMS);
                     return;
+                };
+                if self.state.link.central {
+                    self.request_update(params.min, params.max, params.timeout);
+                } else {
+                    self.queue_control(LL_CONNECTION_PARAM_RSP, data);
+                    self.state.link.rproc = Procedure::Update;
+                    self.state.link.rproc_t = self.radio.time_us();
                 }
-                self.ll_ctrl(LL_CONNECTION_PARAM_RSP, &p[1..]);
-                self.state.link.rproc = Procedure::Update;
-                self.state.link.rproc_t = self.radio.time_us();
             }
-            LL_UNKNOWN_RSP | LL_REJECT_IND | LL_REJECT_EXT_IND => {
+            Control::Unknown(_) | Control::Reject(_) | Control::ExtendedReject { .. } => {
                 // A legacy reject omits the rejected opcode. Only associate it
                 // with feature exchange while that procedure is outstanding.
-                let feature_rejected = match op {
-                    LL_REJECT_IND => self.state.link.lproc == Procedure::Features,
-                    _ => matches!(p[1], LL_FEATURE_REQ | LL_PERIPHERAL_FEATURE_REQ),
+                let feature_rejected = match command {
+                    Control::Unknown(rejected) | Control::ExtendedReject { rejected, .. } => {
+                        matches!(rejected, LL_FEATURE_REQ | LL_PERIPHERAL_FEATURE_REQ)
+                    }
+                    _ => self.state.link.lproc == Procedure::Features,
                 };
                 if feature_rejected && self.state.link.features.pending() {
                     self.state.link.features = FeatureExchange::Unavailable;
@@ -772,64 +693,54 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 ) {
                     self.state.link.lproc = Procedure::None;
                 }
-                if op == LL_UNKNOWN_RSP && p[1] == LL_LENGTH_REQ {
+                if matches!(command, Control::Unknown(LL_LENGTH_REQ)) {
                     self.state.link.len_done = true;
                 }
             }
-            LL_ENC_REQ => {
-                if !self.radio.pairing_allowed() {
-                    self.ll_reject(op, BLE_ERR_UNSUPP_REMOTE);
+            Control::EncryptionRequest {
+                rand,
+                ediv,
+                contribution,
+            } => {
+                if !self.host.encryption_allowed(self.radio) {
+                    self.reject(op, BLE_ERR_UNSUPP_REMOTE);
                     return;
                 }
                 self.state.link.tx_paused = true;
                 let mut response = [0; 12];
                 self.radio.rand(&mut response);
-                self.ll_ctrl(LL_ENC_RSP, &response);
-                let rand = [p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]];
-                let Some(mut ltk) = self.ble_host_ltk(&rand, word(9)) else {
+                self.queue_control(LL_ENC_RSP, &response);
+                let Some(ltk) = self.host.key(rand, ediv) else {
                     self.state.link.tx_paused = false;
-                    self.ll_reject(op, BLE_ERR_PIN_KEY_MISSING);
+                    self.reject(op, BLE_ERR_PIN_KEY_MISSING);
                     return;
                 };
-                // The central sends the low half of the session key diversifier.
-                // Convert the complete SKD and LTK from wire order to AES order.
-                let mut skd = [0; 16];
-                skd[..8].copy_from_slice(&p[11..19]);
-                skd[8..].copy_from_slice(&response[..8]);
-                skd.reverse();
-                ltk.reverse();
-                let key = ble_aes128(&ltk, &skd);
-                let iv = [
-                    p[19],
-                    p[20],
-                    p[21],
-                    p[22],
-                    response[8],
-                    response[9],
-                    response[10],
-                    response[11],
-                ];
-                self.state.link.session = Some(BleSession::new(&key, iv, false));
-                self.ll_ctrl(LL_START_ENC_REQ, &[]);
+                self.state.link.session = Some(BleSession::from_exchange(
+                    ltk,
+                    contribution,
+                    &response,
+                    false,
+                ));
+                self.queue_control(LL_START_ENC_REQ, &[]);
                 self.state.link.enc_rx = true;
                 self.state.link.rproc = Procedure::Encryption;
                 self.state.link.rproc_t = self.radio.time_us();
             }
-            LL_START_ENC_RSP => {
+            Control::StartEncryptionResponse => {
                 if self.state.link.rproc != Procedure::Encryption || !self.state.link.enc_rx {
                     return;
                 }
                 self.state.link.enc_tx = true;
-                self.ll_ctrl(LL_START_ENC_RSP, &[]);
+                self.queue_control(LL_START_ENC_RSP, &[]);
                 self.state.link.tx_paused = false;
                 self.state.link.rproc = Procedure::None;
-                self.ble_host_encrypted();
+                self.notify(Event::Encryption(Ok(())));
             }
-            _ => self.ll_unknown(op),
+            _ => self.unknown(op),
         }
     }
 
-    pub(super) fn ble_ll_hw_rx(&mut self, pdu: &[u8], rxbuf: &mut [u8; 251]) {
+    pub(super) fn receive(&mut self, pdu: &[u8], rxbuf: &mut [u8; 251]) {
         let &[header, length, ref body @ ..] = pdu else {
             return;
         };
@@ -849,7 +760,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 .as_mut()
                 .is_some_and(|s| s.decrypt(header, payload, plaintext))
             {
-                self.ll_close(BLE_ERR_MIC_FAILURE);
+                self.close(BLE_ERR_MIC_FAILURE);
                 return;
             }
             payload = plaintext;
@@ -858,23 +769,26 @@ impl<R: crate::Radio> super::Session<'_, R> {
             return;
         }
         match header & 3 {
-            3 => self.ll_rx_ctrl(payload),
+            3 => self.receive_control(payload),
             id @ (1 | 2)
                 if !payload.is_empty() && self.state.link.lproc != Procedure::Terminate =>
             {
-                self.ble_host_rx(payload, id == 2)
+                self.notify(Event::Data {
+                    start: id == 2,
+                    payload,
+                })
             }
             _ => {}
         }
     }
 
-    fn ll_start_procs(&mut self, now: u32) {
+    fn start_procedures(&mut self, now: u32) {
         let mut d: [u8; 8] = [0; 8];
         if self.state.link.lproc != Procedure::None || !self.state.link.established {
             return;
         }
         if self.state.link.central {
-            self.llc_start_procs(now);
+            self.start_central_procedures(now);
             return;
         }
         let elapsed = self.state.link.last_evt.wrapping_add(1) >= 6;
@@ -886,30 +800,30 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 length_supported
             })
         {
-            ll_our_lengths(&mut d);
-            if self.ll_ctrl(LL_LENGTH_REQ, &d) {
+            local_lengths(&mut d);
+            if self.queue_control(LL_LENGTH_REQ, &d) {
                 self.state.link.begin_procedure(Procedure::Length, now);
             }
         } else if self.state.link.features.pending() && elapsed {
             d[0] = self.our_features();
-            if self.ll_ctrl(LL_PERIPHERAL_FEATURE_REQ, &d) {
+            if self.queue_control(LL_PERIPHERAL_FEATURE_REQ, &d) {
                 self.state.link.begin_procedure(Procedure::Features, now);
             }
         }
     }
 
-    pub(super) fn ble_ll_hw_event_end(&mut self, counter: u16, rx_ok: bool) {
+    pub(super) fn event_end(&mut self, counter: u16, rx_ok: bool) {
         let now = self.radio.time_us();
         if self.state.link.state != State::Connected {
             return;
         }
         if let Some(reason) = self.state.link.finish_event(counter, rx_ok, now) {
-            self.ll_close(reason);
+            self.close(reason);
             return;
         }
-        self.ll_start_procs(now);
+        self.start_procedures(now);
         if self.state.link.lproc != Procedure::Terminate {
-            self.ble_host_event();
+            self.notify(Event::ConnectionEventEnd);
         }
     }
 }
@@ -946,40 +860,16 @@ mod tests {
     #[test]
     fn control_interrupts_a_fragmented_frame_without_losing_the_continuation() {
         let mut peer = super::super::simulation::Peer::new();
-        let link = &mut peer.state.link;
+        let link = &mut peer.state.controller.link;
         link.state = State::Connected;
         link.max_tx = 27;
         assert!(link.send(4, &[0x55; 25]));
         let first = peer.tx();
         assert_eq!(&first[..6], &[0x12, 27, 25, 0, 4, 0]);
-        assert!(peer.stack().ll_ctrl(LL_PING_RSP, &[]));
+        assert!(peer.stack().driver().queue_control(LL_PING_RSP, &[]));
         assert_eq!(peer.tx(), [0x13, 1, LL_PING_RSP]);
         assert_eq!(peer.tx(), [1, 2, 0x55, 0x55]);
         assert!(!peer.stack().tx_pending());
-    }
-
-    #[test]
-    fn connection_fields_can_start_at_odd_offsets() {
-        let mut bytes = [0; 37];
-        let p = &mut bytes[1..];
-        p[..8].copy_from_slice(&[0xc5, 34, 1, 2, 3, 4, 5, 6]);
-        p[14..].copy_from_slice(&[
-            0x6b, 0x4a, 0x65, 0x50, 0x12, 0x34, 0x56, 2, 1, 0, 24, 0, 0, 0, 100, 0, 3, 0, 0, 0,
-            0xe0, 0x45,
-        ]);
-        for n in 0..36 {
-            assert!(connection_request(&p[..n], &[0; 6], 1).is_none());
-        }
-        let (conn, peer, kind) = connection_request(p, &[0; 6], 1).expect("valid CONNECT_IND");
-        assert_eq!(peer, [1, 2, 3, 4, 5, 6]);
-        assert_eq!(kind, 1);
-        assert_eq!(conn.aa, 0x5065_4a6b);
-        assert_eq!(conn.crc_init, 0x56_3412);
-        assert_eq!(conn.interval, 24);
-        assert_eq!(conn.chm, [3, 0, 0, 0, 0]);
-        assert_eq!((conn.hop, conn.sca), (5, 2));
-        p[30] = 1;
-        assert!(connection_request(p, &[0; 6], 1).is_none());
     }
 
     #[test]

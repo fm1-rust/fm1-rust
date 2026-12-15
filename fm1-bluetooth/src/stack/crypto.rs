@@ -20,6 +20,35 @@ pub(super) struct BleSession {
 }
 
 impl BleSession {
+    /// Derive a session from the two contribution fields of LL_ENC_REQ
+    /// and LL_ENC_RSP (Bluetooth Core, Vol 6, Part B, section 5.1.3).
+    // Reuse the control handler's stack frame for the two short buffers.
+    #[inline(always)]
+    pub(super) fn from_exchange(
+        mut ltk: [u8; 16],
+        request: &[u8; 12],
+        response: &[u8; 12],
+        central: bool,
+    ) -> Self {
+        // Each side supplies eight diversifier octets and four IV octets.
+        // The central sends the low half of SKD. Reverse it together with
+        // the high half to feed AES the most significant octet first.
+        let (skdm, ivm) = request.split_at(8);
+        let (skds, ivs) = response.split_at(8);
+        let mut skd = [0; 16];
+        skd[..8].copy_from_slice(skdm);
+        skd[8..].copy_from_slice(skds);
+        skd.reverse();
+        ltk.reverse();
+        let key = ble_aes128(&ltk, &skd);
+
+        // The CCM nonce keeps the IV halves in transmission order.
+        let mut iv = [0; 8];
+        iv[..4].copy_from_slice(ivm);
+        iv[4..].copy_from_slice(ivs);
+        Self::new(&key, iv, central)
+    }
+
     // Keep key expansion and packet protection out of the surrounding
     // interrupt handler's stack frame. Each path needs its own scratch space.
     #[inline(never)]
@@ -211,6 +240,27 @@ mod tests {
         let ltk = 0x4c683841_39f574d8_36bcf34e_9dfb01bf;
         let skd = 0x02132435_46576879_acbdcedf_e0f10213;
         assert_eq!(encrypt(ltk, skd), SESSION_KEY);
+    }
+
+    #[test]
+    fn session_from_wire_fields_matches_start_encryption_vector_in_both_roles() {
+        // Bluetooth Core, Vol 6, Part C, section 1. In wire order,
+        // LL_ENC_REQ ends with SKDm, IVm and LL_ENC_RSP holds SKDs, IVs.
+        let ltk = 0x4c683841_39f574d8_36bcf34e_9dfb01bf_u128.to_le_bytes();
+        let request = [
+            0x13, 0x02, 0xf1, 0xe0, 0xdf, 0xce, 0xbd, 0xac, 0x24, 0xab, 0xdc, 0xba,
+        ];
+        let response = [
+            0x79, 0x68, 0x57, 0x46, 0x35, 0x24, 0x13, 0x02, 0xbe, 0xba, 0xaf, 0xde,
+        ];
+        let mut central = BleSession::from_exchange(ltk, &request, &response, true);
+        let mut peripheral = BleSession::from_exchange(ltk, &request, &response, false);
+        let mut packet = [6, 0, 0, 0, 0];
+        assert!(central.encrypt(0x0f, &mut packet));
+        assert_eq!(packet, [0x9f, 0xcd, 0xa7, 0xf4, 0x48]);
+        let mut plain = [0; 1];
+        assert!(peripheral.decrypt(0x0f, &packet, &mut plain));
+        assert_eq!(plain, [6]);
     }
 
     fn sample(central: bool, ctr: u32) -> BleSession {

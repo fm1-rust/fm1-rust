@@ -206,7 +206,7 @@ fn command16(op: u8, value: &[u8; 16]) -> [u8; 17] {
     packet
 }
 
-impl super::Stack {
+impl super::MidiHost {
     pub(super) fn pairing_stage(&self) -> Option<PairingStage> {
         match self.security.phase {
             Phase::Response => Some(PairingStage::Response),
@@ -218,16 +218,25 @@ impl super::Stack {
         }
     }
 
+    pub(super) fn short_term_key(&self, rand: &[u8; 8], ediv: u16) -> Option<[u8; 16]> {
+        // Only the initial encryption procedure uses the STK. A connection
+        // resuming an existing bond identifies its stored key by EDIV and Rand.
+        (self.security.phase == Phase::Encryption(Responder) && ediv == 0 && *rand == [0; 8])
+            .then_some(self.security.stk)
+    }
+}
+
+impl super::Stack {
     /// Return a passkey only while the user needs to enter its six digits.
     #[must_use]
     pub fn passkey(&self) -> Option<u32> {
-        self.pairing_stage().and(self.security.passkey)
+        self.host.pairing_stage().and(self.host.security.passkey)
     }
 }
 
 impl<R: crate::Radio> super::Session<'_, R> {
     fn smp_send(&mut self, packet: &[u8]) {
-        self.state.link.send(L2CAP_CID_SMP, packet);
+        self.controller.link.send(L2CAP_CID_SMP, packet);
     }
 
     fn smp_fail(&mut self, why: u8) {
@@ -239,7 +248,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     fn smp_c1(&self, random: &[u8; 16]) -> [u8; 16] {
-        let link = &self.state.link;
+        let link = &self.controller.link;
         let local = (link.addr_rand, &link.addr);
         let remote = (link.peer_rand, &link.peer);
 
@@ -349,7 +358,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         );
         let stk = smp_cut(stk, self.state.security.key_size);
         self.state.security.phase = Phase::Encryption(Initiator);
-        self.ble_ll_start_enc(&stk, &[0; 8], 0);
+        self.driver().start_encryption(&stk, &[0; 8], 0);
     }
 
     // Send both halves of each negotiated key before clearing our mask.
@@ -371,10 +380,10 @@ impl<R: crate::Radio> super::Session<'_, R> {
             }
         }
         if self.state.security.ours & ID_KEY != 0 {
-            let own = self.state.link.addr;
+            let own = self.controller.link.addr;
             let mut id = [0; 8];
             id[0] = SMP_ID_ADDR;
-            id[1] = self.state.link.addr_rand;
+            id[1] = self.controller.link.addr_rand;
             id[2..].copy_from_slice(&own);
             self.smp_send(&command16(SMP_ID_INFO, &smp_own_irk(&own)));
             self.smp_send(&id);
@@ -439,7 +448,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
             (Some(_), Command::Response(_) | Command::Confirm(_) | Command::Random(_)) => {
                 self.smp_init_fail(SMP_E_UNSPEC, true);
             }
-            (Some(PairingStage::Keys), command) if self.state.encrypted() => {
+            (Some(PairingStage::Keys), command) if self.controller.encrypted() => {
                 self.smp_init_their_key(command)
             }
             _ => {}
@@ -526,7 +535,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     pub(super) fn ble_host_encrypted(&mut self) {
-        match (self.ble_ll_central(), self.state.security.phase) {
+        match (self.controller.central(), self.state.security.phase) {
             (true, Phase::Encryption(Initiator)) => {
                 self.state.security.phase = Phase::Keys(Initiator);
                 self.smp_init_keys_if_done();
@@ -539,13 +548,6 @@ impl<R: crate::Radio> super::Session<'_, R> {
             }
             (false, _) => (),
         }
-    }
-
-    pub(super) fn ble_smp_stk(&self, rand: &[u8; 8], ediv: u16) -> Option<[u8; 16]> {
-        // Only the initial encryption procedure uses the STK. A connection
-        // resuming an existing bond identifies its stored key by EDIV and Rand.
-        (self.state.security.phase == Phase::Encryption(Responder) && ediv == 0 && *rand == [0; 8])
-            .then_some(self.state.security.stk)
     }
 
     fn smp_their_key(&mut self, command: Command<'_>) {
@@ -563,7 +565,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
 
     pub(super) fn ble_smp_rx(&mut self, packet: &[u8]) {
         let Some(&op) = packet.first() else { return };
-        let central = self.ble_ll_central();
+        let central = self.controller.central();
         if !self.radio.pairing_allowed() {
             if central && op == SMP_SEC_REQ {
                 self.smp_fail(SMP_E_NOT_SUPP);
@@ -629,16 +631,16 @@ mod tests {
         let confirm = link.smp_c1(&random);
         link.ble_smp_rx(&command16(SMP_CONFIRM, &confirm));
         assert_eq!(link.state.pairing_stage(), None);
-        assert_eq!(link.ble_smp_stk(&[0; 8], 0), None);
+        assert_eq!(link.state.short_term_key(&[0; 8], 0), None);
 
         // The peer must first reveal the random value it committed to.
         // Only the all-zero Rand and EDIV identify the newly derived STK.
         link.ble_smp_rx(&command16(SMP_RANDOM, &random));
-        assert!(link.ble_smp_stk(&[0; 8], 0).is_some());
-        assert_eq!(link.ble_smp_stk(&[0; 8], 1), None);
-        assert_eq!(link.ble_smp_stk(&[1; 8], 0), None);
+        assert!(link.state.short_term_key(&[0; 8], 0).is_some());
+        assert_eq!(link.state.short_term_key(&[0; 8], 1), None);
+        assert_eq!(link.state.short_term_key(&[1; 8], 0), None);
         link.ble_host_encrypted();
-        assert_eq!(link.ble_smp_stk(&[0; 8], 0), None);
+        assert_eq!(link.state.short_term_key(&[0; 8], 0), None);
     }
 
     #[test]

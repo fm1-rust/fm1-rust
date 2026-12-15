@@ -98,6 +98,13 @@ Call `stack.bind(&mut radio)` with a `Radio` implementation to obtain a
 the first session. Bind the same radio again to deliver later packets
 and connection events. The stack retains its state between sessions.
 
+Internally, the controller manages scanning, initiating, link control,
+and packet encryption. It passes plaintext fragments to the built-in
+MIDI host during the radio callback. The host reassembles L2CAP frames,
+runs ATT, GATT, and pairing, and decides whether to resume scanning or
+advertising after a disconnect. This interface is private. The optional
+HCI controller still supports scanning only.
+
 The stack uses RustCrypto's [`aes`](https://crates.io/crates/aes) and
 [`ccm`](https://crates.io/crates/ccm) without default features. Each
 encrypted link shares one expanded AES-128 key between the two directions
