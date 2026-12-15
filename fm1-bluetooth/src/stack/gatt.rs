@@ -266,7 +266,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     fn gatt_send(&mut self) {
         let client = &mut self.state.gatt;
         client.pending = if self
-            .state
+            .controller
             .link
             .send(L2CAP_CID_ATT, &client.request[..client.len])
         {
@@ -314,7 +314,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         if matches!(opcode, 0x1b | 0x1d) {
             // Confirm indications even for characteristics unrelated to MIDI.
             if opcode == 0x1d {
-                self.state.link.send(L2CAP_CID_ATT, &[0x1e]);
+                self.controller.link.send(L2CAP_CID_ATT, &[0x1e]);
             }
             if let [a, b, value @ ..] = body
                 && self.ble_gattc_midi() == Some(u16::from_le_bytes([*a, *b]))
@@ -342,7 +342,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 if self.secure(code) {
                     self.state.gatt.pending = Pending::Security;
                 } else if code == ENCRYPTION
-                    && self.state.encrypted()
+                    && self.controller.encrypted()
                     && let Some(remaining) = self.state.gatt.retries_left.checked_sub(1)
                 {
                     // An encrypted link may become visible at the peer later.
@@ -664,7 +664,7 @@ mod tests {
         // outstanding MTU request. Late replies cannot make the link ready.
         peer.rx(&[3, 2, 2, 0x13]);
         peer.stack().event_end(0, true);
-        assert!(peer.stack().ble_ll_scanning());
+        assert!(peer.state.controller.scanning());
         assert_eq!(peer.state.failure().1, 0x13);
         assert_eq!(peer.events(), [Event::Link(0, 0, 0)]);
         peer.rx(&[2, 7, 3, 0, 4, 0, 0x03, 185, 0]);

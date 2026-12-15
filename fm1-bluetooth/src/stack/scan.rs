@@ -5,6 +5,7 @@
 //! interrupts before borrowing the stack, so each operation has exclusive
 //! access to the queue, including its read and write cursors.
 
+use super::controller::{Bound, Host};
 use super::link::State;
 
 const CAPACITY: usize = 16;
@@ -92,12 +93,12 @@ impl ScanQueue {
 impl super::Stack {
     /// Take a pending scan report. Returns its length and raw signal strength.
     pub fn report(&mut self, pdu: &mut [u8; 39]) -> Option<(usize, u16)> {
-        self.scan.take(pdu)
+        self.controller.scan.take(pdu)
     }
 }
 
-impl<R: crate::Radio> super::Session<'_, R> {
-    pub(super) fn ll_scan_start(&mut self) {
+impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
+    pub(super) fn scan(&mut self) {
         self.state.link.state = State::Scanning;
         self.radio.scan_start(
             INTERVAL,
@@ -108,12 +109,8 @@ impl<R: crate::Radio> super::Session<'_, R> {
         );
     }
 
-    pub(super) fn ble_ll_scanning(&self) -> bool {
-        self.state.link.state == State::Scanning
-    }
-
-    pub(super) fn ble_ll_hw_adv_report(&mut self, packet: &[u8], rssi: u16) {
-        if self.ble_ll_scanning() {
+    pub(super) fn advertisement(&mut self, packet: &[u8], rssi: u16) {
+        if self.state.scanning() {
             self.state.scan.push(packet, rssi);
         }
     }

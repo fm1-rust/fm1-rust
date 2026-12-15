@@ -308,9 +308,9 @@ impl<R: crate::Radio> super::Session<'_, R> {
     // A central writes to the discovered handle. A peripheral notifies
     // on its local handle while the client has an active subscription.
     fn midi_destination(&self) -> Option<(u8, u16)> {
-        if self.ble_ll_central() {
+        if self.controller.central() {
             self.ble_gattc_midi().map(|handle| (0x52, handle))
-        } else if self.state.connected() && self.state.att.ccc_midi & 1 != 0 {
+        } else if self.controller.connected() && self.state.att.ccc_midi & 1 != 0 {
             Some((0x1b, H_MIDI_IO))
         } else {
             None
@@ -326,7 +326,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     fn att_send(&mut self, bytes: &[u8]) {
-        self.state.link.send(L2CAP_CID_ATT, bytes);
+        self.controller.link.send(L2CAP_CID_ATT, bytes);
     }
 
     fn att_error(&mut self, op: u8, handle: u16, err: u8) {
@@ -378,7 +378,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
 
     pub(super) fn ble_att_rx(&mut self, pdu: &[u8]) {
         let Some(&op) = pdu.first() else { return };
-        if self.ble_ll_central() && self.ble_gattc_rx(pdu) {
+        if self.controller.central() && self.ble_gattc_rx(pdu) {
             return;
         }
         match *pdu {
@@ -401,7 +401,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 };
                 match result {
                     Ok(len) => {
-                        self.state.link.send(L2CAP_CID_ATT, &out[..len]);
+                        self.controller.link.send(L2CAP_CID_ATT, &out[..len]);
                     }
                     Err((handle, error)) => self.att_error(op, handle, error),
                 }
@@ -434,7 +434,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         for _ in 0..2 {
             let mtu = self.state.att.mtu;
             if self.radio.midi_peek().is_none()
-                || self.state.link.tx_room() < usize::from(mtu) + 255
+                || self.controller.link.tx_room() < usize::from(mtu) + 255
             {
                 return;
             }
@@ -459,7 +459,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 reason = "the packet borrows at most the MTU minus the three reserved bytes"
             )]
             let pdu = &buf[..3 + len];
-            self.state.link.send(L2CAP_CID_ATT, pdu);
+            self.controller.link.send(L2CAP_CID_ATT, pdu);
         }
     }
 }
@@ -475,7 +475,7 @@ mod tests {
 
     fn connect_at_interval(peer: &mut Peer, interval: u8) {
         peer.stack().start(&Peer::ADDR, false);
-        let link = &peer.state.link;
+        let link = &peer.state.controller.link;
         assert_eq!(link.state, State::Advertising);
         // The advertisement lists the 128-bit MIDI service in wire order.
         // The scan response carries a complete name derived from the address.
@@ -588,7 +588,7 @@ mod tests {
         peer.rx(&[3, 2, 2, 0x13]);
         peer.stack().event_end(0, true);
         assert_eq!(peer.events(), [Event::Link(0, 0, 0)]);
-        assert_eq!(peer.state.link.state, State::Advertising);
+        assert_eq!(peer.state.controller.link.state, State::Advertising);
     }
 
     /// Read the first handle beyond the service database, as in [fm1-base].
