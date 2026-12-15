@@ -562,8 +562,13 @@ Use `board.panel.into_touch_controls()` and call `scan(&leds)` at the same
 has a velocity in 1–127, held constant until release. The lower 20 keys
 (F3–C5) also measure pressure in 0–127. The upper seven (C♯5–G5) estimate
 velocity through the shared LED line. Their `pressure()` returns `None`.
-An upper key already held at startup uses velocity 64 until its first release
-lets the scanner measure the open contact.
+
+For the upper seven keys the probe briefly drives the switch row (PA6)
+to measure velocity on PA10. The other three sweeps in each cycle read
+the switches with PA6 left as an input. Two consecutive closed readings
+confirm a press and six open readings release it. The scanner takes the
+peak of two probe readings for the strike. If both conversions time out,
+or the key was already down at startup, it uses velocity 64 for that press.
 
 ```rust
 use fm1::panel::{Event, Leds, Switch, TouchControls};
