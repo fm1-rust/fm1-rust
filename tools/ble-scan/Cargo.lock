@@ -41,6 +41,7 @@ version = "0.0.0"
 dependencies = [
  "bt-hci",
  "critical-section",
+ "embassy-futures",
  "embassy-time",
  "embassy-time-driver",
  "fm1",
@@ -338,6 +339,7 @@ dependencies = [
  "embedded-io",
  "fm1",
  "heapless 0.9.4",
+ "trouble-host",
 ]
 
 [[package]]

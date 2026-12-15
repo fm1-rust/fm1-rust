@@ -4,7 +4,8 @@ Exercise the WL82 through the in-process [HCI controller](../../fm1-bluetooth/sr
 and the published [TrouBLE host](https://docs.rs/trouble-host/0.8.0/).
 The default build tests scanning. The `connect` feature also tests an
 open connection to the DJControl Mix Ultra, an ATT MTU exchange, and
-HCI transmit credits. For pairing, encryption, and MIDI traffic, use the
+HCI transmit credits. The `midi` feature adds MIDI input over that
+connection. For pairing and encryption, use the
 [Hercules monitor](../ble-hercules/README.md).
 
 ## Build
@@ -61,6 +62,36 @@ distinguish these cases. `NO TX CREDIT` means the host completed client
 setup without seeing a returned transmit credit before the deadline.
 The monitor allows five seconds to connect and four seconds for the MTU
 exchange and credit. It retries after a timeout or a lost link.
+
+## Test MIDI input
+
+Run `./tools/ble-scan/build.sh --features midi` and install the app-only
+image with M-Flasher. Keep the Hercules disconnected from USB and other
+Bluetooth hosts. The display says `MIDI INPUT / OPEN LINK`.
+
+1. Turn on the Hercules during `SCANNING`. Look for `MIDI READY` after
+   discovery. This means the controller accepted the subscription.
+   The monitor shows the negotiated MTU and the MIDI I/O value handle.
+2. Move a fader, turn a jog wheel, and press a button. Check that `NTF`
+   (notifications), `EVENTS` (decoded MIDI events), and the last message
+   update. One notification can contain several events. The message
+   shows the event type and up to three MIDI bytes in hex, padded with
+   zeros. `BAD` counts invalid BLE-MIDI headers. It should stay at zero.
+3. Tap PLAY on the FM-1 and check for `LOCAL STOP`. After reconnection,
+   move a control again. Repeat after power cycling the Hercules. Each
+   round discovers handles and resets the counters and decoder. Hold
+   PLAY for two seconds to return to M-Flasher.
+
+If discovery or subscription fails, note the status and any hexadecimal
+`ATT ERR` code. `AUTH NEEDED` indicates that the peer requested
+authentication, encryption, or a longer encryption key. This monitor
+does not pair. It retries after a failed attempt.
+
+The client caches up to eight primary services for peers that reject
+direct UUID lookup. The monitor uses four receive slots at both L2CAP
+and the GATT notification listener to handle a full HCI receive batch.
+TrouBLE 0.8 does not report missed notifications through its listener.
+The counters describe received data and cannot prove lossless delivery.
 
 ## Implementation
 

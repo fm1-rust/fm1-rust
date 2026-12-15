@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Drive the TrouBLE runner, scanner, and GATT client against the simulated radio.
 
+#[cfg(feature = "trouble")]
+mod midi;
+
 use crate::hci::{Controller, SimulatedRadio};
 use crate::midi::MIDI_SERVICE;
 use alloc::{sync::Arc, task::Wake};
@@ -188,6 +191,23 @@ impl EventHandler for Completions {
     }
 }
 
+fn connect_config(peer: &Address) -> ConnectConfig<'_> {
+    ConnectConfig {
+        scan_config: ScanConfig {
+            filter_accept_list: core::slice::from_ref(peer),
+            interval: Duration::from_millis(40),
+            window: Duration::from_micros(37_500),
+            ..ScanConfig::default()
+        },
+        connect_params: RequestedConnParams {
+            min_connection_interval: Duration::from_micros(11_250),
+            max_connection_interval: Duration::from_micros(11_250),
+            supervision_timeout: Duration::from_secs(2),
+            ..RequestedConnParams::default()
+        },
+    }
+}
+
 #[test]
 fn cancel_connect_exchange_mtu_and_reconnect() {
     let radio = SimulatedRadio::new();
@@ -199,20 +219,7 @@ fn cancel_connect_exchange_mtu_and_reconnect() {
         .build();
     let mut central = stack.central();
     let peer = Address::random(ADV[2..8].try_into().expect("advertiser address"));
-    let config = ConnectConfig {
-        scan_config: ScanConfig {
-            filter_accept_list: &[peer],
-            interval: Duration::from_millis(40),
-            window: Duration::from_micros(37_500),
-            ..ScanConfig::default()
-        },
-        connect_params: RequestedConnParams {
-            min_connection_interval: Duration::from_micros(11_250),
-            max_connection_interval: Duration::from_micros(11_250),
-            supervision_timeout: Duration::from_secs(2),
-            ..RequestedConnParams::default()
-        },
-    };
+    let config = connect_config(&peer);
 
     let completed = Completions::default();
     let mut runner = stack.runner();

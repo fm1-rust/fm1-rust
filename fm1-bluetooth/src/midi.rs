@@ -30,6 +30,8 @@ mod encoder;
 pub(crate) use encoder::sysex_after;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "trouble")]
+pub mod trouble;
 
 pub use decoder::Decoder;
 pub use encoder::{Encode, Encoder, Packet};

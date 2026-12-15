@@ -39,11 +39,13 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --locked
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features hci --locked
+      - run: cargo +stable test -p fm1-bluetooth --no-default-features --features trouble --locked
       - run: cargo +stable test -p fm1-bluetooth --locked
       - run: cargo +stable test -p fm1-bluetooth --all-features --locked
       - run: cargo +stable test -p fm1 --features bluetooth --lib --locked -- bluetooth
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features connect
+      - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features midi
 
   # Link the BSP radio driver and interrupt entry points into the monitor.
   pi32v2:
@@ -72,4 +74,14 @@ jobs:
         --features
         connect
       artifact-name: ble-connect
+      artifact-path: tools/ble-scan/target/firmware/ble-scan.fwsc
+
+  midi:
+    uses: ./.github/workflows/pi32v2-build.yml
+    with:
+      script: tools/ble-scan/build.sh
+      args: |
+        --features
+        midi
+      artifact-name: ble-midi-input
       artifact-path: tools/ble-scan/target/firmware/ble-scan.fwsc
