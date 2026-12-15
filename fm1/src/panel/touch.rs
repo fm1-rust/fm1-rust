@@ -18,8 +18,8 @@ pub struct PianoTouch {
 
 impl PianoTouch {
     /// Strike velocity (1–127) for the current press, or `None` after release.
-    /// The value stays constant while the key is held. An upper key held before
-    /// its first open probe reading gets a neutral velocity of 64.
+    /// The value stays constant while the key is held. An upper key without
+    /// an open reference or a completed strike reading gets velocity 64.
     #[must_use]
     pub fn velocity(&self, key: PianoKey) -> Option<u8> {
         let value = self.velocities[usize::from(key.index())];
@@ -96,14 +96,27 @@ impl TouchControls {
     /// requested lamp, even when all keys in a column are held. A seated analog key
     /// needs a dark column, and the top-row probe takes over its LED line. MASTER has a
     /// slot of its own. An unfinished ADC conversion is discarded. An open digital
-    /// contact can still release a note during an ADC outage.
+    /// contact can still release a note during an ADC outage. On the upper seven
+    /// keys, digital contacts also register presses independently of the ADC.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "The four scan phases and the two disjoint physical key ranges are bounded."
     )]
     pub fn scan(&mut self, leds: &Leds) -> Option<(Scan, PianoTouch)> {
         let sample = self.slot.finish();
+        let column = usize::from(self.panel.column);
         let rows = self.panel.advance();
+
+        // The PA10 velocity probe drives PA6 high, then restores it to an input
+        // just before advance() reads the column. Use only the other three
+        // sweeps for the switch. PA6 has been an input for the whole column.
+        if self.phase != 2
+            && let Some(key) = PianoKey::BY_ROW[0][column]
+        {
+            let probe = &mut self.probes[usize::from(key.index()) - PianoKey::PRESSURE_KEYS];
+            probe.observe(rows & (1 << 2) != 0);
+        }
+
         match self.slot {
             Slot::Master => self.master = sample.map(|v| MasterLevel::from_adc(u32::from(v))),
             Slot::Battery => self.panel.battery.record(sample),
@@ -383,8 +396,8 @@ fn strike_velocity(reading: u16) -> u8 {
 #[derive(Clone, Copy, Debug, Default)]
 struct Probe {
     baseline: Option<u16>, // open reading in sixteenths of an ADC count
-    peak: Option<u16>,
-    lifting: bool,
+    contacts: u8,
+    previous: Option<u16>,
 }
 
 #[allow(
@@ -393,38 +406,52 @@ struct Probe {
     reason = "The weighted average of 10-bit ADC readings, scaled by 16, fits in u16."
 )]
 impl Probe {
-    fn sample(&mut self, sample: Option<u16>, closed: bool, velocity: &mut u8) {
-        if !closed {
-            self.peak = None;
-            if *velocity != 0 && !self.lifting {
-                self.lifting = true;
-                return;
-            }
+    fn observe(&mut self, closed: bool) {
+        // The digital scanner requires two closed readings to press and
+        // eight open sweeps to release. Two of those eight sweeps drive
+        // PA6, so keep 2 x 3 ordinary readings, newest in bit zero.
+        self.contacts = ((self.contacts << 1) | u8::from(closed)) & 0b11_1111;
+    }
+
+    fn sample(&mut self, sample: Option<u16>, probe_closed: bool, velocity: &mut u8) {
+        if self.contacts == 0 {
             *velocity = 0;
-            if let Some(value) = sample {
+            self.previous = None;
+
+            // A strike can start during the probe itself. Use its switch
+            // reading only to keep that strike out of the open reference.
+            // Move the reference 1/8 of the remaining distance toward the
+            // new reading, in sixteenths of a count, rounding to nearest.
+            if !probe_closed && let Some(value) = sample {
                 let base = self.baseline.get_or_insert(value * 16);
                 *base = ((7 * u32::from(*base) + 16 * u32::from(value) + 4) / 8) as u16;
             }
-        } else {
-            self.lifting = false;
-            if *velocity == 0
-                && let Some(value) = sample
-            {
-                let rise = value.saturating_sub(self.baseline.unwrap_or(0) / 16);
-                if let Some(first) = self.peak.replace(rise) {
-                    // Two closed probes reject bounce and include the landing. A key already
-                    // held at startup has no open reference until it is released once.
-                    const CURVE: [u8; 44] = [
-                        1, 1, 1, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 10, 11, 13, 15, 17, 19, 21, 24,
-                        26, 29, 32, 35, 39, 42, 46, 50, 54, 58, 63, 68, 73, 78, 83, 89, 95, 101,
-                        107, 113, 120, 127,
-                    ];
-                    *velocity = self
-                        .baseline
-                        .map_or(64, |_| CURVE[usize::from(first.max(rise).min(43))]);
-                }
-            }
+            return;
         }
+        if *velocity != 0 {
+            return;
+        }
+
+        // The high three bits cover the previous probe interval. Wait
+        // until contact reaches that interval to include the landing in
+        // the peak. Adjacent ones confirm a press, even across a probe.
+        let peak = self.previous.max(sample);
+        self.previous = sample;
+        if self.contacts >> 3 == 0 || self.contacts & (self.contacts >> 1) == 0 {
+            return;
+        }
+
+        // The calibrated curve maps the peak rise above the open reference
+        // to MIDI velocity. Saturate at 43 counts. With no reference at boot
+        // or no completed conversion, give the press a neutral velocity.
+        const CURVE: [u8; 44] = [
+            1, 1, 1, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 10, 11, 13, 15, 17, 19, 21, 24, 26, 29, 32,
+            35, 39, 42, 46, 50, 54, 58, 63, 68, 73, 78, 83, 89, 95, 101, 107, 113, 120, 127,
+        ];
+        *velocity = peak.zip(self.baseline).map_or(64, |(peak, base)| {
+            let rise = peak.saturating_sub(base / 16);
+            CURVE[usize::from(rise.min(43))]
+        });
     }
 }
 

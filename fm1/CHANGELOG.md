@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- Read C#5 through G5 on the sweeps where PA6 stays an input. A missed
+  switch reading during the velocity probe or an unfinished ADC conversion
+  can no longer suppress a press in `TouchControls`.
+
 ## 0.2.7 (2026-12-12)
 
 ### Fixed

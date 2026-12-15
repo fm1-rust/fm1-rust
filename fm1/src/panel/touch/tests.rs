@@ -6,14 +6,25 @@ use crate::{
 
 // Model a complete sweep through the real register driver. Each entry is a pressed key's
 // driven ADC reading (lower rows) or rise above its open probe reading (upper row).
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "Rows are 2–4 and the simulated 10-bit probe rises at most 43 counts above 960."
-)]
 fn sweep(
     controls: &mut TouchControls,
     keys: &[Option<u16>; 27],
     adc_ready: bool,
+) -> (Scan, PianoTouch) {
+    sweep_with_probe(controls, keys, adc_ready, None)
+}
+
+// Model a contact that reads open just after its row was driven for
+// velocity. The other three sweeps still see the physical switch.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Rows are 2–4 and the simulated 10-bit probe rises at most 43 counts above 960."
+)]
+fn sweep_with_probe(
+    controls: &mut TouchControls,
+    keys: &[Option<u16>; 27],
+    adc_ready: bool,
+    open_on_probe: Option<PianoKey>,
 ) -> (Scan, PianoTouch) {
     let mut leds = Leds::default();
     for key in PianoKey::all() {
@@ -25,6 +36,9 @@ fn sweep(
         for key in PianoKey::all() {
             let (col, row) = key.position();
             if col == column && keys[usize::from(key.index())].is_some() {
+                if controls.phase == 2 && Some(key) == open_on_probe {
+                    continue;
+                }
                 pins &= !(1 << (row + 4));
             }
         }
@@ -79,6 +93,50 @@ fn sweep(
         if let Some(report) = controls.scan(&leds) {
             return report;
         }
+    }
+}
+
+#[test]
+fn upper_keys_follow_the_switch_even_when_the_probe_misses_contact() {
+    let mut controls = Play::init().into_touch_controls();
+    let mut keys = [None; 27];
+    let c = PianoKey::from_midi_note(72).expect("C5");
+    for _ in 0..8 {
+        sweep(&mut controls, &keys, true);
+    }
+    keys[usize::from(c.index())] = Some(640);
+    for _ in 0..16 {
+        sweep(&mut controls, &keys, true);
+    }
+    // Keep C5 down while crossing onto the probe row, including D5.
+    for note in [74, 73, 75, 76, 77, 78, 79] {
+        let key = PianoKey::from_midi_note(note).expect("upper key");
+        let i = usize::from(key.index());
+        keys[i] = Some(28);
+        let mut presses = 0;
+        for _ in 0..16 {
+            let (scan, touch) = sweep_with_probe(&mut controls, &keys, true, Some(key));
+            assert!(scan.is_down(c));
+            if scan.pressed(key) {
+                presses += 1;
+            }
+            if presses != 0 {
+                assert!(scan.is_down(key));
+                assert_eq!(touch.velocity(key), Some(46));
+            }
+        }
+        assert_eq!(presses, 1, "MIDI {}", key.midi_note());
+        keys[i] = None;
+        let mut releases = 0;
+        for _ in 0..16 {
+            let (scan, touch) = sweep(&mut controls, &keys, true);
+            assert!(scan.is_down(c));
+            if scan.released(key) {
+                releases += 1;
+                assert_eq!(touch.velocity(key), None);
+            }
+        }
+        assert_eq!(releases, 1);
     }
 }
 
@@ -198,20 +256,51 @@ fn normal_settling_does_not_sustain_pressure_but_a_later_lean_does() {
     assert_eq!(hold(700), (strike_velocity(750), 0));
 }
 
-#[test]
-fn a_top_key_held_at_boot_gets_an_open_reference_on_its_first_release() {
+// Three ordinary sweeps precede each probe. Return the velocity seen by
+// the caller, including zero when there is no active note.
+fn upper_key() -> impl FnMut([bool; 3], Option<u16>, bool) -> u8 {
     let mut probe = Probe::default();
     let mut velocity = 0;
-    probe.sample(Some(988), true, &mut velocity);
-    assert_eq!(velocity, 0);
-    probe.sample(Some(988), true, &mut velocity);
-    assert_eq!(velocity, 64);
-    probe.sample(Some(960), false, &mut velocity);
-    probe.sample(Some(960), false, &mut velocity);
-    assert_eq!(velocity, 0);
-    probe.sample(Some(988), true, &mut velocity);
-    probe.sample(Some(980), true, &mut velocity);
-    assert_eq!(velocity, 46);
+    move |contacts, sample, probe_closed| {
+        for closed in contacts {
+            probe.observe(closed);
+        }
+        probe.sample(sample, probe_closed, &mut velocity);
+        velocity
+    }
+}
+
+#[test]
+fn a_top_key_held_at_boot_gets_an_open_reference_on_its_first_release() {
+    let mut read = upper_key();
+    assert_eq!(read([true; 3], Some(988), true), 0);
+    assert_eq!(read([true; 3], Some(988), true), 64);
+    assert_eq!(read([false; 3], Some(960), false), 64);
+    assert_eq!(read([false; 3], Some(960), false), 0);
+    assert_eq!(read([true; 3], Some(988), true), 0);
+    assert_eq!(read([true; 3], Some(980), true), 46);
+}
+
+#[test]
+fn probe_readings_alone_cannot_press_or_sustain_a_key() {
+    let mut read = upper_key();
+    assert_eq!(read([false; 3], Some(960), false), 0);
+
+    // Reject isolated closures even if the probe always reads closed.
+    for _ in 0..4 {
+        assert_eq!(read([false, true, false], Some(990), true), 0);
+    }
+    for _ in 0..2 {
+        assert_eq!(read([false; 3], Some(990), true), 0);
+    }
+
+    // Two consecutive contacts across a probe count even if both ADC
+    // conversions time out. Recovery must not change a held velocity.
+    assert_eq!(read([false, false, true], None, false), 0);
+    assert_eq!(read([true, false, false], None, false), 64);
+    assert_eq!(read([true; 3], Some(1003), true), 64);
+    assert_eq!(read([false; 3], None, true), 64);
+    assert_eq!(read([false; 3], None, true), 0);
 }
 
 #[test]
