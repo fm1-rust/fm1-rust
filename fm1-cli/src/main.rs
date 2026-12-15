@@ -40,6 +40,9 @@ enum Command {
         /// Use the stock application-only layout from fm1.ld.
         #[arg(long)]
         app_only: bool,
+        /// Install a separate high resource at 0xED000. Can replace stock sounds.
+        #[arg(long, conflicts_with_all = ["app_only", "firmware_hub"])]
+        high_assets: bool,
         /// Seed consecutive writable slots, starting at slot 0, from file-only ELF sections.
         #[arg(long, value_name = "OWNER:SECTION")]
         storage_seed: Vec<package::StorageSeed>,
@@ -58,12 +61,14 @@ fn run(args: Args) -> io::Result<ExitCode> {
             product_id,
             firmware_hub,
             app_only,
+            high_assets,
             storage_seed,
         } => package::run(
             &elf,
             product_id.as_deref(),
             firmware_hub.as_deref(),
             app_only,
+            high_assets,
             &storage_seed,
         )?,
         Command::Unpack { package, output } => package::unpack(&package, &output)?,

@@ -6,7 +6,10 @@ extern crate alloc;
 
 #[cfg(feature = "flac")]
 pub mod flac;
+mod high;
 pub mod pcm;
+
+pub use high::HighAsset;
 
 // Select the placement in this crate so a consumer needs no custom cfg.
 macro_rules! define_flash_asset {

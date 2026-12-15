@@ -25,13 +25,25 @@ const ENTRY: u32 = FLASH_WINDOW + APP_OFFSET;
 const SECTOR: usize = 0x1000;
 const AREA_LIMIT: usize = 0xe0000 - BOOT_AREA;
 const STOCK_LIMIT: usize = 0x93000 - BOOT_AREA;
+// The later stock pairing sector ends at 0xED000. Felucca globals start
+// at 0xFC000. These are physical addresses, independent of the low image.
+const HIGH_START: usize = 0xed000;
+const HIGH_SIZE: usize = 0xfc000 - HIGH_START;
+const HIGH_OFFSET: usize = HIGH_START - BOOT_AREA;
+const HIGH_XIP: u64 = FLASH_WINDOW as u64 + HIGH_OFFSET as u64;
 
 fn invalid(message: impl core::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
-fn named_section(elf: &ElfBytes<'_, LittleEndian>, name: &str) -> io::Result<SectionHeader> {
+fn optional_section(
+    elf: &ElfBytes<'_, LittleEndian>,
+    name: &str,
+) -> io::Result<Option<SectionHeader>> {
     let (sections, names) = elf.section_headers_with_strtab().map_err(invalid)?;
+    if sections.is_none() {
+        return Ok(None);
+    }
     let names = names.ok_or_else(|| invalid("missing ELF section names"))?;
     let mut found = None;
     for section in sections.into_iter().flatten() {
@@ -42,23 +54,33 @@ fn named_section(elf: &ElfBytes<'_, LittleEndian>, name: &str) -> io::Result<Sec
             return Err(invalid(format!("duplicate {name} section")));
         }
     }
-    found.ok_or_else(|| invalid(format!("missing {name} section")))
+    Ok(found)
 }
 
-fn asset_section(elf: &ElfBytes<'_, LittleEndian>) -> io::Result<SectionHeader> {
-    let assets = named_section(elf, ".fm1_assets")?;
+fn named_section(elf: &ElfBytes<'_, LittleEndian>, name: &str) -> io::Result<SectionHeader> {
+    optional_section(elf, name)?.ok_or_else(|| invalid(format!("missing {name} section")))
+}
+
+fn asset_section(
+    elf: &ElfBytes<'_, LittleEndian>,
+    name: &str,
+) -> io::Result<Option<SectionHeader>> {
+    // LLD may retain an empty output section when a bank has no inputs.
+    let Some(assets) = optional_section(elf, name)?.filter(|s| s.sh_size != 0) else {
+        return Ok(None);
+    };
     if assets.sh_type != abi::SHT_PROGBITS
-        || assets.sh_size == 0
-        || assets.sh_flags & 7 != u64::from(abi::SHF_ALLOC)
+        || assets.sh_flags & u64::from(abi::SHF_COMPRESSED | 7) != u64::from(abi::SHF_ALLOC)
     {
-        return Err(invalid("expected nonempty read-only .fm1_assets"));
+        return Err(invalid(format!("expected read-only {name}")));
     }
-    Ok(assets)
+    Ok(Some(assets))
 }
 
 struct Regions<'a> {
     app: Vec<u8>,
     assets: Option<(usize, &'a [u8])>,
+    high: Option<&'a [u8]>,
     storage: Option<storage::StorageImage>,
 }
 
@@ -105,18 +127,17 @@ fn load_regions<'a>(
             "expected a pi32v2 executable with entry 0x02000120",
         ));
     }
-    let section = if app_only {
-        if elf
-            .section_header_by_name(".fm1_assets")
-            .map_err(invalid)?
-            .is_some()
-        {
-            return Err(invalid("ELF contains XIP assets; omit --app-only"));
-        }
-        None
-    } else {
-        Some(asset_section(&elf)?)
-    };
+    let section = asset_section(&elf, ".fm1_assets")?;
+    let high_section = asset_section(&elf, ".fm1_high_assets")?;
+    if app_only && (section.is_some() || high_section.is_some()) {
+        return Err(invalid("ELF contains XIP assets; omit --app-only"));
+    }
+    if !app_only && section.is_none() && high_section.is_none() {
+        return Err(invalid("expected at least one nonempty XIP asset section"));
+    }
+    if high_section.is_some_and(|s| s.sh_addr != HIGH_XIP || s.sh_size > HIGH_SIZE as u64) {
+        return Err(invalid("high assets must fit at physical 0xED000..0xFC000"));
+    }
     let app_limit = if let Some(s) = section {
         let at = flash_range(s.sh_addr, s.sh_size)?.start;
         if at <= APP_AT || !at.is_multiple_of(SECTOR) {
@@ -125,8 +146,10 @@ fn load_regions<'a>(
             ));
         }
         at
-    } else {
+    } else if app_only {
         STOCK_LIMIT
+    } else {
+        AREA_LIMIT
     };
     let mut loads: Vec<_> = elf
         .segments()
@@ -137,19 +160,27 @@ fn load_regions<'a>(
     loads.sort_unstable_by_key(|p| p.p_paddr);
     let mut app = Vec::new();
     let mut assets = None;
+    let mut high = None;
     for p in loads {
         let payload = elf.segment_data(&p).map_err(invalid)?;
-        if let Some(section) = section.filter(|s| p.p_paddr == s.sh_addr) {
-            if assets.is_some()
-                || p.p_vaddr != p.p_paddr
+        let upper = high_section.filter(|s| p.p_paddr == s.sh_addr);
+        if let Some(bank) = upper.or_else(|| section.filter(|s| p.p_paddr == s.sh_addr)) {
+            if p.p_vaddr != p.p_paddr
                 || p.p_flags & 7 != abi::PF_R
-                || p.p_offset != section.sh_offset
-                || p.p_filesz != section.sh_size
+                || p.p_offset != bank.sh_offset
+                || p.p_filesz != bank.sh_size
                 || p.p_memsz != p.p_filesz
             {
                 return Err(invalid("expected a dedicated read-only asset segment"));
             }
-            assets = Some((app_limit, payload));
+            let duplicate = if upper.is_some() {
+                high.replace(payload).is_some()
+            } else {
+                assets.replace((app_limit, payload)).is_some()
+            };
+            if duplicate {
+                return Err(invalid("duplicate asset load segment"));
+            }
         } else {
             // Initialized RAM and RAM-resident code have flash load addresses.
             let range = flash_range(p.p_paddr, p.p_filesz)?;
@@ -180,6 +211,9 @@ fn load_regions<'a>(
     if app.is_empty() {
         return Err(invalid("missing application load segment"));
     }
+    if high_section.is_some() && high.is_none() {
+        return Err(invalid("missing high asset load segment"));
+    }
     if section.is_some() && (assets.is_none() || next_sector != Some(app_limit)) {
         return Err(invalid(
             "assets must follow the last application load byte at the next sector",
@@ -188,6 +222,7 @@ fn load_regions<'a>(
     let mut regions = Regions {
         app,
         assets,
+        high,
         storage: None,
     };
     if !seeds.is_empty() {
@@ -208,13 +243,14 @@ fn stage(path: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
 
 #[expect(
     clippy::arithmetic_side_effects,
-    reason = "load_regions bounds the installation to AREA_LIMIT, a whole number of sectors"
+    reason = "load_regions bounds the two banks to their sector-aligned limits"
 )]
 pub(super) fn run(
     elf: &Path,
     product_id: Option<&str>,
     hub_source: Option<&Path>,
     app_only: bool,
+    high_assets: bool,
     seeds: &[StorageSeed],
 ) -> io::Result<()> {
     let bin = elf.with_extension("bin");
@@ -228,7 +264,12 @@ pub(super) fn run(
         ));
     }
     let bytes = fs::read(elf)?;
-    let regions = load_regions(&bytes, app_only, seeds)?;
+    let mut regions = load_regions(&bytes, app_only, seeds)?;
+    if high_assets && regions.high.is_none() {
+        return Err(invalid(
+            "--high-assets requires a nonempty .fm1_high_assets section",
+        ));
+    }
     let elf = ElfBytes::<LittleEndian>::minimal_parse(&bytes).map_err(invalid)?;
     let embedded = elf
         .section_header_by_name(".fm1_product_id")
@@ -251,11 +292,27 @@ pub(super) fn run(
     }
     let id = embedded.or(product_id).unwrap_or("FM-1_901");
     fwsc::validate_product_id(id)?;
-    let (raw, flash) = fwsc::flash(&regions, hub_source.is_some());
-    let loader = hub_source
-        .map(|src| hub::loader(src, flash.len()))
-        .transpose()?;
-    let package = fwsc::wrap(&flash, id, loader.as_deref());
+    // A single linked ELF can also ship through installers that only
+    // support the low image. Leave the high sectors alone by default.
+    let omitted = if high_assets {
+        None
+    } else {
+        regions.high.take()
+    };
+    let (mut raw, flash) = fwsc::flash(&regions, hub_source.is_some());
+    if let Some(bytes) = omitted {
+        eprintln!("omitting optional high assets (use --high-assets with M-Flasher)");
+        // Map the same addresses in the emulator so checking a missing
+        // resource reads erased flash instead of an unmapped address.
+        raw.resize(HIGH_OFFSET - APP_AT + bytes.len(), 0xff);
+    }
+    let extra = match (hub_source, regions.high) {
+        (Some(src), None) => Some(fwsc::Extra::Loader(hub::loader(src, flash.len())?)),
+        (None, Some(high)) => Some(fwsc::Extra::Resource(fwsc::resource(high)?)),
+        (None, None) => None,
+        (Some(_), Some(_)) => return Err(invalid("Firmware Hub cannot install high assets")),
+    };
+    let package = fwsc::wrap(&flash, id, extra);
     let raw_file = stage(&bin, &raw)?;
     let package_file = stage(&fwsc, &package)?;
     raw_file.persist(bin)?;
@@ -269,7 +326,7 @@ pub(super) fn run(
                 (s.start, s.start + s.bytes.len())
             });
         println!(
-            "app.bin {} bytes, assets.bin {} bytes at physical {:#x}, installation ends at {installed:#x}, {} whole-sector bytes free",
+            "app.bin {} bytes, assets.bin {} bytes at physical {:#x}, flash.bin ends at {installed:#x}, {} whole-sector bytes free",
             regions.app.len(),
             assets.len(),
             BOOT_AREA + at,
@@ -284,6 +341,14 @@ pub(super) fn run(
             seeds.len(),
             s.start,
             s.start + s.bytes.len()
+        );
+    }
+    if let Some(bytes) = regions.high {
+        println!(
+            "res.bin {} asset bytes, physical {HIGH_START:#x}..{:#x}, {} bytes free in high bank",
+            bytes.len(),
+            HIGH_START + bytes.len().next_multiple_of(SECTOR),
+            HIGH_SIZE - bytes.len()
         );
     }
     Ok(())
