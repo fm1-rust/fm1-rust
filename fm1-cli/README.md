@@ -25,6 +25,19 @@ fm1 package path/to/firmware
 This writes `firmware.bin` for the emulator and `firmware.fwsc` for M-Flasher
 beside the ELF. Packaging runs offline and needs no connected FM-1.
 
+For optional `fm1_assets::high_flash_asset!` bytes, use
+`fm1 package --high-assets path/to/firmware`. This adds a type 101
+`res.bin` at physical `0xED000`, up to `0xFC000` exclusive, in whole
+4 KiB sectors. The gap after `flash.bin` stays untouched. **Back up first**
+because those sectors can hold stock sounds. Use a build with
+[M-Flasher #90](https://github.com/jvitkauskas/m-flasher/pull/90).
+Version 0.12.1 skips the resource.
+
+Ordinary and Firmware Hub packages omit the high bytes and leave any
+previously installed resource in place. The emulator image models an
+absent resource in this case. Use `HighAsset::get()` to select a fallback.
+`--high-assets` cannot be combined with `--app-only` or `--firmware-hub`.
+
 Set the firmware's package identity with `--product-id`, for example
 `fm1 package --product-id FM-1_123 path/to/firmware`.
 Use `FM-1_` followed by 3 to 8 decimal digits. The default is `FM-1_901`

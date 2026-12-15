@@ -39,9 +39,42 @@ fm1 package path/to/firmware
 ```
 
 It produces the raw emulator `.bin` and M-Flasher `.fwsc` next to the ELF.
-The package carries checksummed app.bin and assets.bin records and ends at
-the last occupied sector. Supply at least one nonempty asset. Installing can replace another firmware's data
-up to that boundary. Moving the boundary can require rewriting asset sectors.
+Supply at least one nonempty asset. The ordinary image carries checksummed
+app.bin and assets.bin records and ends at the last occupied sector. Installing
+can replace another firmware's data up to that boundary. Moving the boundary
+can require rewriting asset sectors.
+
+### Optional high bank
+
+Keep essential assets in `flash_asset!`. For optional samples, use
+`high_flash_asset!` with a constant byte slice. The separate bank holds up
+to 60 KiB at physical `0xED000..0xFC000`. It leaves the BSP save layout,
+update staging, both known stock Bluetooth pairing sectors, and the top
+four sectors outside the resource write.
+
+```rust
+use fm1_assets::{HighAsset, flash_asset, high_flash_asset};
+
+const DEFAULT: &[u8] = flash_asset!(u8, b"built-in");
+const EXTRA: HighAsset = high_flash_asset!(b"optional");
+
+// Resolve once at startup. Keep the returned slice for playback.
+let clip = EXTRA.get().unwrap_or(DEFAULT);
+assert_eq!(clip, b"optional");
+```
+
+Use `include_bytes!("break.ima")` in place of the example bytes for a real
+clip. Each `get()` checks the mapped bytes against that clip's compile-time
+CRC-32. A missing, stale, or damaged clip returns `None` on a mismatch.
+Other clips remain available. Keep this scan out of the audio callback.
+
+**Back up the device first.** The bank can contain stock sounds or another
+firmware's data. To install it, run `fm1 package --high-assets path/to/firmware`
+and use an M-Flasher build containing [resource support][m-flasher-resources].
+Check that its plan lists `res.bin` as written or already in place.
+Only occupied 4 KiB sectors are included. Without the flag, including on
+Firmware Hub builds, the installer leaves the bank untouched. A matching
+clip from an earlier install still works.
 
 ## Packed mono PCM16
 
@@ -124,6 +157,7 @@ intentionally submit to this crate under the [MIT License][mit].
 
 [crate-badge]: https://img.shields.io/crates/v/fm1-assets?logo=rust
 [crate]: https://crates.io/crates/fm1-assets
+[m-flasher-resources]: https://github.com/jvitkauskas/m-flasher/pull/90
 [docs-badge]: https://docs.rs/fm1-assets/badge.svg
 [docs]: https://docs.rs/fm1-assets/
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-assets.yml/badge.svg?branch=main&event=push

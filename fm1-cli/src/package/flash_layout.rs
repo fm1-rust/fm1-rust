@@ -271,6 +271,8 @@ impl Linker {
                 .space 4, 0x55
                 .section .fm1_assets,"a"
                 .byte 0x77
+                .section .fm1_high_assets,"a"
+                .space 0xf000, 0xbb
                 .section .seed,"",@progbits
                 .byte 0x33
             "#
@@ -291,11 +293,41 @@ impl Linker {
         let regions = load_regions(&image, false, &seeds)?;
         assert!(regions.app.ends_with(&[0x55; 4]));
         assert_eq!(regions.assets, Some((0x1000, [0x77].as_slice())));
+        assert_eq!(regions.high, Some([0xbb; 0xf000].as_slice()));
+        assert!(load_regions(&image, true, &[]).is_err());
+        let (raw, flash) = super::fwsc::flash(&regions, false);
+        assert_eq!(flash.len(), 0xdc000);
+        assert_eq!(&raw[0xed000 - 0x4120..], &[0xbb; 0xf000]);
+        assert_eq!(raw[0xd6000 - 0x4120 + 256], 0x33);
         assert!(
             regions
                 .storage
                 .is_some_and(|s| s.start == 0xd6000 && s.bytes[256] == 0x33)
         );
+
+        // A high-only build needs no dummy low asset. Reject a single
+        // excess byte before it could reach physical sector 0xFC.
+        let high_only = format!("{main}.section .fm1_high_assets,\"a\"\n.space 0xf000, 0xbb\n");
+        fs::write(&source, &high_only)?;
+        self.assemble(&source, "test.o")?;
+        let image = self.link_objects(&combined, None)?;
+        let regions = load_regions(&image, false, &[])?;
+        assert!(regions.assets.is_none());
+        assert_eq!(regions.high, Some([0xbb; 0xf000].as_slice()));
+
+        // The same ELF must also run on a device without a high resource.
+        // Only the emulator needs the gap and the absent bank mapped.
+        let elf = dir.join("test.elf");
+        super::run(&elf, None, None, false, false, &[])?;
+        let raw = fs::read(elf.with_extension("bin"))?;
+        let package = fs::read(elf.with_extension("fwsc"))?;
+        assert_eq!(&raw[0xed000 - 0x4120..], &[0xff; 0xf000]);
+        assert_eq!(package[0x400 + 20..].len(), regions.app_flash_end());
+        assert_eq!(super::fwsc::application(&package)?.1, regions.app);
+
+        fs::write(&source, format!("{high_only}.byte 1\n"))?;
+        self.assemble(&source, "test.o")?;
+        self.link_objects(&combined, Some("overflow"))?;
 
         fs::write(&source, format!("{ram}.space 1\n"))?;
         self.assemble(&source, "test.o")?;
