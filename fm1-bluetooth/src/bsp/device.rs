@@ -16,15 +16,26 @@ struct Controller {
 
 struct Io<'a> {
     radio: &'a mut hw::Radio,
-    queues: &'a mut Queues,
+    queues: Option<&'a mut Queues>,
     pairing: bool,
+}
+
+// An HCI host owns its own queues and pairing policy. Borrow the same
+// WL82 operations without constructing a MIDI endpoint or its buffers.
+#[cfg(feature = "hci")]
+pub(crate) fn controller_io(radio: &mut hw::Radio) -> impl Radio + '_ {
+    Io {
+        radio,
+        queues: None,
+        pairing: false,
+    }
 }
 
 impl Controller {
     fn with<R>(&mut self, radio: &mut hw::Radio, f: impl FnOnce(Session<'_, Io<'_>>) -> R) -> R {
         let mut io = Io {
             radio,
-            queues: &mut self.queues,
+            queues: Some(&mut self.queues),
             pairing: self.pairing,
         };
         f(self.stack.bind(&mut io))
@@ -167,29 +178,34 @@ impl Radio for Io<'_> {
     }
 
     fn link(&mut self, connected: bool, subscribed: bool, initiating: bool) {
-        self.queues
-            .transition(match (connected, subscribed, initiating) {
-                (false, _, false) => self.queues.idle,
+        if let Some(queues) = &mut self.queues {
+            queues.transition(match (connected, subscribed, initiating) {
+                (false, _, false) => queues.idle,
                 (false, _, true) => Link::Connecting,
                 (true, false, _) => Link::Connected,
                 (true, true, _) => Link::Ready,
             });
+        }
     }
 
     fn midi_peek(&self) -> Option<(u32, u32)> {
-        self.queues.peek()
+        self.queues.as_deref().and_then(Queues::peek)
     }
 
     fn midi_pop(&mut self) {
-        self.queues.pop();
+        if let Some(queues) = &mut self.queues {
+            queues.pop();
+        }
     }
 
     fn midi_in(&mut self, packet: u32, timestamp_ms: u16, last_timestamp_ms: u16) {
-        self.queues.incoming(Received {
-            packet: packet.to_le_bytes(),
-            timestamp_ms,
-            last_timestamp_ms,
-        });
+        if let Some(queues) = &mut self.queues {
+            queues.incoming(Received {
+                packet: packet.to_le_bytes(),
+                timestamp_ms,
+                last_timestamp_ms,
+            });
+        }
     }
 
     fn time_us(&self) -> u32 {

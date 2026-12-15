@@ -1,39 +1,51 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! In-process HCI controller for legacy LE scanning.
+//! In-process HCI controller for legacy scanning and one LE central link.
 //!
-//! Enable `hci` and use [`Controller`] with a `bt-hci` 0.10 host. The radio
-//! can be a physical WL82 (feature `fm1`) or a [`SimulatedRadio`]. Both
-//! use the link layer's bounded report queue. This is an observer only.
-//! Connections, ACL traffic, advertising, and extended scans are unsupported.
-//! The existing MIDI central remains independent of HCI.
+//! Enable `hci` and use [`Controller`] with a `bt-hci` 0.10 host. Both the
+//! WL82 (feature `fm1`) and [`SimulatedRadio`] run the same link layer.
+//! The host owns L2CAP and ATT. This transport supports unencrypted links.
+//! Use the built-in MIDI central for pairing and encrypted MIDI.
 //!
-//! With TrouBLE 0.8, pass the controller to `trouble_host::new`, configure
-//! the random address returned by [`Controller::address`], and run the host
-//! alongside its scanner. Use a 40 ms interval, a 37.5 ms window, an empty
-//! filter accept list, and disabled duplicate filtering. Keep the runner
-//! alive after dropping a scan session so it can disable scanning.
+//! With TrouBLE 0.8, configure the random address from [`Controller::address`]
+//! and run the host alongside its scanner and central. Use a 40 ms scan
+//! interval, a 37.5 ms window, and disabled duplicate filtering. Stop scanning
+//! before connecting to one peer by address. Keep the host runner alive to
+//! process cancellation, disconnection, and packet completions.
 
 mod commands;
+mod events;
 mod reports;
+mod simulated;
+mod state;
 #[cfg(feature = "fm1")]
 mod wl82;
 
 #[cfg(all(test, not(target_os = "none")))]
 mod tests;
 
-use bt_hci::{ControllerToHostPacket, data};
-use core::cell::{Cell, RefCell};
+use bt_hci::{ControllerToHostPacket, data, param::Error as Status};
+use core::cell::Cell;
+#[cfg(feature = "fm1")]
+use core::cell::RefCell;
 use core::fmt;
 use core::future::poll_fn;
-use reports::Reports;
+use events::Buffer;
+pub use simulated::SimulatedRadio;
+use state::{Action, State};
 
 /// Local interface failures. HCI command errors are returned separately.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    /// This controller cannot transport connection data.
+    /// Unsupported transport, packet boundary, or broadcast mode.
     Unsupported,
     /// Another task already has an outstanding HCI read.
     Busy,
+    /// The ACL handle is unknown or the link is closing.
+    Disconnected,
+    /// The ACL payload length is outside the controller's limits.
+    InvalidLength,
+    /// All of the advertised ACL buffers are outstanding.
+    NoCredits,
 }
 
 impl fmt::Display for Error {
@@ -41,6 +53,9 @@ impl fmt::Display for Error {
         f.write_str(match self {
             Self::Unsupported => "unsupported HCI data transport",
             Self::Busy => "HCI read already pending",
+            Self::Disconnected => "no active link for this handle",
+            Self::InvalidLength => "invalid ACL payload length",
+            Self::NoCredits => "no ACL credits available",
         })
     }
 }
@@ -51,57 +66,9 @@ impl embedded_io::Error for Error {
     fn kind(&self) -> embedded_io::ErrorKind {
         match self {
             Self::Unsupported => embedded_io::ErrorKind::Unsupported,
-            Self::Busy => embedded_io::ErrorKind::Other,
-        }
-    }
-}
-
-/// A source of legacy advertising PDUs for testing a host off the board.
-/// Inject reports through this handle while the host owns the controller.
-pub struct SimulatedRadio {
-    reports: RefCell<Reports>,
-    taken: Cell<bool>,
-}
-
-impl fmt::Debug for SimulatedRadio {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SimulatedRadio").finish_non_exhaustive()
-    }
-}
-
-impl Default for SimulatedRadio {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SimulatedRadio {
-    /// Create an idle, unclaimed radio.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            reports: RefCell::new(Reports::new()),
-            taken: Cell::new(false),
-        }
-    }
-
-    /// Whether the host has enabled scanning.
-    #[must_use]
-    pub fn scanning(&self) -> bool {
-        self.reports.borrow().scanning()
-    }
-
-    /// Deliver one radio interrupt. Include the two-byte link header,
-    /// the advertiser address in wire order, and the advertising data.
-    /// The signal strength is an uncalibrated WL82 reading.
-    pub fn advertisement(&self, pdu: &[u8], rssi: u16) {
-        let wake = {
-            let mut reports = self.reports.borrow_mut();
-            reports.advertisement(pdu, rssi);
-            reports.take_waker()
-        };
-        if let Some(waker) = wake {
-            waker.wake();
+            Self::InvalidLength => embedded_io::ErrorKind::InvalidInput,
+            Self::Disconnected => embedded_io::ErrorKind::NotConnected,
+            Self::Busy | Self::NoCredits => embedded_io::ErrorKind::Other,
         }
     }
 }
@@ -109,26 +76,35 @@ impl SimulatedRadio {
 enum Radio<'a> {
     Simulated(&'a SimulatedRadio),
     #[cfg(feature = "fm1")]
-    Wl82(RefCell<fm1::bluetooth::Foreground<Reports>>),
+    Wl82(RefCell<fm1::bluetooth::Foreground<State>>),
 }
 
 impl Radio<'_> {
     // Do not invoke executor callbacks or await with a radio borrow.
-    fn poll<T>(&self, f: impl FnOnce(&mut Reports) -> T) -> T {
+    fn poll<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         match self {
-            Self::Simulated(radio) => f(&mut radio.reports.borrow_mut()),
+            Self::Simulated(radio) => f(&mut radio.state.borrow_mut()),
             #[cfg(feature = "fm1")]
             Self::Wl82(port) => port.borrow_mut().poll(f),
         }
     }
 
-    fn scan(&self, config: Option<Scan>) {
+    // A synchronous cancellation can complete without any more interrupts.
+    // Wake its reader after releasing the foreground and radio borrows.
+    fn run(&self, action: Action) -> Result<(), Status> {
         match self {
-            Self::Simulated(radio) => radio.reports.borrow_mut().configure(config),
+            Self::Simulated(radio) => radio.run(action),
             #[cfg(feature = "fm1")]
-            Self::Wl82(port) => port.borrow_mut().with(|reports, radio| {
-                reports.scan_radio(radio, config);
-            }),
+            Self::Wl82(port) => {
+                let (result, wake) = port.borrow_mut().with(|state, radio| {
+                    let result = state.run(&mut crate::bsp::controller_io(radio), action);
+                    (result, state.take_waker())
+                });
+                if let Some(waker) = wake {
+                    waker.wake();
+                }
+                result
+            }
         }
     }
 }
@@ -142,9 +118,9 @@ struct Scan {
     address: [u8; 6],
 }
 
-/// A scan-only [`bt_hci::controller::Controller`] with one async reader.
+/// A single-link [`bt_hci::controller::Controller`] with one async reader.
 ///
-/// The controller owns the scanner until dropped. The physical radio
+/// The controller owns the radio until dropped. The physical radio
 /// remains reserved until reset. Its executor must accept IRQ wakeups on
 /// CPU0. No task is polled by the controller or the interrupt handler.
 pub struct Controller<'a> {
@@ -166,7 +142,7 @@ impl<'a> Controller<'a> {
     /// Returns `None` if it already has a host.
     #[must_use]
     pub fn simulated(radio: &'a SimulatedRadio) -> Option<Self> {
-        if radio.taken.replace(true) {
+        if !radio.claim() {
             return None;
         }
         // A reproducible random static address for off-board tests only.
@@ -184,7 +160,7 @@ impl<'a> Controller<'a> {
     }
 
     /// Suggested random static address, least significant byte first.
-    /// Set it via LE Set Random Address before active scanning. On hardware
+    /// Set it via LE Set Random Address before initiating or active scanning. On hardware
     /// the BSP generates a fresh address at radio startup.
     #[must_use]
     pub fn address(&self) -> [u8; 6] {
@@ -196,11 +172,7 @@ impl Drop for Controller<'_> {
     fn drop(&mut self) {
         // A hardware Foreground stops its radio in its own destructor.
         match &self.radio {
-            Radio::Simulated(radio) => {
-                let old = radio.reports.replace(Reports::new());
-                radio.taken.set(false);
-                drop(old);
-            }
+            Radio::Simulated(radio) => radio.release(),
             #[cfg(feature = "fm1")]
             Radio::Wl82(_) => {}
         }
@@ -224,10 +196,10 @@ impl Drop for Reader<'_, '_> {
 }
 
 impl bt_hci::controller::Controller for Controller<'_> {
-    type Buffer<'a> = [u8; reports::MAX_EVENT];
+    type Buffer<'a> = Buffer;
 
     fn alloc_buf(&self) -> Result<Self::Buffer<'_>, Error> {
-        Ok([0; reports::MAX_EVENT])
+        Ok([0; events::MAX_PACKET])
     }
 
     async fn read<'a>(
@@ -238,18 +210,18 @@ impl bt_hci::controller::Controller for Controller<'_> {
             return Err(Error::Busy);
         }
         let _reader = Reader(self);
-        let report = poll_fn(|cx| {
+        let packet = poll_fn(|cx| {
             // Check the queue and install the waker with the radio masked
             // in one operation. Waker clone and drop can call user code.
             let mut waker = Some(cx.waker().clone());
-            self.radio.poll(|rx| rx.poll_report(&mut waker))
+            self.radio.poll(|rx| rx.poll_packet(buf, &mut waker))
         })
         .await;
-        Ok(ControllerToHostPacket::Event(report.event(buf)))
+        Ok(packet.borrow(buf))
     }
 
-    async fn write_acl_data(&self, _: &data::AclPacket<'_>) -> Result<(), Error> {
-        Err(Error::Unsupported)
+    async fn write_acl_data(&self, packet: &data::AclPacket<'_>) -> Result<(), Error> {
+        self.radio.poll(|state| state.write(packet))
     }
 
     async fn write_sync_data(&self, _: &data::SyncPacket<'_>) -> Result<(), Error> {

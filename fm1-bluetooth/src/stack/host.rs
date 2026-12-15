@@ -235,6 +235,8 @@ impl<R: crate::Radio> Host<R> for MidiHost {
             Event::Data { payload, start } => session.ble_host_rx(payload, start),
             Event::Encryption(Ok(())) => session.ble_host_encrypted(),
             Event::Encryption(Err(reason)) => session.ble_host_enc_failed(reason),
+            #[cfg(feature = "hci")]
+            Event::AclCompleted => {}
             Event::ConnectionEventEnd => {
                 session.ble_central_event();
                 session.ble_att_event();

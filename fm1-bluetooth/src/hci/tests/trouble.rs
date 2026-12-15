@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! Drive the actual TrouBLE runner and scanner against the simulated radio.
+//! Drive the TrouBLE runner, scanner, and GATT client against the simulated radio.
 
 use crate::hci::{Controller, SimulatedRadio};
 use crate::midi::MIDI_SERVICE;
 use alloc::{sync::Arc, task::Wake};
-use bt_hci::param::{Error as HciError, LeAdvEventKind};
+use bt_hci::param::{Error as HciError, LeAdvEventKind, Status};
 use core::cell::Cell;
-use core::pin::pin;
+use core::pin::{Pin, pin};
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::{Context, Poll, Waker};
 use embassy_time::Duration;
 use trouble_host::prelude::{
-    AddrKind, Address, BleHostError, DefaultPacketPool, Error, EventHandler, HostResources,
-    LeAdvReportsIter, ScanConfig, Scanner,
+    AddrKind, Address, BleHostError, ConnectConfig, ConnectionEvent, DefaultPacketPool, Error,
+    EventHandler, GattClient, HostResources, LeAdvReportsIter, RequestedConnParams, ScanConfig,
+    Scanner,
 };
 
-// The scanner links against Embassy time even when no timeout is requested.
-// Stop each scan explicitly so this test never needs to advance the clock.
+// The GATT client arms a transaction timeout. Keep Embassy time frozen
+// and drive completion with packets. Link supervision uses the radio clock.
 struct Clock;
 
 impl embassy_time_driver::Driver for Clock {
@@ -24,9 +25,7 @@ impl embassy_time_driver::Driver for Clock {
         0
     }
 
-    fn schedule_wake(&self, _at: u64, _waker: &Waker) {
-        unreachable!("scan must not depend on a timer");
-    }
+    fn schedule_wake(&self, _at: u64, _waker: &Waker) {}
 }
 
 embassy_time_driver::time_driver_impl!(static CLOCK: Clock = Clock);
@@ -70,6 +69,26 @@ impl Wake for Notification {
     }
 }
 
+// Check for wakeups before driving the runner manually. Polling a task
+// unconditionally can conceal a lost notification from a radio interrupt.
+fn driver<'a, F: Future>(
+    mut run: Pin<&'a mut F>,
+    notification: &'a Arc<Notification>,
+) -> impl FnMut() + 'a
+where
+    F::Output: core::fmt::Debug,
+{
+    let waker = Waker::from(Arc::clone(notification));
+    move || {
+        let result = run.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(
+            result.is_pending(),
+            "runner exited unexpectedly: {result:?}"
+        );
+        notification.0.store(false, Ordering::Relaxed);
+    }
+}
+
 #[test]
 fn discover_stop_and_restart() {
     let radio = SimulatedRadio::new();
@@ -81,20 +100,11 @@ fn discover_stop_and_restart() {
         .build();
 
     // The runner performs reset and host initialization on its first poll.
-    // Use a real waker so polling by hand cannot conceal a lost notification.
     let reports = Reports::default();
     let mut runner = stack.runner();
-    let mut run = pin!(runner.run_with_handler(&reports));
     let notification = Arc::new(Notification::default());
-    let waker = Waker::from(Arc::clone(&notification));
-    let mut drive = || {
-        let result = run.as_mut().poll(&mut Context::from_waker(&waker));
-        assert!(
-            result.is_pending(),
-            "runner exited unexpectedly: {result:?}"
-        );
-        notification.0.store(false, Ordering::Relaxed);
-    };
+    let run = pin!(runner.run_with_handler(&reports));
+    let mut drive = driver(run, &notification);
     drive();
     assert!(!radio.scanning());
 
@@ -167,4 +177,140 @@ fn discover_stop_and_restart() {
     drive();
     assert!(stop.as_mut().poll(&mut cx).is_ready());
     assert!(!radio.scanning());
+}
+
+#[derive(Default)]
+struct Completions(Cell<usize>);
+
+impl EventHandler for Completions {
+    fn on_packets_completed(&self, count: usize) {
+        self.0.set(self.0.get().saturating_add(count));
+    }
+}
+
+#[test]
+fn cancel_connect_exchange_mtu_and_reconnect() {
+    let radio = SimulatedRadio::new();
+    let controller = Controller::simulated(&radio).expect("idle simulated radio");
+    let address = Address::random(controller.address());
+    let mut resources = HostResources::<DefaultPacketPool, 1, 1, 0, 0>::new();
+    let stack = trouble_host::new(controller, &mut resources)
+        .set_random_address(address)
+        .build();
+    let mut central = stack.central();
+    let peer = Address::random(ADV[2..8].try_into().expect("advertiser address"));
+    let config = ConnectConfig {
+        scan_config: ScanConfig {
+            filter_accept_list: &[peer],
+            interval: Duration::from_millis(40),
+            window: Duration::from_micros(37_500),
+            ..ScanConfig::default()
+        },
+        connect_params: RequestedConnParams {
+            min_connection_interval: Duration::from_micros(11_250),
+            max_connection_interval: Duration::from_micros(11_250),
+            supervision_timeout: Duration::from_secs(2),
+            ..RequestedConnParams::default()
+        },
+    };
+
+    let completed = Completions::default();
+    let mut runner = stack.runner();
+    let notification = Arc::new(Notification::default());
+    let run = pin!(runner.run_with_handler(&completed));
+    let mut drive = driver(run, &notification);
+    let mut cx = Context::from_waker(Waker::noop());
+    drive();
+
+    // Dropping connect queues a cancellation. The runner issues the HCI
+    // command and consumes its completion before the next attempt.
+    {
+        let mut attempt = pin!(central.connect(&config));
+        assert!(attempt.as_mut().poll(&mut cx).is_pending());
+        assert!(radio.connection_request().is_some());
+    }
+    drive();
+    assert!(radio.connection_request().is_none());
+    radio.central_connected(); // Late interrupt for the cancelled attempt.
+    drive();
+    assert!(stack.connections().next().is_none());
+
+    // Reuse the single host slot with a different peer MTU the second time.
+    for (mtu, reason) in [
+        (64, Status::REMOTE_USER_TERMINATED_CONN),
+        (96, Status::CONN_TIMEOUT),
+    ] {
+        let mut attempt = pin!(central.connect(&config));
+        assert!(attempt.as_mut().poll(&mut cx).is_pending());
+        let request = radio.connection_request().expect("CONNECT_IND");
+        assert_eq!(&request[2..8], address.addr.raw());
+        assert_eq!(&request[8..14], peer.addr.raw());
+        assert_eq!(&request[24..30], &[9, 0, 0, 0, 200, 0]);
+        radio.central_connected();
+        radio.receive(&[1, 0]);
+        radio.event_end(0, true, 11_250);
+        assert!(notification.0.load(Ordering::Relaxed));
+        drive();
+        let Poll::Ready(result) = attempt.as_mut().poll(&mut cx) else {
+            unreachable!("missing LE Connection Complete");
+        };
+        let conn = result.expect("direct connection");
+        assert_eq!(conn.peer_address(), peer);
+        assert_eq!(conn.params().conn_interval, Duration::from_micros(11_250));
+        assert_eq!(conn.params().supervision_timeout, Duration::from_secs(2));
+        assert_eq!(conn.att_mtu(), 23);
+
+        // An LL_VERSION_IND has priority over the client's queued data.
+        // Acknowledging control traffic must not give the host a credit.
+        let mut client = pin!(GattClient::<_, _, 0>::new(&stack, &conn));
+        assert!(client.as_mut().poll(&mut cx).is_pending());
+        drive();
+        let mut packet = [0; 257];
+        assert_eq!(radio.transmit(&mut packet), 8);
+        assert_eq!((packet[0] & 3, packet[2]), (3, 0x0c));
+        radio.tx_acked();
+        drive();
+        assert_eq!(completed.0.get(), 0);
+
+        // The 251-byte host buffer includes the four-byte L2CAP header.
+        // Expect one header, the ATT request opcode, and a 247-byte MTU.
+        assert_eq!(radio.transmit(&mut packet), 9);
+        assert_eq!(packet[0] & 3, 2);
+        assert_eq!(&packet[1..9], &[7, 3, 0, 4, 0, 2, 247, 0]);
+        drive();
+        assert_eq!(completed.0.get(), 0);
+        radio.tx_acked();
+        assert!(notification.0.load(Ordering::Relaxed));
+        drive();
+        assert_eq!(completed.0.take(), 1);
+
+        // Split the ATT response between its opcode and its MTU.
+        // The host must not complete the transaction on a partial value.
+        radio.receive(&[2, 5, 3, 0, 4, 0, 3]);
+        assert!(notification.0.load(Ordering::Relaxed));
+        drive();
+        assert!(client.as_mut().poll(&mut cx).is_pending());
+        radio.receive(&[1, 2, mtu, 0]);
+        assert!(notification.0.load(Ordering::Relaxed));
+        drive();
+        assert!(matches!(client.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
+        assert_eq!(conn.att_mtu(), u16::from(mtu));
+
+        if reason == Status::CONN_TIMEOUT {
+            radio.event_end(1, false, 2_000_001);
+        } else {
+            radio.receive(&[3, 2, 2, 0x13]);
+            radio.event_end(1, true, 11_250);
+        }
+        assert!(notification.0.load(Ordering::Relaxed));
+        drive();
+        assert!(!conn.is_connected());
+        let Poll::Ready(ConnectionEvent::Disconnected { reason: reported }) =
+            pin!(conn.next()).poll(&mut cx)
+        else {
+            unreachable!("missing Disconnection Complete");
+        };
+        assert_eq!(reported, reason);
+        assert_eq!(completed.0.get(), 0);
+    }
 }

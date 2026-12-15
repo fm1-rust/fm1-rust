@@ -1,8 +1,10 @@
-# FM-1 TrouBLE scan monitor
+# FM-1 TrouBLE scan and connection monitor
 
 Exercise the WL82 through the in-process [HCI controller](../../fm1-bluetooth/src/hci.rs)
 and the published [TrouBLE host](https://docs.rs/trouble-host/0.8.0/).
-This is a scanner. For pairing, encryption, and MIDI traffic, use the
+The default build tests scanning. The `connect` feature also tests an
+open connection to the DJControl Mix Ultra, an ATT MTU exchange, and
+HCI transmit credits. For pairing, encryption, and MIDI traffic, use the
 [Hercules monitor](../ble-hercules/README.md).
 
 ## Build
@@ -13,7 +15,7 @@ The app-only image is `tools/ble-scan/target/firmware/ble-scan.fwsc`.
 For the report parser tests, use a regular host toolchain and run
 `cargo test --locked --manifest-path tools/ble-scan/Cargo.toml`.
 
-## On the FM-1
+## Default scanner on the FM-1
 
 1. Save the app you want to restore. Install the scanner with M-Flasher.
 2. Disconnect the DJControl Mix Ultra from USB and other Bluetooth hosts.
@@ -31,12 +33,42 @@ For the report parser tests, use a regular host toolchain and run
    until you switch it back on. Hold PLAY for two seconds to return to
    M-Flasher.
 
+## Test a connection
+
+Run `./tools/ble-scan/build.sh --features connect` and install the
+resulting `ble-scan.fwsc` with M-Flasher. Disconnect the Hercules from
+USB and other Bluetooth hosts.
+
+1. Check for `HCI CONNECT` on the FM-1. Turn on the Hercules after
+   `SCANNING` appears. The monitor selects it by name, stops scanning,
+   and connects to the address and address type from the report.
+2. Look for `ACL OK`, an ATT MTU above 23, and `TX DONE` of at least
+   one. TrouBLE proposes an MTU of 247 bytes. Each `TX DONE` counts a
+   host packet reported in an HCI Number Of Completed Packets event.
+   Moving controls has no effect here. This build stops before service
+   discovery and subscription.
+3. Tap PLAY after `ACL OK`. The FM-1 requests a disconnect and waits
+   for confirmation. Expect `LOCAL STOP`, then a new scan and another
+   `ACL OK` when the Hercules advertises again.
+4. Power off the Hercules. Expect `LINK LOST` followed by `SCANNING`
+   in the next round. Switch the Hercules back on and verify that the
+   MTU and transmit count return. Hold PLAY for two seconds to return
+   to M-Flasher.
+
+`MTU DEFAULT` is inconclusive. TrouBLE 0.8 completes client setup for
+both a valid MTU response and an ATT error. An MTU of 23 alone cannot
+distinguish these cases. `NO TX CREDIT` means the host completed client
+setup without seeing a returned transmit credit before the deadline.
+The monitor allows five seconds to connect and four seconds for the MTU
+exchange and credit. It retries after a timeout or a lost link.
+
 ## Implementation
 
 The host uses a fresh random static address from the BSP. Legacy active
-scanning uses a 37.5 ms window every 40 ms. There is no accept list or
-duplicate filtering. The foreground loop polls the host runner and the
-scan session on CPU0. It tracks up to eight MIDI source addresses per
+scanning uses a 37.5 ms window every 40 ms without duplicate filtering.
+TrouBLE connects directly to a single peer, so neither mode needs a
+controller accept list. The foreground loop polls the same host runner
+on CPU0 across rounds. It tracks up to eight MIDI source addresses per
 round to associate a service list with a later scan response.
 
 The [application runtime](src/runtime.rs) extends the BSP's wrapping

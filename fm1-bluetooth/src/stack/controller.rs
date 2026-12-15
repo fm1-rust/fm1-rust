@@ -9,15 +9,21 @@
 use super::{initiator, link, scan};
 use crate::Radio;
 
+// Four outstanding ACL packets fit in the same 1 KiB ring used by MIDI.
+#[cfg(feature = "hci")]
+pub(crate) const ACL_COUNT: u8 = 4;
+#[cfg(feature = "hci")]
+pub(crate) const ACL_SIZE: u16 = 251;
+
 /// A single radio link. The host owns MIDI, L2CAP reassembly, and pairing policy.
-pub(super) struct Controller {
+pub(crate) struct Controller {
     pub(super) link: link::LinkState,
     pub(super) initiator: initiator::InitiatorState,
-    pub(super) scan: scan::ScanQueue,
+    pub(crate) scan: scan::ScanQueue,
 }
 
 impl Controller {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             link: link::EMPTY,
             initiator: initiator::INITIAL,
@@ -25,7 +31,7 @@ impl Controller {
         }
     }
 
-    pub(super) fn bind<'a, R: Radio, H: Host<R>>(
+    pub(crate) fn bind<'a, R: Radio, H: Host<R>>(
         &'a mut self,
         radio: &'a mut R,
         host: &'a mut H,
@@ -37,7 +43,7 @@ impl Controller {
         }
     }
 
-    pub(super) fn initiating(&self) -> bool {
+    pub(crate) fn initiating(&self) -> bool {
         self.link.state == link::State::Initiating
     }
 
@@ -53,17 +59,23 @@ impl Controller {
 /// A data event is one link fragment. A start begins with the L2CAP header.
 /// A continuation belongs to the previous start, even across control PDUs.
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-pub(super) enum Event<'a> {
+pub(crate) enum Event<'a> {
     Connected,
     Disconnected(u8),
-    Data { start: bool, payload: &'a [u8] },
+    Data {
+        start: bool,
+        payload: &'a [u8],
+    },
+    /// The peer acknowledged the last link fragment of one host packet.
+    #[cfg(feature = "hci")]
+    AclCompleted,
     Encryption(Result<(), u8>),
     ConnectionEventEnd,
 }
 
 /// Synchronous callbacks at radio interrupt priority. The host owns the
 /// policy for returning to scanning or advertising after disconnection.
-pub(super) trait Host<R: Radio> {
+pub(crate) trait Host<R: Radio> {
     fn event(&mut self, controller: &mut Controller, radio: &mut R, event: Event<'_>);
 
     /// The peripheral needs a key before it can finish the encryption
@@ -74,7 +86,7 @@ pub(super) trait Host<R: Radio> {
 }
 
 /// A short-lived borrow for processing one command or radio callback.
-pub(super) struct Bound<'a, R, H> {
+pub(crate) struct Bound<'a, R, H> {
     pub(super) state: &'a mut Controller,
     pub(super) radio: &'a mut R,
     pub(super) host: &'a mut H,
@@ -152,5 +164,54 @@ mod tests {
 
         assert!(host.0.is_empty());
         assert_eq!(controller.link.state, link::State::Off);
+    }
+
+    #[cfg(feature = "hci")]
+    #[test]
+    fn acl_credits_follow_packet_boundaries_across_interleaved_control() {
+        let mut host = Expect(&[Event::Connected, Event::AclCompleted, Event::AclCompleted]);
+        let mut controller = Controller::new();
+        let mut radio = SimRadio::new();
+        let mut driver = controller.bind(&mut radio, &mut host);
+        driver.initialize(&Peer::ADDR, 1);
+        assert!(!driver.initiate_with(&Peer::REMOTE, true, 64, 60, 5, 200));
+        assert!(driver.initiate_with(&Peer::REMOTE, true, 64, 60, 18, 250));
+        driver.central_connected();
+        assert_eq!(driver.state.interval(), 18);
+        assert_eq!(driver.state.timeout(), 250);
+        assert!(!driver.state.established());
+        driver.receive(&[1, 0], &mut [0; 251]);
+        assert!(driver.state.established());
+
+        // One 52-octet L2CAP payload in two 28-octet ACL packets. The
+        // default link limit of 27 splits each packet once more.
+        let mut first = [0x55; 28];
+        first[..4].copy_from_slice(&[52, 0, 4, 0]);
+        assert!(driver.state.send_acl(true, &first));
+        assert!(driver.state.send_acl(false, &[0x66; 28]));
+
+        let mut pdu = [0; 257];
+        assert_eq!(driver.transmit(&mut pdu), 29);
+        assert_eq!(&pdu[..6], &[0x12, 27, 52, 0, 4, 0]);
+        driver.receive(&[3, 1, 0x12], &mut [0; 251]); // LL_PING_REQ
+        assert_eq!(driver.transmit(&mut pdu), 3);
+        assert_eq!(&pdu[..3], &[0x13, 1, 0x13]); // LL_PING_RSP
+        driver.tx_acked();
+        assert_eq!(driver.transmit(&mut pdu), 3);
+        assert_eq!(&pdu[..3], &[0x11, 1, 0x55]);
+        driver.tx_acked();
+        assert_eq!(driver.host.0.len(), 2);
+
+        assert_eq!(driver.transmit(&mut pdu), 29);
+        assert_eq!(&pdu[..3], &[0x11, 27, 0x66]);
+        driver.tx_acked(); // Last fragment of the first ACL packet.
+        assert_eq!(driver.host.0.len(), 1);
+        assert_eq!(driver.transmit(&mut pdu), 3);
+        assert_eq!(&pdu[..3], &[1, 1, 0x66]);
+        driver.tx_acked();
+        assert_eq!(driver.host.0.len(), 1);
+        driver.tx_acked(); // Last fragment of the second ACL packet.
+        driver.tx_acked(); // No outstanding packets.
+        assert!(host.0.is_empty());
     }
 }
