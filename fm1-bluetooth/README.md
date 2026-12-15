@@ -104,6 +104,30 @@ runner through discovery, cancellation, ATT MTU exchange, and reconnect.
 The [monitor](../tools/ble-scan/README.md) exercises the same controller
 on the board. Build it with `--features connect` for the ATT test.
 
+## Receiving MIDI with TrouBLE
+
+The optional `trouble` feature enables `hci` and a
+[BLE-MIDI client](src/midi/trouble.rs) for TrouBLE 0.8. It also works
+with `default-features = false`. The application selects the peer.
+
+After connecting, create a `GattClient` and poll its `task()` alongside
+`midi::trouble::subscribe(&client)`. The client looks up the MIDI service
+by UUID. If the peer rejects that procedure as unsupported, discovery
+enumerates primary services, so size the service cache accordingly.
+Subscription returns after the server acknowledges the notification
+configuration write.
+
+Keep polling the GATT task and host runner while calling
+`notifications.next(|event| ...).await` in a loop. Each call consumes
+one notification and delivers zero or more timestamped `Received` events.
+The return value indicates whether the BLE-MIDI header was valid. On
+disconnect, drop the listener and client and rediscover on the next link.
+
+The [MIDI input monitor](../tools/ble-scan/src/midi.rs) shows how to
+handle a silent controller, a lost link, and ATT errors. This path
+receives MIDI on an open connection. The built-in MIDI host still
+provides pairing, transmission, and peripheral operation.
+
 ## Protocol stack
 
 Set `default-features = false` on the `fm1-bluetooth` dependency to use the

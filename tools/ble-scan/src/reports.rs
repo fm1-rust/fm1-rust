@@ -29,6 +29,8 @@ pub struct Round {
     pub completed: usize,
     #[cfg(feature = "connect")]
     pub disconnect: bool,
+    #[cfg(feature = "midi")]
+    pub input: crate::midi::Input,
     midi_sources: HistoryBuf<Address, 8>,
 }
 

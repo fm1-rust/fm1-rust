@@ -1,32 +1,45 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Connect through TrouBLE and check both directions of the HCI ACL path.
 
-use super::{Controller, DefaultPacketPool, Reports, Scanner, Status, Timer, scan_config};
+use super::{Controller, DefaultPacketPool, Host, Reports, Scanner, Status, Timer, scan_config};
 use bt_hci::cmd::le::LeCreateConnCancel;
 use core::cell::Cell;
 use core::pin::pin;
 use embassy_time::{Duration, with_timeout};
 use fm1::display::graphics::embedded_graphics::{pixelcolor::Rgb565, prelude::RgbColor};
+use static_cell::StaticCell;
 use trouble_host::prelude::{
-    ConnectConfig, Connection, ConnectionEvent, GattClient, RequestedConnParams, Stack,
+    ConnectConfig, Connection, ConnectionEvent, GattClient, RequestedConnParams,
 };
 
-type Host<'a> = Stack<'a, Controller<'static>, DefaultPacketPool>;
+// Allow room for other primary services when the peer needs enumeration.
+const SERVICES: usize = if cfg!(feature = "midi") { 8 } else { 0 };
+pub(super) type Client = GattClient<'static, Controller<'static>, DefaultPacketPool, SERVICES>;
 
 pub(super) async fn monitor(
-    stack: &Host<'_>,
+    stack: &'static Host,
     reports: &Reports,
     status: &Cell<Status>,
 ) -> &'static str {
+    // Keep the client and its notification queue out of the foreground
+    // stack. Its connection reference must be released before each retry.
+    static CLIENT: StaticCell<Option<Client>> = StaticCell::new();
+    let slot = CLIENT.init(None);
     loop {
-        status.set(attempt(stack, reports, status).await);
+        status.set(attempt(slot, stack, reports, status).await);
+        *slot = None;
         // Keep polling the same host runner while it handles cancellation
         // or disconnect. Leave the result visible before rediscovery.
         Timer::after_secs(1).await;
     }
 }
 
-async fn attempt(stack: &Host<'_>, reports: &Reports, status: &Cell<Status>) -> Status {
+async fn attempt(
+    slot: &mut Option<Client>,
+    stack: &'static Host,
+    reports: &Reports,
+    status: &Cell<Status>,
+) -> Status {
     let mut central = stack.central();
     reports.restart();
     let Ok(session) = Scanner::new(&mut central).scan(&scan_config(&[])).await else {
@@ -70,49 +83,10 @@ async fn attempt(stack: &Host<'_>, reports: &Reports, status: &Cell<Status>) -> 
     };
 
     status.set(("MTU WAIT", Rgb565::YELLOW));
-    let probe = with_timeout(Duration::from_secs(4), async {
-        // GattClient::new runs the ATT exchange before any service discovery.
-        // Wait separately for the controller to return a transmit credit.
-        GattClient::<_, _, 0>::new(stack, &connection).await?;
-        reports.0.borrow_mut().mtu = Some(connection.att_mtu());
-        while connection.is_connected() && reports.0.borrow().completed == 0 {
-            Timer::after_millis(10).await;
-        }
-        Ok::<_, trouble_host::BleHostError<_>>(())
-    })
-    .await;
+    let result = connected(slot, stack, &connection, reports, status).await;
     if !connection.is_connected() {
         return ("LINK LOST", Rgb565::YELLOW);
     }
-    let result = match probe {
-        Ok(Ok(())) => {
-            // TrouBLE also completes the exchange on ATT Error Response.
-            // Only a negotiated MTU above the default 23 proves success.
-            status.set(if connection.att_mtu() > 23 {
-                ("ACL OK", Rgb565::GREEN)
-            } else {
-                ("MTU DEFAULT", Rgb565::YELLOW)
-            });
-            // A tap during discovery must not close a newly established
-            // connection. Check for a fresh tap at least every 50 ms.
-            reports.0.borrow_mut().disconnect = false;
-            while connection.is_connected() && !reports.0.borrow().disconnect {
-                if let Ok(ConnectionEvent::RequestConnectionParams(request)) =
-                    with_timeout(Duration::from_millis(50), connection.next()).await
-                {
-                    // Keep this probe at the initial connection parameters.
-                    let _ = request.reject(stack).await;
-                }
-            }
-            if !connection.is_connected() {
-                return ("LINK LOST", Rgb565::YELLOW);
-            }
-            ("LOCAL STOP", Rgb565::YELLOW)
-        }
-        Ok(Err(_)) => ("MTU FAILED", Rgb565::RED),
-        Err(_) if reports.0.borrow().mtu.is_some() => ("NO TX CREDIT", Rgb565::RED),
-        Err(_) => ("MTU TIMEOUT", Rgb565::RED),
-    };
     status.set(("DISCONNECTING", Rgb565::YELLOW));
     connection.disconnect();
     match with_timeout(Duration::from_secs(3), until_disconnected(&connection)).await {
@@ -121,9 +95,80 @@ async fn attempt(stack: &Host<'_>, reports: &Reports, status: &Cell<Status>) -> 
     }
 }
 
+async fn wait_for_stop(
+    stack: &'static Host,
+    connection: &Connection<'_, DefaultPacketPool>,
+    reports: &Reports,
+) -> Status {
+    // A silent controller must still respond to PLAY. Check for a fresh
+    // tap every 50 ms while servicing connection events.
+    while connection.is_connected() && !reports.0.borrow().disconnect {
+        if let Ok(ConnectionEvent::RequestConnectionParams(request)) =
+            with_timeout(Duration::from_millis(50), connection.next()).await
+        {
+            let _ = request.reject(stack).await;
+        }
+    }
+    ("LOCAL STOP", Rgb565::YELLOW)
+}
+
 async fn until_disconnected(connection: &Connection<'_, DefaultPacketPool>) {
     while !matches!(
         connection.next().await,
         ConnectionEvent::Disconnected { .. }
     ) {}
+}
+
+async fn connected(
+    slot: &mut Option<Client>,
+    stack: &'static Host,
+    connection: &Connection<'static, DefaultPacketPool>,
+    reports: &Reports,
+    status: &Cell<Status>,
+) -> Status {
+    // Pass only a reference through the timeout. Moving the whole GATT
+    // client through this future can exhaust the 8 KiB foreground stack.
+    let probe = with_timeout(Duration::from_secs(4), async {
+        let client = slot.insert(Client::new(stack, connection).await?);
+        reports.0.borrow_mut().mtu = Some(connection.att_mtu());
+        while connection.is_connected() && reports.0.borrow().completed == 0 {
+            Timer::after_millis(10).await;
+        }
+        Ok::<_, trouble_host::BleHostError<_>>(client)
+    })
+    .await;
+    let _client = match probe {
+        Ok(Ok(client)) => client,
+        Ok(Err(_)) => return ("MTU FAILED", Rgb565::RED),
+        Err(_) if reports.0.borrow().mtu.is_some() => return ("NO TX CREDIT", Rgb565::RED),
+        Err(_) => return ("MTU TIMEOUT", Rgb565::RED),
+    };
+    reports.0.borrow_mut().disconnect = false;
+    let stop = wait_for_stop(stack, connection, reports);
+    #[cfg(feature = "midi")]
+    {
+        use embassy_futures::select::{Either3, select3};
+        status.set(("DISCOVERING", Rgb565::YELLOW));
+        match select3(
+            _client.task(),
+            stop,
+            super::midi::receive(_client, reports, status),
+        )
+        .await
+        {
+            Either3::First(_) => ("GATT STOPPED", Rgb565::RED),
+            Either3::Second(result) | Either3::Third(result) => result,
+        }
+    }
+    #[cfg(not(feature = "midi"))]
+    {
+        // TrouBLE also completes the exchange on ATT Error Response.
+        // Only a negotiated MTU above the default 23 proves success.
+        status.set(if connection.att_mtu() > 23 {
+            ("ACL OK", Rgb565::GREEN)
+        } else {
+            ("MTU DEFAULT", Rgb565::YELLOW)
+        });
+        stop.await
+    }
 }

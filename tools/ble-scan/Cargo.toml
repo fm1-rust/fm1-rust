@@ -10,9 +10,16 @@ publish = false
 
 [features]
 connect = ["trouble-host/gatt", "trouble-host/default-packet-pool-mtu-251"]
+midi = [
+    "connect",
+    "dep:embassy-futures",
+    "fm1-bluetooth/trouble",
+    "trouble-host/gatt-client-notification-queue-size-4",
+]
 
 [dependencies]
 bt-hci = { version = "0.10.1", default-features = false }
+embassy-futures = { version = "0.1.2", optional = true }
 embassy-time = { version = "0.5.2", default-features = false }
 fm1 = { path = "../../fm1", features = ["embedded-graphics"] }
 fm1-bluetooth = { path = "../../fm1-bluetooth", features = ["hci"] }
@@ -22,8 +29,8 @@ trouble-host = { version = "0.8.0", default-features = false, features = [
     "central",
     "scan",
     "default-packet-pool",
-    "default-packet-pool-size-4",
-    "l2cap-rx-queue-size-2",
+    "default-packet-pool-size-8",
+    "l2cap-rx-queue-size-4",
     "l2cap-tx-queue-size-2",
 ] }
 

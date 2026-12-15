@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! Exercise TrouBLE's scanner, or connect and verify the HCI data path.
+//! Exercise TrouBLE's scanner, HCI data path, or BLE-MIDI input.
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
 #[cfg(feature = "connect")]
 mod connect;
+#[cfg(feature = "midi")]
+mod midi;
 mod reports;
 #[cfg(target_os = "none")]
 mod runtime;
@@ -41,7 +43,9 @@ entry!(run);
 
 // Keep the host's connection and channel storage off the 8 KiB user stack.
 type Resources = HostResources<DefaultPacketPool, 1, 1, 0, 0>;
+type Host = trouble_host::Stack<'static, Controller<'static>, DefaultPacketPool>;
 static RESOURCES: StaticCell<Resources> = StaticCell::new();
+static STACK: StaticCell<Host> = StaticCell::new();
 
 type Status = (&'static str, Rgb565);
 
@@ -65,7 +69,9 @@ fn run(mut board: Board) -> ! {
         .expect("LCD");
     lcd.clear(Rgb565::BLACK).expect("clear LCD");
     line(&mut lcd, 10, "FM-1  /  TrouBLE HOST", Rgb565::MAGENTA);
-    let mode = if cfg!(feature = "connect") {
+    let mode = if cfg!(feature = "midi") {
+        "MIDI INPUT / OPEN LINK"
+    } else if cfg!(feature = "connect") {
         "WL82  /  HCI CONNECT"
     } else {
         "WL82  /  HCI SCAN"
@@ -98,15 +104,17 @@ fn run(mut board: Board) -> ! {
     };
 
     let address = Address::random(controller.address());
-    let stack = trouble_host::new(controller, RESOURCES.init_with(Resources::new))
-        .set_random_address(address)
-        .build();
+    let stack = STACK.init_with(|| {
+        trouble_host::new(controller, RESOURCES.init_with(Resources::new))
+            .set_random_address(address)
+            .build()
+    });
     let mut runner = stack.runner();
     let reports = Reports::default();
     let status = Cell::new(("STARTING HOST", Rgb565::CYAN));
     let mut host = pin!(runner.run_with_handler(&reports));
     #[cfg(feature = "connect")]
-    let mut monitor = pin!(connect::monitor(&stack, &reports, &status));
+    let mut monitor = pin!(connect::monitor(stack, &reports, &status));
     #[cfg(not(feature = "connect"))]
     let mut monitor = pin!(async {
         let mut central = stack.central();
@@ -230,6 +238,11 @@ fn draw(lcd: &mut MipidsiDisplay, round: &Round, (status, color): Status) {
     let mut text = String::<48>::new();
     let _ = write!(text, "{status:<13} ROUND {}", round.number);
     line(lcd, 62, &text, color);
+    #[cfg(feature = "midi")]
+    if round.mtu.is_some() {
+        midi::draw(lcd, round);
+        return;
+    }
     text.clear();
     let (adv, rsp) = round.counts();
     let _ = write!(text, "ADV {adv:<10}RSP {rsp}");
