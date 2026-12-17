@@ -9,7 +9,7 @@
 <device schemaVersion="1.3">
   <name>WL82</name>
   <version>0.1</version>
-  <description>JieLi AC791N Bluetooth baseband and random number source</description>
+  <description>JieLi AC791N peripheral register map</description>
   <addressUnitBits>8</addressUnitBits>
   <width>32</width>
   <size>32</size>
@@ -18,6 +18,14 @@
       <name>BASEBAND</name>
       <description>Bluetooth LE baseband</description>
       <baseAddress>0x28000</baseAddress>
+      <interrupt>
+        <name>BLE_EVENT</name>
+        <value>45</value>
+      </interrupt>
+      <interrupt>
+        <name>BLE_RX</name>
+        <value>29</value>
+      </interrupt>
       <registers>
         <register>
           <name>CON</name>
@@ -180,6 +188,501 @@
           <description>Second random word</description>
           <addressOffset>0x04</addressOffset>
           <access>read-only</access>
+        </register>
+      </registers>
+    </peripheral>
+    <!-- WL82.h defines six JL_TIMER blocks. IRQ values come from hwi.h. -->
+    <peripheral>
+      <name>TIMER0</name>
+      <description>Timer 0</description>
+      <baseAddress>0x10400</baseAddress>
+      <interrupt>
+        <name>TIMER0</name>
+        <value>4</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>CON</name>
+          <description>Timer control and status</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-write</access>
+          <fields>
+            <field>
+              <name>PRESCALE</name>
+              <description>Clock divider selector in the WL82 timer encoding</description>
+              <bitOffset>4</bitOffset>
+              <bitWidth>4</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>CLEAR_PENDING</name>
+              <description>Write one to clear the pending interrupt</description>
+              <bitOffset>14</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>write-only</access>
+            </field>
+            <field>
+              <name>PENDING</name>
+              <description>Timer interrupt pending</description>
+              <bitOffset>15</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>CNT</name>
+          <description>Counter</description>
+          <addressOffset>0x04</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>PRD</name>
+          <description>Period</description>
+          <addressOffset>0x08</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>PWM</name>
+          <description>Pulse width modulation</description>
+          <addressOffset>0x0c</addressOffset>
+          <access>read-write</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="TIMER0">
+      <name>TIMER1</name>
+      <description>Timer 1</description>
+      <baseAddress>0x10500</baseAddress>
+      <interrupt>
+        <name>TIMER1</name>
+        <value>5</value>
+      </interrupt>
+    </peripheral>
+    <peripheral derivedFrom="TIMER0">
+      <name>TIMER2</name>
+      <description>Timer 2</description>
+      <baseAddress>0x10600</baseAddress>
+      <interrupt>
+        <name>TIMER2</name>
+        <value>6</value>
+      </interrupt>
+    </peripheral>
+    <peripheral derivedFrom="TIMER0">
+      <name>TIMER3</name>
+      <description>Timer 3</description>
+      <baseAddress>0x10700</baseAddress>
+      <interrupt>
+        <name>TIMER3</name>
+        <value>7</value>
+      </interrupt>
+    </peripheral>
+    <peripheral derivedFrom="TIMER0">
+      <name>TIMER4</name>
+      <description>Timer 4</description>
+      <baseAddress>0x10800</baseAddress>
+      <interrupt>
+        <name>TIMER4</name>
+        <value>62</value>
+      </interrupt>
+    </peripheral>
+    <peripheral derivedFrom="TIMER0">
+      <name>TIMER5</name>
+      <description>Timer 5</description>
+      <baseAddress>0x10900</baseAddress>
+      <interrupt>
+        <name>TIMER5</name>
+        <value>63</value>
+      </interrupt>
+    </peripheral>
+    <!-- WL82.h defines eight instances of JL_PORT_FLASH_TypeDef. -->
+    <peripheral>
+      <name>PA</name>
+      <description>GPIO port A</description>
+      <baseAddress>0x50000</baseAddress>
+      <registers>
+        <register>
+          <name>OUT</name>
+          <description>Output data</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>IN</name>
+          <description>Input levels</description>
+          <addressOffset>0x04</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>DIR</name>
+          <description>Pin direction</description>
+          <addressOffset>0x08</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>DIE</name>
+          <description>Digital input enable</description>
+          <addressOffset>0x0c</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>PU</name>
+          <description>Pull-up enable</description>
+          <addressOffset>0x10</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>PD</name>
+          <description>Pull-down enable</description>
+          <addressOffset>0x14</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>HD0</name>
+          <description>Drive strength control HD0</description>
+          <addressOffset>0x18</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>HD</name>
+          <description>Drive strength control HD</description>
+          <addressOffset>0x1c</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>DIEH</name>
+          <description>Input control DIEH</description>
+          <addressOffset>0x20</addressOffset>
+          <access>read-write</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="PA">
+      <name>PB</name>
+      <description>GPIO port B</description>
+      <baseAddress>0x50040</baseAddress>
+    </peripheral>
+    <peripheral derivedFrom="PA">
+      <name>PC</name>
+      <description>GPIO port C</description>
+      <baseAddress>0x50080</baseAddress>
+    </peripheral>
+    <peripheral derivedFrom="PA">
+      <name>PD</name>
+      <description>GPIO port D</description>
+      <baseAddress>0x500c0</baseAddress>
+    </peripheral>
+    <peripheral derivedFrom="PA">
+      <name>PE</name>
+      <description>GPIO port E</description>
+      <baseAddress>0x50100</baseAddress>
+    </peripheral>
+    <peripheral derivedFrom="PA">
+      <name>PF</name>
+      <description>GPIO port F</description>
+      <baseAddress>0x50140</baseAddress>
+    </peripheral>
+    <peripheral derivedFrom="PA">
+      <name>PG</name>
+      <description>GPIO port G</description>
+      <baseAddress>0x50180</baseAddress>
+    </peripheral>
+    <peripheral derivedFrom="PA">
+      <name>PH</name>
+      <description>GPIO port H</description>
+      <baseAddress>0x501c0</baseAddress>
+    </peripheral>
+    <!-- WL82.h groups 0x1c through 0x1f share the SPI register layout. -->
+    <peripheral>
+      <name>SPI0</name>
+      <description>Serial peripheral interface 0</description>
+      <baseAddress>0x11c00</baseAddress>
+      <interrupt>
+        <name>SPI0</name>
+        <value>15</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>CON</name>
+          <description>SPI control and status</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>BAUD</name>
+          <description>SPI clock divider</description>
+          <addressOffset>0x04</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>BUF</name>
+          <description>SPI data buffer</description>
+          <addressOffset>0x08</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>ADR</name>
+          <description>SPI DMA buffer address</description>
+          <addressOffset>0x0c</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>CNT</name>
+          <description>SPI DMA transfer count</description>
+          <addressOffset>0x10</addressOffset>
+          <access>read-write</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="SPI0">
+      <name>SPI1</name>
+      <description>Serial peripheral interface 1</description>
+      <baseAddress>0x11d00</baseAddress>
+      <interrupt>
+        <name>SPI1</name>
+        <value>16</value>
+      </interrupt>
+    </peripheral>
+    <peripheral derivedFrom="SPI0">
+      <name>SPI2</name>
+      <description>Serial peripheral interface 2</description>
+      <baseAddress>0x11e00</baseAddress>
+      <interrupt>
+        <name>SPI2</name>
+        <value>37</value>
+      </interrupt>
+    </peripheral>
+    <peripheral derivedFrom="SPI0">
+      <name>SPI3</name>
+      <description>Serial peripheral interface 3</description>
+      <baseAddress>0x11f00</baseAddress>
+      <interrupt>
+        <name>SPI3</name>
+        <value>25</value>
+      </interrupt>
+    </peripheral>
+    <!-- Narrow UART and ALNK registers still occupy four-byte slots. -->
+    <peripheral>
+      <name>UART0</name>
+      <description>Asynchronous serial interface 0</description>
+      <baseAddress>0x12000</baseAddress>
+      <interrupt>
+        <name>UART0</name>
+        <value>19</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>CON0</name>
+          <description>UART control and status</description>
+          <addressOffset>0x00</addressOffset>
+          <size>16</size>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>CON1</name>
+          <description>UART control 1</description>
+          <addressOffset>0x04</addressOffset>
+          <size>16</size>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>BAUD</name>
+          <description>UART baud rate divider</description>
+          <addressOffset>0x08</addressOffset>
+          <size>16</size>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>BUF</name>
+          <description>UART data buffer</description>
+          <addressOffset>0x0c</addressOffset>
+          <size>8</size>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>OTCNT</name>
+          <description>Receive timeout count</description>
+          <addressOffset>0x10</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>TXADR</name>
+          <description>Transmit buffer address</description>
+          <addressOffset>0x14</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>TXCNT</name>
+          <description>Transmit count</description>
+          <addressOffset>0x18</addressOffset>
+          <size>16</size>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>RXSADR</name>
+          <description>Receive buffer start address</description>
+          <addressOffset>0x1c</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>RXEADR</name>
+          <description>Receive buffer end address</description>
+          <addressOffset>0x20</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>RXCNT</name>
+          <description>Receive count</description>
+          <addressOffset>0x24</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>HRXCNT</name>
+          <description>Hardware receive count</description>
+          <addressOffset>0x28</addressOffset>
+          <size>16</size>
+          <access>read-only</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="UART0">
+      <name>UART1</name>
+      <description>Asynchronous serial interface 1</description>
+      <baseAddress>0x12100</baseAddress>
+      <interrupt>
+        <name>UART1</name>
+        <value>20</value>
+      </interrupt>
+    </peripheral>
+    <peripheral derivedFrom="UART0">
+      <name>UART2</name>
+      <description>Asynchronous serial interface 2</description>
+      <baseAddress>0x12200</baseAddress>
+      <interrupt>
+        <name>UART2</name>
+        <value>21</value>
+      </interrupt>
+    </peripheral>
+    <peripheral>
+      <name>ALNK0</name>
+      <description>Audio link 0</description>
+      <baseAddress>0x12e00</baseAddress>
+      <interrupt>
+        <name>ALNK</name>
+        <value>11</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>CON0</name>
+          <description>Audio link control and active buffer half</description>
+          <addressOffset>0x00</addressOffset>
+          <size>16</size>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>CON1</name>
+          <description>Audio channel configuration</description>
+          <addressOffset>0x04</addressOffset>
+          <size>16</size>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>CON2</name>
+          <description>Audio channel status and acknowledgement</description>
+          <addressOffset>0x08</addressOffset>
+          <size>8</size>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>CON3</name>
+          <description>Audio link control 3</description>
+          <addressOffset>0x0c</addressOffset>
+          <size>8</size>
+          <access>read-write</access>
+        </register>
+        <register>
+          <dim>4</dim>
+          <dimIncrement>4</dimIncrement>
+          <name>ADR[%s]</name>
+          <description>Audio channel DMA buffer address</description>
+          <addressOffset>0x10</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>LEN</name>
+          <description>Audio DMA length</description>
+          <addressOffset>0x20</addressOffset>
+          <size>16</size>
+          <access>write-only</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>DMA</name>
+      <description>DMA priority and message registers</description>
+      <baseAddress>0x13f00</baseAddress>
+      <registers>
+        <register>
+          <dim>5</dim>
+          <dimIncrement>4</dimIncrement>
+          <name>PRI[%s]</name>
+          <description>DMA priority word</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-write</access>
+        </register>
+        <!-- WL82.h reserves three words between PRI4 and MSG. -->
+        <register>
+          <name>MSG</name>
+          <description>DMA message</description>
+          <addressOffset>0x20</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>MSG_CH</name>
+          <description>DMA message channel</description>
+          <addressOffset>0x24</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>RDH</name>
+          <description>DMA read high word</description>
+          <addressOffset>0x28</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>WRL</name>
+          <description>DMA write low word</description>
+          <addressOffset>0x2c</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>WRH</name>
+          <description>DMA write high word</description>
+          <addressOffset>0x30</addressOffset>
+          <access>read-write</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>DCP</name>
+      <description>DMA memory copy engine</description>
+      <baseAddress>0x41300</baseAddress>
+      <interrupt>
+        <name>DMA_COPY</name>
+        <value>48</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>CON</name>
+          <description>Copy engine control and status</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>ADR</name>
+          <description>Copy task descriptor address</description>
+          <addressOffset>0x04</addressOffset>
+          <access>read-write</access>
         </register>
       </registers>
     </peripheral>

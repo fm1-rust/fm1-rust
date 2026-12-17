@@ -25,7 +25,9 @@ pub use hardware::adapter::{Foreground, Radio, Storage};
 pub struct BluetoothPort {
     pub(super) core: crate::Token,
     #[cfg(fm1)]
-    pub(super) peripherals: wl82_pac::Peripherals,
+    pub(super) baseband: wl82_pac::Baseband,
+    #[cfg(fm1)]
+    pub(super) rng: wl82_pac::Rng,
 }
 
 impl core::fmt::Debug for BluetoothPort {
@@ -51,7 +53,7 @@ impl BluetoothPort {
         {
             // SAFETY: Board issues exactly one CPU0 token after initializing
             // the timer. Passing it consumes the sole right to start the radio.
-            unsafe { hardware::adapter::start(self.core, self.peripherals, storage, init) }
+            unsafe { hardware::adapter::start(self, storage, init) }
         }
         #[cfg(not(fm1))]
         {

@@ -6,15 +6,13 @@
 //! before unmasking. Only a scoped radio borrow can reach the driver.
 
 use super::baseband::ble_hw_adv;
-use super::calibration::{
-    fm1_rf_cal_on, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trim_rc, fm1_rfc_trimmed,
-};
 use super::driver;
-use super::registers::{FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX, fm1_ble_irqs_hold};
-use super::rf::{ble_rf_trims, fm1_ble_rf_stat};
-use super::{cpu1_active, fm1_ble_compiler_barrier, restore_interrupts, save_interrupts};
+use super::registers::fm1_ble_irqs_hold;
+use super::{fm1_ble_compiler_barrier, restore_interrupts, save_interrupts};
 use crate::Token;
-use crate::bluetooth::{Connection, ConnectionUpdate, Handler, StartError};
+#[cfg(fm1)]
+use crate::bluetooth::StartError;
+use crate::bluetooth::{Connection, ConnectionUpdate, Handler};
 use core::{cell::RefCell, fmt};
 
 /// The CPU0 radio. Startup, interrupt callbacks, and [`Foreground::with`]
@@ -254,16 +252,23 @@ unsafe fn assigned(irq: u32) -> bool {
 
 /// # Safety
 /// The port must be the sole CPU0 token issued by Board after timer setup.
+#[cfg(fm1)]
 pub(in crate::bluetooth) unsafe fn start<C: Handler>(
-    token: Token,
-    peripherals: wl82_pac::Peripherals,
+    port: crate::bluetooth::BluetoothPort,
     storage: &'static Storage<C>,
     init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
 ) -> Result<Foreground<C>, StartError> {
+    use super::calibration::{
+        fm1_rf_cal_on, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trim_rc, fm1_rfc_trimmed,
+    };
+    use super::cpu1_active;
+    use super::registers::{FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX};
+    use super::rf::{ble_rf_trims, fm1_ble_rf_stat};
+
     let mut radio = Radio {
-        _core: token,
-        baseband: peripherals.baseband,
-        rng: peripherals.rng,
+        _core: port.core,
+        baseband: port.baseband,
+        rng: port.rng,
     };
     let addr = &mut [0; 6];
     static TRIMS: ble_rf_trims = ble_rf_trims {

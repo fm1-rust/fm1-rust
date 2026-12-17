@@ -8,8 +8,8 @@ use super::calibration::{fm1_rf_cal_bt_trims, fm1_rf_cal_on, fm1_rfc_trimmed, fm
 use super::rf::{fm1_ble_rf_run, fm1_ble_rf_section};
 use super::tables::ble_rf_agc;
 use super::{Radio, isr_ble_event, isr_ble_rx, sync_peripherals};
-pub(super) const FM1_IRQ_BLE_EVENT: u32 = 45;
-pub(super) const FM1_IRQ_BLE_RX: u32 = 29;
+pub(super) const FM1_IRQ_BLE_EVENT: u32 = wl82_pac::Interrupt::BLE_EVENT as u32;
+pub(super) const FM1_IRQ_BLE_RX: u32 = wl82_pac::Interrupt::BLE_RX as u32;
 const RFS_LE_BLE: u8 = 2;
 const RFS_RF: u8 = 1;
 

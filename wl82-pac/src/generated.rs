@@ -870,6 +870,78 @@ pub mod generic {
         }
     }
 }
+#[doc(hidden)]
+pub mod interrupt {
+    #[doc = r"Enumeration of all the interrupts."]
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    #[repr(u16)]
+    pub enum Interrupt {
+        #[doc = "4 - TIMER0"]
+        TIMER0 = 4,
+        #[doc = "5 - TIMER1"]
+        TIMER1 = 5,
+        #[doc = "6 - TIMER2"]
+        TIMER2 = 6,
+        #[doc = "7 - TIMER3"]
+        TIMER3 = 7,
+        #[doc = "11 - ALNK"]
+        ALNK = 11,
+        #[doc = "15 - SPI0"]
+        SPI0 = 15,
+        #[doc = "16 - SPI1"]
+        SPI1 = 16,
+        #[doc = "19 - UART0"]
+        UART0 = 19,
+        #[doc = "20 - UART1"]
+        UART1 = 20,
+        #[doc = "21 - UART2"]
+        UART2 = 21,
+        #[doc = "25 - SPI3"]
+        SPI3 = 25,
+        #[doc = "29 - BLE_RX"]
+        BLE_RX = 29,
+        #[doc = "37 - SPI2"]
+        SPI2 = 37,
+        #[doc = "45 - BLE_EVENT"]
+        BLE_EVENT = 45,
+        #[doc = "48 - DMA_COPY"]
+        DMA_COPY = 48,
+        #[doc = "62 - TIMER4"]
+        TIMER4 = 62,
+        #[doc = "63 - TIMER5"]
+        TIMER5 = 63,
+    }
+    #[doc = r" TryFromInterruptError"]
+    #[derive(Debug, Copy, Clone)]
+    pub struct TryFromInterruptError(());
+    impl Interrupt {
+        #[doc = r" Attempt to convert a given value into an `Interrupt`"]
+        #[inline]
+        pub fn try_from(value: u8) -> Result<Self, TryFromInterruptError> {
+            match value {
+                4 => Ok(Interrupt::TIMER0),
+                5 => Ok(Interrupt::TIMER1),
+                6 => Ok(Interrupt::TIMER2),
+                7 => Ok(Interrupt::TIMER3),
+                11 => Ok(Interrupt::ALNK),
+                15 => Ok(Interrupt::SPI0),
+                16 => Ok(Interrupt::SPI1),
+                19 => Ok(Interrupt::UART0),
+                20 => Ok(Interrupt::UART1),
+                21 => Ok(Interrupt::UART2),
+                25 => Ok(Interrupt::SPI3),
+                29 => Ok(Interrupt::BLE_RX),
+                37 => Ok(Interrupt::SPI2),
+                45 => Ok(Interrupt::BLE_EVENT),
+                48 => Ok(Interrupt::DMA_COPY),
+                62 => Ok(Interrupt::TIMER4),
+                63 => Ok(Interrupt::TIMER5),
+                _ => Err(TryFromInterruptError(())),
+            }
+        }
+    }
+}
+pub use self::interrupt::Interrupt;
 #[doc = "Bluetooth LE baseband"]
 pub type Baseband = crate::Periph<baseband::RegisterBlock, 0x0002_8000>;
 impl core::fmt::Debug for Baseband {
@@ -1454,6 +1526,1693 @@ pub mod rng {
         impl crate::Readable for Word1Spec {}
     }
 }
+#[doc = "Timer 0"]
+pub type Timer0 = crate::Periph<timer0::RegisterBlock, 0x0001_0400>;
+impl core::fmt::Debug for Timer0 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Timer0").finish()
+    }
+}
+#[doc = "Timer 0"]
+pub mod timer0 {
+    #[repr(C)]
+    #[doc = "Register block"]
+    pub struct RegisterBlock {
+        con: Con,
+        cnt: Cnt,
+        prd: Prd,
+        pwm: Pwm,
+    }
+    impl RegisterBlock {
+        #[doc = "0x00 - Timer control and status"]
+        #[inline(always)]
+        pub const fn con(&self) -> &Con {
+            &self.con
+        }
+        #[doc = "0x04 - Counter"]
+        #[inline(always)]
+        pub const fn cnt(&self) -> &Cnt {
+            &self.cnt
+        }
+        #[doc = "0x08 - Period"]
+        #[inline(always)]
+        pub const fn prd(&self) -> &Prd {
+            &self.prd
+        }
+        #[doc = "0x0c - Pulse width modulation"]
+        #[inline(always)]
+        pub const fn pwm(&self) -> &Pwm {
+            &self.pwm
+        }
+    }
+    #[doc = "CON (rw) register accessor: Timer control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con`] module"]
+    #[doc(alias = "CON")]
+    pub type Con = crate::Reg<con::ConSpec>;
+    #[doc = "Timer control and status"]
+    pub mod con {
+        #[doc = "Register `CON` reader"]
+        pub type R = crate::R<ConSpec>;
+        #[doc = "Register `CON` writer"]
+        pub type W = crate::W<ConSpec>;
+        #[doc = "Field `PRESCALE` reader - Clock divider selector in the WL82 timer encoding"]
+        pub type PrescaleR = crate::FieldReader;
+        #[doc = "Field `PRESCALE` writer - Clock divider selector in the WL82 timer encoding"]
+        pub type PrescaleW<'a, REG> = crate::FieldWriter<'a, REG, 4>;
+        #[doc = "Field `CLEAR_PENDING` writer - Write one to clear the pending interrupt"]
+        pub type ClearPendingW<'a, REG> = crate::BitWriter<'a, REG>;
+        #[doc = "Field `PENDING` reader - Timer interrupt pending"]
+        pub type PendingR = crate::BitReader;
+        impl R {
+            #[doc = "Bits 4:7 - Clock divider selector in the WL82 timer encoding"]
+            #[inline(always)]
+            pub fn prescale(&self) -> PrescaleR {
+                PrescaleR::new(((self.bits >> 4) & 0x0f) as u8)
+            }
+            #[doc = "Bit 15 - Timer interrupt pending"]
+            #[inline(always)]
+            pub fn pending(&self) -> PendingR {
+                PendingR::new(((self.bits >> 15) & 1) != 0)
+            }
+        }
+        impl W {
+            #[doc = "Bits 4:7 - Clock divider selector in the WL82 timer encoding"]
+            #[inline(always)]
+            pub fn prescale(&mut self) -> PrescaleW<'_, ConSpec> {
+                PrescaleW::new(self, 4)
+            }
+            #[doc = "Bit 14 - Write one to clear the pending interrupt"]
+            #[inline(always)]
+            pub fn clear_pending(&mut self) -> ClearPendingW<'_, ConSpec> {
+                ClearPendingW::new(self, 14)
+            }
+        }
+        #[doc = "Timer control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct ConSpec;
+        impl crate::RegisterSpec for ConSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`con::R`](R) reader structure"]
+        impl crate::Readable for ConSpec {}
+        #[doc = "`write(|w| ..)` method takes [`con::W`](W) writer structure"]
+        impl crate::Writable for ConSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "CNT (rw) register accessor: Counter\n\nYou can [`read`](crate::Reg::read) this register and get [`cnt::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`cnt::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@cnt`] module"]
+    #[doc(alias = "CNT")]
+    pub type Cnt = crate::Reg<cnt::CntSpec>;
+    #[doc = "Counter"]
+    pub mod cnt {
+        #[doc = "Register `CNT` reader"]
+        pub type R = crate::R<CntSpec>;
+        #[doc = "Register `CNT` writer"]
+        pub type W = crate::W<CntSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Counter\n\nYou can [`read`](crate::Reg::read) this register and get [`cnt::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`cnt::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct CntSpec;
+        impl crate::RegisterSpec for CntSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`cnt::R`](R) reader structure"]
+        impl crate::Readable for CntSpec {}
+        #[doc = "`write(|w| ..)` method takes [`cnt::W`](W) writer structure"]
+        impl crate::Writable for CntSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "PRD (rw) register accessor: Period\n\nYou can [`read`](crate::Reg::read) this register and get [`prd::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`prd::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@prd`] module"]
+    #[doc(alias = "PRD")]
+    pub type Prd = crate::Reg<prd::PrdSpec>;
+    #[doc = "Period"]
+    pub mod prd {
+        #[doc = "Register `PRD` reader"]
+        pub type R = crate::R<PrdSpec>;
+        #[doc = "Register `PRD` writer"]
+        pub type W = crate::W<PrdSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Period\n\nYou can [`read`](crate::Reg::read) this register and get [`prd::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`prd::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct PrdSpec;
+        impl crate::RegisterSpec for PrdSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`prd::R`](R) reader structure"]
+        impl crate::Readable for PrdSpec {}
+        #[doc = "`write(|w| ..)` method takes [`prd::W`](W) writer structure"]
+        impl crate::Writable for PrdSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "PWM (rw) register accessor: Pulse width modulation\n\nYou can [`read`](crate::Reg::read) this register and get [`pwm::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`pwm::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@pwm`] module"]
+    #[doc(alias = "PWM")]
+    pub type Pwm = crate::Reg<pwm::PwmSpec>;
+    #[doc = "Pulse width modulation"]
+    pub mod pwm {
+        #[doc = "Register `PWM` reader"]
+        pub type R = crate::R<PwmSpec>;
+        #[doc = "Register `PWM` writer"]
+        pub type W = crate::W<PwmSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Pulse width modulation\n\nYou can [`read`](crate::Reg::read) this register and get [`pwm::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`pwm::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct PwmSpec;
+        impl crate::RegisterSpec for PwmSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`pwm::R`](R) reader structure"]
+        impl crate::Readable for PwmSpec {}
+        #[doc = "`write(|w| ..)` method takes [`pwm::W`](W) writer structure"]
+        impl crate::Writable for PwmSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+}
+#[doc = "Timer 1"]
+pub type Timer1 = crate::Periph<timer0::RegisterBlock, 0x0001_0500>;
+impl core::fmt::Debug for Timer1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Timer1").finish()
+    }
+}
+#[doc = "Timer 1"]
+pub use self::timer0 as timer1;
+#[doc = "Timer 2"]
+pub type Timer2 = crate::Periph<timer0::RegisterBlock, 0x0001_0600>;
+impl core::fmt::Debug for Timer2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Timer2").finish()
+    }
+}
+#[doc = "Timer 2"]
+pub use self::timer0 as timer2;
+#[doc = "Timer 3"]
+pub type Timer3 = crate::Periph<timer0::RegisterBlock, 0x0001_0700>;
+impl core::fmt::Debug for Timer3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Timer3").finish()
+    }
+}
+#[doc = "Timer 3"]
+pub use self::timer0 as timer3;
+#[doc = "Timer 4"]
+pub type Timer4 = crate::Periph<timer0::RegisterBlock, 0x0001_0800>;
+impl core::fmt::Debug for Timer4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Timer4").finish()
+    }
+}
+#[doc = "Timer 4"]
+pub use self::timer0 as timer4;
+#[doc = "Timer 5"]
+pub type Timer5 = crate::Periph<timer0::RegisterBlock, 0x0001_0900>;
+impl core::fmt::Debug for Timer5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Timer5").finish()
+    }
+}
+#[doc = "Timer 5"]
+pub use self::timer0 as timer5;
+#[doc = "GPIO port A"]
+pub type Pa = crate::Periph<pa::RegisterBlock, 0x0005_0000>;
+impl core::fmt::Debug for Pa {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Pa").finish()
+    }
+}
+#[doc = "GPIO port A"]
+pub mod pa {
+    #[repr(C)]
+    #[doc = "Register block"]
+    pub struct RegisterBlock {
+        out: Out,
+        in_: In,
+        dir: Dir,
+        die: Die,
+        pu: Pu,
+        pd: Pd,
+        hd0: Hd0,
+        hd: Hd,
+        dieh: Dieh,
+    }
+    impl RegisterBlock {
+        #[doc = "0x00 - Output data"]
+        #[inline(always)]
+        pub const fn out(&self) -> &Out {
+            &self.out
+        }
+        #[doc = "0x04 - Input levels"]
+        #[inline(always)]
+        pub const fn in_(&self) -> &In {
+            &self.in_
+        }
+        #[doc = "0x08 - Pin direction"]
+        #[inline(always)]
+        pub const fn dir(&self) -> &Dir {
+            &self.dir
+        }
+        #[doc = "0x0c - Digital input enable"]
+        #[inline(always)]
+        pub const fn die(&self) -> &Die {
+            &self.die
+        }
+        #[doc = "0x10 - Pull-up enable"]
+        #[inline(always)]
+        pub const fn pu(&self) -> &Pu {
+            &self.pu
+        }
+        #[doc = "0x14 - Pull-down enable"]
+        #[inline(always)]
+        pub const fn pd(&self) -> &Pd {
+            &self.pd
+        }
+        #[doc = "0x18 - Drive strength control HD0"]
+        #[inline(always)]
+        pub const fn hd0(&self) -> &Hd0 {
+            &self.hd0
+        }
+        #[doc = "0x1c - Drive strength control HD"]
+        #[inline(always)]
+        pub const fn hd(&self) -> &Hd {
+            &self.hd
+        }
+        #[doc = "0x20 - Input control DIEH"]
+        #[inline(always)]
+        pub const fn dieh(&self) -> &Dieh {
+            &self.dieh
+        }
+    }
+    #[doc = "OUT (rw) register accessor: Output data\n\nYou can [`read`](crate::Reg::read) this register and get [`out::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`out::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@out`] module"]
+    #[doc(alias = "OUT")]
+    pub type Out = crate::Reg<out::OutSpec>;
+    #[doc = "Output data"]
+    pub mod out {
+        #[doc = "Register `OUT` reader"]
+        pub type R = crate::R<OutSpec>;
+        #[doc = "Register `OUT` writer"]
+        pub type W = crate::W<OutSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Output data\n\nYou can [`read`](crate::Reg::read) this register and get [`out::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`out::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct OutSpec;
+        impl crate::RegisterSpec for OutSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`out::R`](R) reader structure"]
+        impl crate::Readable for OutSpec {}
+        #[doc = "`write(|w| ..)` method takes [`out::W`](W) writer structure"]
+        impl crate::Writable for OutSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "IN (r) register accessor: Input levels\n\nYou can [`read`](crate::Reg::read) this register and get [`in_::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@in_`] module"]
+    #[doc(alias = "IN")]
+    pub type In = crate::Reg<in_::InSpec>;
+    #[doc = "Input levels"]
+    pub mod in_ {
+        #[doc = "Register `IN` reader"]
+        pub type R = crate::R<InSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Input levels\n\nYou can [`read`](crate::Reg::read) this register and get [`in_::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct InSpec;
+        impl crate::RegisterSpec for InSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`in_::R`](R) reader structure"]
+        impl crate::Readable for InSpec {}
+    }
+    #[doc = "DIR (rw) register accessor: Pin direction\n\nYou can [`read`](crate::Reg::read) this register and get [`dir::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`dir::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@dir`] module"]
+    #[doc(alias = "DIR")]
+    pub type Dir = crate::Reg<dir::DirSpec>;
+    #[doc = "Pin direction"]
+    pub mod dir {
+        #[doc = "Register `DIR` reader"]
+        pub type R = crate::R<DirSpec>;
+        #[doc = "Register `DIR` writer"]
+        pub type W = crate::W<DirSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Pin direction\n\nYou can [`read`](crate::Reg::read) this register and get [`dir::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`dir::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct DirSpec;
+        impl crate::RegisterSpec for DirSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`dir::R`](R) reader structure"]
+        impl crate::Readable for DirSpec {}
+        #[doc = "`write(|w| ..)` method takes [`dir::W`](W) writer structure"]
+        impl crate::Writable for DirSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "DIE (rw) register accessor: Digital input enable\n\nYou can [`read`](crate::Reg::read) this register and get [`die::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`die::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@die`] module"]
+    #[doc(alias = "DIE")]
+    pub type Die = crate::Reg<die::DieSpec>;
+    #[doc = "Digital input enable"]
+    pub mod die {
+        #[doc = "Register `DIE` reader"]
+        pub type R = crate::R<DieSpec>;
+        #[doc = "Register `DIE` writer"]
+        pub type W = crate::W<DieSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Digital input enable\n\nYou can [`read`](crate::Reg::read) this register and get [`die::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`die::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct DieSpec;
+        impl crate::RegisterSpec for DieSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`die::R`](R) reader structure"]
+        impl crate::Readable for DieSpec {}
+        #[doc = "`write(|w| ..)` method takes [`die::W`](W) writer structure"]
+        impl crate::Writable for DieSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "PU (rw) register accessor: Pull-up enable\n\nYou can [`read`](crate::Reg::read) this register and get [`pu::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`pu::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@pu`] module"]
+    #[doc(alias = "PU")]
+    pub type Pu = crate::Reg<pu::PuSpec>;
+    #[doc = "Pull-up enable"]
+    pub mod pu {
+        #[doc = "Register `PU` reader"]
+        pub type R = crate::R<PuSpec>;
+        #[doc = "Register `PU` writer"]
+        pub type W = crate::W<PuSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Pull-up enable\n\nYou can [`read`](crate::Reg::read) this register and get [`pu::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`pu::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct PuSpec;
+        impl crate::RegisterSpec for PuSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`pu::R`](R) reader structure"]
+        impl crate::Readable for PuSpec {}
+        #[doc = "`write(|w| ..)` method takes [`pu::W`](W) writer structure"]
+        impl crate::Writable for PuSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "PD (rw) register accessor: Pull-down enable\n\nYou can [`read`](crate::Reg::read) this register and get [`pd::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`pd::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@pd`] module"]
+    #[doc(alias = "PD")]
+    pub type Pd = crate::Reg<pd::PdSpec>;
+    #[doc = "Pull-down enable"]
+    pub mod pd {
+        #[doc = "Register `PD` reader"]
+        pub type R = crate::R<PdSpec>;
+        #[doc = "Register `PD` writer"]
+        pub type W = crate::W<PdSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Pull-down enable\n\nYou can [`read`](crate::Reg::read) this register and get [`pd::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`pd::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct PdSpec;
+        impl crate::RegisterSpec for PdSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`pd::R`](R) reader structure"]
+        impl crate::Readable for PdSpec {}
+        #[doc = "`write(|w| ..)` method takes [`pd::W`](W) writer structure"]
+        impl crate::Writable for PdSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "HD0 (rw) register accessor: Drive strength control HD0\n\nYou can [`read`](crate::Reg::read) this register and get [`hd0::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`hd0::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@hd0`] module"]
+    #[doc(alias = "HD0")]
+    pub type Hd0 = crate::Reg<hd0::Hd0Spec>;
+    #[doc = "Drive strength control HD0"]
+    pub mod hd0 {
+        #[doc = "Register `HD0` reader"]
+        pub type R = crate::R<Hd0Spec>;
+        #[doc = "Register `HD0` writer"]
+        pub type W = crate::W<Hd0Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Drive strength control HD0\n\nYou can [`read`](crate::Reg::read) this register and get [`hd0::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`hd0::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Hd0Spec;
+        impl crate::RegisterSpec for Hd0Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`hd0::R`](R) reader structure"]
+        impl crate::Readable for Hd0Spec {}
+        #[doc = "`write(|w| ..)` method takes [`hd0::W`](W) writer structure"]
+        impl crate::Writable for Hd0Spec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "HD (rw) register accessor: Drive strength control HD\n\nYou can [`read`](crate::Reg::read) this register and get [`hd::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`hd::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@hd`] module"]
+    #[doc(alias = "HD")]
+    pub type Hd = crate::Reg<hd::HdSpec>;
+    #[doc = "Drive strength control HD"]
+    pub mod hd {
+        #[doc = "Register `HD` reader"]
+        pub type R = crate::R<HdSpec>;
+        #[doc = "Register `HD` writer"]
+        pub type W = crate::W<HdSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Drive strength control HD\n\nYou can [`read`](crate::Reg::read) this register and get [`hd::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`hd::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct HdSpec;
+        impl crate::RegisterSpec for HdSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`hd::R`](R) reader structure"]
+        impl crate::Readable for HdSpec {}
+        #[doc = "`write(|w| ..)` method takes [`hd::W`](W) writer structure"]
+        impl crate::Writable for HdSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "DIEH (rw) register accessor: Input control DIEH\n\nYou can [`read`](crate::Reg::read) this register and get [`dieh::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`dieh::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@dieh`] module"]
+    #[doc(alias = "DIEH")]
+    pub type Dieh = crate::Reg<dieh::DiehSpec>;
+    #[doc = "Input control DIEH"]
+    pub mod dieh {
+        #[doc = "Register `DIEH` reader"]
+        pub type R = crate::R<DiehSpec>;
+        #[doc = "Register `DIEH` writer"]
+        pub type W = crate::W<DiehSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Input control DIEH\n\nYou can [`read`](crate::Reg::read) this register and get [`dieh::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`dieh::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct DiehSpec;
+        impl crate::RegisterSpec for DiehSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`dieh::R`](R) reader structure"]
+        impl crate::Readable for DiehSpec {}
+        #[doc = "`write(|w| ..)` method takes [`dieh::W`](W) writer structure"]
+        impl crate::Writable for DiehSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+}
+#[doc = "GPIO port B"]
+pub type Pb = crate::Periph<pa::RegisterBlock, 0x0005_0040>;
+impl core::fmt::Debug for Pb {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Pb").finish()
+    }
+}
+#[doc = "GPIO port B"]
+pub use self::pa as pb;
+#[doc = "GPIO port C"]
+pub type Pc = crate::Periph<pa::RegisterBlock, 0x0005_0080>;
+impl core::fmt::Debug for Pc {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Pc").finish()
+    }
+}
+#[doc = "GPIO port C"]
+pub use self::pa as pc;
+#[doc = "GPIO port D"]
+pub type Pd = crate::Periph<pa::RegisterBlock, 0x0005_00c0>;
+impl core::fmt::Debug for Pd {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Pd").finish()
+    }
+}
+#[doc = "GPIO port D"]
+pub use self::pa as pd;
+#[doc = "GPIO port E"]
+pub type Pe = crate::Periph<pa::RegisterBlock, 0x0005_0100>;
+impl core::fmt::Debug for Pe {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Pe").finish()
+    }
+}
+#[doc = "GPIO port E"]
+pub use self::pa as pe;
+#[doc = "GPIO port F"]
+pub type Pf = crate::Periph<pa::RegisterBlock, 0x0005_0140>;
+impl core::fmt::Debug for Pf {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Pf").finish()
+    }
+}
+#[doc = "GPIO port F"]
+pub use self::pa as pf;
+#[doc = "GPIO port G"]
+pub type Pg = crate::Periph<pa::RegisterBlock, 0x0005_0180>;
+impl core::fmt::Debug for Pg {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Pg").finish()
+    }
+}
+#[doc = "GPIO port G"]
+pub use self::pa as pg;
+#[doc = "GPIO port H"]
+pub type Ph = crate::Periph<pa::RegisterBlock, 0x0005_01c0>;
+impl core::fmt::Debug for Ph {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Ph").finish()
+    }
+}
+#[doc = "GPIO port H"]
+pub use self::pa as ph;
+#[doc = "Serial peripheral interface 0"]
+pub type Spi0 = crate::Periph<spi0::RegisterBlock, 0x0001_1c00>;
+impl core::fmt::Debug for Spi0 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Spi0").finish()
+    }
+}
+#[doc = "Serial peripheral interface 0"]
+pub mod spi0 {
+    #[repr(C)]
+    #[doc = "Register block"]
+    pub struct RegisterBlock {
+        con: Con,
+        baud: Baud,
+        buf: Buf,
+        adr: Adr,
+        cnt: Cnt,
+    }
+    impl RegisterBlock {
+        #[doc = "0x00 - SPI control and status"]
+        #[inline(always)]
+        pub const fn con(&self) -> &Con {
+            &self.con
+        }
+        #[doc = "0x04 - SPI clock divider"]
+        #[inline(always)]
+        pub const fn baud(&self) -> &Baud {
+            &self.baud
+        }
+        #[doc = "0x08 - SPI data buffer"]
+        #[inline(always)]
+        pub const fn buf(&self) -> &Buf {
+            &self.buf
+        }
+        #[doc = "0x0c - SPI DMA buffer address"]
+        #[inline(always)]
+        pub const fn adr(&self) -> &Adr {
+            &self.adr
+        }
+        #[doc = "0x10 - SPI DMA transfer count"]
+        #[inline(always)]
+        pub const fn cnt(&self) -> &Cnt {
+            &self.cnt
+        }
+    }
+    #[doc = "CON (rw) register accessor: SPI control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con`] module"]
+    #[doc(alias = "CON")]
+    pub type Con = crate::Reg<con::ConSpec>;
+    #[doc = "SPI control and status"]
+    pub mod con {
+        #[doc = "Register `CON` reader"]
+        pub type R = crate::R<ConSpec>;
+        #[doc = "Register `CON` writer"]
+        pub type W = crate::W<ConSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "SPI control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct ConSpec;
+        impl crate::RegisterSpec for ConSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`con::R`](R) reader structure"]
+        impl crate::Readable for ConSpec {}
+        #[doc = "`write(|w| ..)` method takes [`con::W`](W) writer structure"]
+        impl crate::Writable for ConSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "BAUD (w) register accessor: SPI clock divider\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`baud::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@baud`] module"]
+    #[doc(alias = "BAUD")]
+    pub type Baud = crate::Reg<baud::BaudSpec>;
+    #[doc = "SPI clock divider"]
+    pub mod baud {
+        #[doc = "Register `BAUD` writer"]
+        pub type W = crate::W<BaudSpec>;
+        impl core::fmt::Debug for crate::generic::Reg<BaudSpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "SPI clock divider\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`baud::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct BaudSpec;
+        impl crate::RegisterSpec for BaudSpec {
+            type Ux = u32;
+        }
+        #[doc = "`write(|w| ..)` method takes [`baud::W`](W) writer structure"]
+        impl crate::Writable for BaudSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "BUF (rw) register accessor: SPI data buffer\n\nYou can [`read`](crate::Reg::read) this register and get [`buf::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`buf::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@buf`] module"]
+    #[doc(alias = "BUF")]
+    pub type Buf = crate::Reg<buf::BufSpec>;
+    #[doc = "SPI data buffer"]
+    pub mod buf {
+        #[doc = "Register `BUF` reader"]
+        pub type R = crate::R<BufSpec>;
+        #[doc = "Register `BUF` writer"]
+        pub type W = crate::W<BufSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "SPI data buffer\n\nYou can [`read`](crate::Reg::read) this register and get [`buf::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`buf::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct BufSpec;
+        impl crate::RegisterSpec for BufSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`buf::R`](R) reader structure"]
+        impl crate::Readable for BufSpec {}
+        #[doc = "`write(|w| ..)` method takes [`buf::W`](W) writer structure"]
+        impl crate::Writable for BufSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "ADR (w) register accessor: SPI DMA buffer address\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`adr::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@adr`] module"]
+    #[doc(alias = "ADR")]
+    pub type Adr = crate::Reg<adr::AdrSpec>;
+    #[doc = "SPI DMA buffer address"]
+    pub mod adr {
+        #[doc = "Register `ADR` writer"]
+        pub type W = crate::W<AdrSpec>;
+        impl core::fmt::Debug for crate::generic::Reg<AdrSpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "SPI DMA buffer address\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`adr::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct AdrSpec;
+        impl crate::RegisterSpec for AdrSpec {
+            type Ux = u32;
+        }
+        #[doc = "`write(|w| ..)` method takes [`adr::W`](W) writer structure"]
+        impl crate::Writable for AdrSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "CNT (rw) register accessor: SPI DMA transfer count\n\nYou can [`read`](crate::Reg::read) this register and get [`cnt::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`cnt::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@cnt`] module"]
+    #[doc(alias = "CNT")]
+    pub type Cnt = crate::Reg<cnt::CntSpec>;
+    #[doc = "SPI DMA transfer count"]
+    pub mod cnt {
+        #[doc = "Register `CNT` reader"]
+        pub type R = crate::R<CntSpec>;
+        #[doc = "Register `CNT` writer"]
+        pub type W = crate::W<CntSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "SPI DMA transfer count\n\nYou can [`read`](crate::Reg::read) this register and get [`cnt::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`cnt::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct CntSpec;
+        impl crate::RegisterSpec for CntSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`cnt::R`](R) reader structure"]
+        impl crate::Readable for CntSpec {}
+        #[doc = "`write(|w| ..)` method takes [`cnt::W`](W) writer structure"]
+        impl crate::Writable for CntSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+}
+#[doc = "Serial peripheral interface 1"]
+pub type Spi1 = crate::Periph<spi0::RegisterBlock, 0x0001_1d00>;
+impl core::fmt::Debug for Spi1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Spi1").finish()
+    }
+}
+#[doc = "Serial peripheral interface 1"]
+pub use self::spi0 as spi1;
+#[doc = "Serial peripheral interface 2"]
+pub type Spi2 = crate::Periph<spi0::RegisterBlock, 0x0001_1e00>;
+impl core::fmt::Debug for Spi2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Spi2").finish()
+    }
+}
+#[doc = "Serial peripheral interface 2"]
+pub use self::spi0 as spi2;
+#[doc = "Serial peripheral interface 3"]
+pub type Spi3 = crate::Periph<spi0::RegisterBlock, 0x0001_1f00>;
+impl core::fmt::Debug for Spi3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Spi3").finish()
+    }
+}
+#[doc = "Serial peripheral interface 3"]
+pub use self::spi0 as spi3;
+#[doc = "Asynchronous serial interface 0"]
+pub type Uart0 = crate::Periph<uart0::RegisterBlock, 0x0001_2000>;
+impl core::fmt::Debug for Uart0 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Uart0").finish()
+    }
+}
+#[doc = "Asynchronous serial interface 0"]
+pub mod uart0 {
+    #[repr(C)]
+    #[doc = "Register block"]
+    pub struct RegisterBlock {
+        con0: Con0,
+        _reserved1: [u8; 0x02],
+        con1: Con1,
+        _reserved2: [u8; 0x02],
+        baud: Baud,
+        _reserved3: [u8; 0x02],
+        buf: Buf,
+        _reserved4: [u8; 0x03],
+        otcnt: Otcnt,
+        txadr: Txadr,
+        txcnt: Txcnt,
+        _reserved7: [u8; 0x02],
+        rxsadr: Rxsadr,
+        rxeadr: Rxeadr,
+        rxcnt: Rxcnt,
+        hrxcnt: Hrxcnt,
+    }
+    impl RegisterBlock {
+        #[doc = "0x00 - UART control and status"]
+        #[inline(always)]
+        pub const fn con0(&self) -> &Con0 {
+            &self.con0
+        }
+        #[doc = "0x04 - UART control 1"]
+        #[inline(always)]
+        pub const fn con1(&self) -> &Con1 {
+            &self.con1
+        }
+        #[doc = "0x08 - UART baud rate divider"]
+        #[inline(always)]
+        pub const fn baud(&self) -> &Baud {
+            &self.baud
+        }
+        #[doc = "0x0c - UART data buffer"]
+        #[inline(always)]
+        pub const fn buf(&self) -> &Buf {
+            &self.buf
+        }
+        #[doc = "0x10 - Receive timeout count"]
+        #[inline(always)]
+        pub const fn otcnt(&self) -> &Otcnt {
+            &self.otcnt
+        }
+        #[doc = "0x14 - Transmit buffer address"]
+        #[inline(always)]
+        pub const fn txadr(&self) -> &Txadr {
+            &self.txadr
+        }
+        #[doc = "0x18 - Transmit count"]
+        #[inline(always)]
+        pub const fn txcnt(&self) -> &Txcnt {
+            &self.txcnt
+        }
+        #[doc = "0x1c - Receive buffer start address"]
+        #[inline(always)]
+        pub const fn rxsadr(&self) -> &Rxsadr {
+            &self.rxsadr
+        }
+        #[doc = "0x20 - Receive buffer end address"]
+        #[inline(always)]
+        pub const fn rxeadr(&self) -> &Rxeadr {
+            &self.rxeadr
+        }
+        #[doc = "0x24 - Receive count"]
+        #[inline(always)]
+        pub const fn rxcnt(&self) -> &Rxcnt {
+            &self.rxcnt
+        }
+        #[doc = "0x28 - Hardware receive count"]
+        #[inline(always)]
+        pub const fn hrxcnt(&self) -> &Hrxcnt {
+            &self.hrxcnt
+        }
+    }
+    #[doc = "CON0 (rw) register accessor: UART control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con0::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con0::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con0`] module"]
+    #[doc(alias = "CON0")]
+    pub type Con0 = crate::Reg<con0::Con0Spec>;
+    #[doc = "UART control and status"]
+    pub mod con0 {
+        #[doc = "Register `CON0` reader"]
+        pub type R = crate::R<Con0Spec>;
+        #[doc = "Register `CON0` writer"]
+        pub type W = crate::W<Con0Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "UART control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con0::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con0::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Con0Spec;
+        impl crate::RegisterSpec for Con0Spec {
+            type Ux = u16;
+        }
+        #[doc = "`read()` method returns [`con0::R`](R) reader structure"]
+        impl crate::Readable for Con0Spec {}
+        #[doc = "`write(|w| ..)` method takes [`con0::W`](W) writer structure"]
+        impl crate::Writable for Con0Spec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "CON1 (rw) register accessor: UART control 1\n\nYou can [`read`](crate::Reg::read) this register and get [`con1::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con1::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con1`] module"]
+    #[doc(alias = "CON1")]
+    pub type Con1 = crate::Reg<con1::Con1Spec>;
+    #[doc = "UART control 1"]
+    pub mod con1 {
+        #[doc = "Register `CON1` reader"]
+        pub type R = crate::R<Con1Spec>;
+        #[doc = "Register `CON1` writer"]
+        pub type W = crate::W<Con1Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "UART control 1\n\nYou can [`read`](crate::Reg::read) this register and get [`con1::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con1::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Con1Spec;
+        impl crate::RegisterSpec for Con1Spec {
+            type Ux = u16;
+        }
+        #[doc = "`read()` method returns [`con1::R`](R) reader structure"]
+        impl crate::Readable for Con1Spec {}
+        #[doc = "`write(|w| ..)` method takes [`con1::W`](W) writer structure"]
+        impl crate::Writable for Con1Spec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "BAUD (w) register accessor: UART baud rate divider\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`baud::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@baud`] module"]
+    #[doc(alias = "BAUD")]
+    pub type Baud = crate::Reg<baud::BaudSpec>;
+    #[doc = "UART baud rate divider"]
+    pub mod baud {
+        #[doc = "Register `BAUD` writer"]
+        pub type W = crate::W<BaudSpec>;
+        impl core::fmt::Debug for crate::generic::Reg<BaudSpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "UART baud rate divider\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`baud::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct BaudSpec;
+        impl crate::RegisterSpec for BaudSpec {
+            type Ux = u16;
+        }
+        #[doc = "`write(|w| ..)` method takes [`baud::W`](W) writer structure"]
+        impl crate::Writable for BaudSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "BUF (rw) register accessor: UART data buffer\n\nYou can [`read`](crate::Reg::read) this register and get [`buf::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`buf::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@buf`] module"]
+    #[doc(alias = "BUF")]
+    pub type Buf = crate::Reg<buf::BufSpec>;
+    #[doc = "UART data buffer"]
+    pub mod buf {
+        #[doc = "Register `BUF` reader"]
+        pub type R = crate::R<BufSpec>;
+        #[doc = "Register `BUF` writer"]
+        pub type W = crate::W<BufSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "UART data buffer\n\nYou can [`read`](crate::Reg::read) this register and get [`buf::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`buf::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct BufSpec;
+        impl crate::RegisterSpec for BufSpec {
+            type Ux = u8;
+        }
+        #[doc = "`read()` method returns [`buf::R`](R) reader structure"]
+        impl crate::Readable for BufSpec {}
+        #[doc = "`write(|w| ..)` method takes [`buf::W`](W) writer structure"]
+        impl crate::Writable for BufSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "OTCNT (rw) register accessor: Receive timeout count\n\nYou can [`read`](crate::Reg::read) this register and get [`otcnt::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`otcnt::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@otcnt`] module"]
+    #[doc(alias = "OTCNT")]
+    pub type Otcnt = crate::Reg<otcnt::OtcntSpec>;
+    #[doc = "Receive timeout count"]
+    pub mod otcnt {
+        #[doc = "Register `OTCNT` reader"]
+        pub type R = crate::R<OtcntSpec>;
+        #[doc = "Register `OTCNT` writer"]
+        pub type W = crate::W<OtcntSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Receive timeout count\n\nYou can [`read`](crate::Reg::read) this register and get [`otcnt::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`otcnt::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct OtcntSpec;
+        impl crate::RegisterSpec for OtcntSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`otcnt::R`](R) reader structure"]
+        impl crate::Readable for OtcntSpec {}
+        #[doc = "`write(|w| ..)` method takes [`otcnt::W`](W) writer structure"]
+        impl crate::Writable for OtcntSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "TXADR (rw) register accessor: Transmit buffer address\n\nYou can [`read`](crate::Reg::read) this register and get [`txadr::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`txadr::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@txadr`] module"]
+    #[doc(alias = "TXADR")]
+    pub type Txadr = crate::Reg<txadr::TxadrSpec>;
+    #[doc = "Transmit buffer address"]
+    pub mod txadr {
+        #[doc = "Register `TXADR` reader"]
+        pub type R = crate::R<TxadrSpec>;
+        #[doc = "Register `TXADR` writer"]
+        pub type W = crate::W<TxadrSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Transmit buffer address\n\nYou can [`read`](crate::Reg::read) this register and get [`txadr::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`txadr::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct TxadrSpec;
+        impl crate::RegisterSpec for TxadrSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`txadr::R`](R) reader structure"]
+        impl crate::Readable for TxadrSpec {}
+        #[doc = "`write(|w| ..)` method takes [`txadr::W`](W) writer structure"]
+        impl crate::Writable for TxadrSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "TXCNT (w) register accessor: Transmit count\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`txcnt::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@txcnt`] module"]
+    #[doc(alias = "TXCNT")]
+    pub type Txcnt = crate::Reg<txcnt::TxcntSpec>;
+    #[doc = "Transmit count"]
+    pub mod txcnt {
+        #[doc = "Register `TXCNT` writer"]
+        pub type W = crate::W<TxcntSpec>;
+        impl core::fmt::Debug for crate::generic::Reg<TxcntSpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "Transmit count\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`txcnt::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct TxcntSpec;
+        impl crate::RegisterSpec for TxcntSpec {
+            type Ux = u16;
+        }
+        #[doc = "`write(|w| ..)` method takes [`txcnt::W`](W) writer structure"]
+        impl crate::Writable for TxcntSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "RXSADR (rw) register accessor: Receive buffer start address\n\nYou can [`read`](crate::Reg::read) this register and get [`rxsadr::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`rxsadr::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@rxsadr`] module"]
+    #[doc(alias = "RXSADR")]
+    pub type Rxsadr = crate::Reg<rxsadr::RxsadrSpec>;
+    #[doc = "Receive buffer start address"]
+    pub mod rxsadr {
+        #[doc = "Register `RXSADR` reader"]
+        pub type R = crate::R<RxsadrSpec>;
+        #[doc = "Register `RXSADR` writer"]
+        pub type W = crate::W<RxsadrSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Receive buffer start address\n\nYou can [`read`](crate::Reg::read) this register and get [`rxsadr::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`rxsadr::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct RxsadrSpec;
+        impl crate::RegisterSpec for RxsadrSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`rxsadr::R`](R) reader structure"]
+        impl crate::Readable for RxsadrSpec {}
+        #[doc = "`write(|w| ..)` method takes [`rxsadr::W`](W) writer structure"]
+        impl crate::Writable for RxsadrSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "RXEADR (rw) register accessor: Receive buffer end address\n\nYou can [`read`](crate::Reg::read) this register and get [`rxeadr::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`rxeadr::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@rxeadr`] module"]
+    #[doc(alias = "RXEADR")]
+    pub type Rxeadr = crate::Reg<rxeadr::RxeadrSpec>;
+    #[doc = "Receive buffer end address"]
+    pub mod rxeadr {
+        #[doc = "Register `RXEADR` reader"]
+        pub type R = crate::R<RxeadrSpec>;
+        #[doc = "Register `RXEADR` writer"]
+        pub type W = crate::W<RxeadrSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Receive buffer end address\n\nYou can [`read`](crate::Reg::read) this register and get [`rxeadr::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`rxeadr::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct RxeadrSpec;
+        impl crate::RegisterSpec for RxeadrSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`rxeadr::R`](R) reader structure"]
+        impl crate::Readable for RxeadrSpec {}
+        #[doc = "`write(|w| ..)` method takes [`rxeadr::W`](W) writer structure"]
+        impl crate::Writable for RxeadrSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "RXCNT (rw) register accessor: Receive count\n\nYou can [`read`](crate::Reg::read) this register and get [`rxcnt::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`rxcnt::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@rxcnt`] module"]
+    #[doc(alias = "RXCNT")]
+    pub type Rxcnt = crate::Reg<rxcnt::RxcntSpec>;
+    #[doc = "Receive count"]
+    pub mod rxcnt {
+        #[doc = "Register `RXCNT` reader"]
+        pub type R = crate::R<RxcntSpec>;
+        #[doc = "Register `RXCNT` writer"]
+        pub type W = crate::W<RxcntSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Receive count\n\nYou can [`read`](crate::Reg::read) this register and get [`rxcnt::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`rxcnt::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct RxcntSpec;
+        impl crate::RegisterSpec for RxcntSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`rxcnt::R`](R) reader structure"]
+        impl crate::Readable for RxcntSpec {}
+        #[doc = "`write(|w| ..)` method takes [`rxcnt::W`](W) writer structure"]
+        impl crate::Writable for RxcntSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "HRXCNT (r) register accessor: Hardware receive count\n\nYou can [`read`](crate::Reg::read) this register and get [`hrxcnt::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@hrxcnt`] module"]
+    #[doc(alias = "HRXCNT")]
+    pub type Hrxcnt = crate::Reg<hrxcnt::HrxcntSpec>;
+    #[doc = "Hardware receive count"]
+    pub mod hrxcnt {
+        #[doc = "Register `HRXCNT` reader"]
+        pub type R = crate::R<HrxcntSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Hardware receive count\n\nYou can [`read`](crate::Reg::read) this register and get [`hrxcnt::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct HrxcntSpec;
+        impl crate::RegisterSpec for HrxcntSpec {
+            type Ux = u16;
+        }
+        #[doc = "`read()` method returns [`hrxcnt::R`](R) reader structure"]
+        impl crate::Readable for HrxcntSpec {}
+    }
+}
+#[doc = "Asynchronous serial interface 1"]
+pub type Uart1 = crate::Periph<uart0::RegisterBlock, 0x0001_2100>;
+impl core::fmt::Debug for Uart1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Uart1").finish()
+    }
+}
+#[doc = "Asynchronous serial interface 1"]
+pub use self::uart0 as uart1;
+#[doc = "Asynchronous serial interface 2"]
+pub type Uart2 = crate::Periph<uart0::RegisterBlock, 0x0001_2200>;
+impl core::fmt::Debug for Uart2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Uart2").finish()
+    }
+}
+#[doc = "Asynchronous serial interface 2"]
+pub use self::uart0 as uart2;
+#[doc = "Audio link 0"]
+pub type Alnk0 = crate::Periph<alnk0::RegisterBlock, 0x0001_2e00>;
+impl core::fmt::Debug for Alnk0 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Alnk0").finish()
+    }
+}
+#[doc = "Audio link 0"]
+pub mod alnk0 {
+    #[repr(C)]
+    #[doc = "Register block"]
+    pub struct RegisterBlock {
+        con0: Con0,
+        _reserved1: [u8; 0x02],
+        con1: Con1,
+        _reserved2: [u8; 0x02],
+        con2: Con2,
+        _reserved3: [u8; 0x03],
+        con3: Con3,
+        _reserved4: [u8; 0x03],
+        adr: [Adr; 4],
+        len: Len,
+    }
+    impl RegisterBlock {
+        #[doc = "0x00 - Audio link control and active buffer half"]
+        #[inline(always)]
+        pub const fn con0(&self) -> &Con0 {
+            &self.con0
+        }
+        #[doc = "0x04 - Audio channel configuration"]
+        #[inline(always)]
+        pub const fn con1(&self) -> &Con1 {
+            &self.con1
+        }
+        #[doc = "0x08 - Audio channel status and acknowledgement"]
+        #[inline(always)]
+        pub const fn con2(&self) -> &Con2 {
+            &self.con2
+        }
+        #[doc = "0x0c - Audio link control 3"]
+        #[inline(always)]
+        pub const fn con3(&self) -> &Con3 {
+            &self.con3
+        }
+        #[doc = "0x10..0x20 - Audio channel DMA buffer address"]
+        #[inline(always)]
+        pub const fn adr(&self, n: usize) -> &Adr {
+            &self.adr[n]
+        }
+        #[doc = "Iterator for array of:"]
+        #[doc = "0x10..0x20 - Audio channel DMA buffer address"]
+        #[inline(always)]
+        pub fn adr_iter(&self) -> impl Iterator<Item = &Adr> {
+            self.adr.iter()
+        }
+        #[doc = "0x20 - Audio DMA length"]
+        #[inline(always)]
+        pub const fn len(&self) -> &Len {
+            &self.len
+        }
+    }
+    #[doc = "CON0 (rw) register accessor: Audio link control and active buffer half\n\nYou can [`read`](crate::Reg::read) this register and get [`con0::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con0::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con0`] module"]
+    #[doc(alias = "CON0")]
+    pub type Con0 = crate::Reg<con0::Con0Spec>;
+    #[doc = "Audio link control and active buffer half"]
+    pub mod con0 {
+        #[doc = "Register `CON0` reader"]
+        pub type R = crate::R<Con0Spec>;
+        #[doc = "Register `CON0` writer"]
+        pub type W = crate::W<Con0Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Audio link control and active buffer half\n\nYou can [`read`](crate::Reg::read) this register and get [`con0::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con0::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Con0Spec;
+        impl crate::RegisterSpec for Con0Spec {
+            type Ux = u16;
+        }
+        #[doc = "`read()` method returns [`con0::R`](R) reader structure"]
+        impl crate::Readable for Con0Spec {}
+        #[doc = "`write(|w| ..)` method takes [`con0::W`](W) writer structure"]
+        impl crate::Writable for Con0Spec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "CON1 (rw) register accessor: Audio channel configuration\n\nYou can [`read`](crate::Reg::read) this register and get [`con1::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con1::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con1`] module"]
+    #[doc(alias = "CON1")]
+    pub type Con1 = crate::Reg<con1::Con1Spec>;
+    #[doc = "Audio channel configuration"]
+    pub mod con1 {
+        #[doc = "Register `CON1` reader"]
+        pub type R = crate::R<Con1Spec>;
+        #[doc = "Register `CON1` writer"]
+        pub type W = crate::W<Con1Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Audio channel configuration\n\nYou can [`read`](crate::Reg::read) this register and get [`con1::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con1::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Con1Spec;
+        impl crate::RegisterSpec for Con1Spec {
+            type Ux = u16;
+        }
+        #[doc = "`read()` method returns [`con1::R`](R) reader structure"]
+        impl crate::Readable for Con1Spec {}
+        #[doc = "`write(|w| ..)` method takes [`con1::W`](W) writer structure"]
+        impl crate::Writable for Con1Spec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "CON2 (rw) register accessor: Audio channel status and acknowledgement\n\nYou can [`read`](crate::Reg::read) this register and get [`con2::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con2::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con2`] module"]
+    #[doc(alias = "CON2")]
+    pub type Con2 = crate::Reg<con2::Con2Spec>;
+    #[doc = "Audio channel status and acknowledgement"]
+    pub mod con2 {
+        #[doc = "Register `CON2` reader"]
+        pub type R = crate::R<Con2Spec>;
+        #[doc = "Register `CON2` writer"]
+        pub type W = crate::W<Con2Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Audio channel status and acknowledgement\n\nYou can [`read`](crate::Reg::read) this register and get [`con2::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con2::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Con2Spec;
+        impl crate::RegisterSpec for Con2Spec {
+            type Ux = u8;
+        }
+        #[doc = "`read()` method returns [`con2::R`](R) reader structure"]
+        impl crate::Readable for Con2Spec {}
+        #[doc = "`write(|w| ..)` method takes [`con2::W`](W) writer structure"]
+        impl crate::Writable for Con2Spec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "CON3 (rw) register accessor: Audio link control 3\n\nYou can [`read`](crate::Reg::read) this register and get [`con3::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con3::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con3`] module"]
+    #[doc(alias = "CON3")]
+    pub type Con3 = crate::Reg<con3::Con3Spec>;
+    #[doc = "Audio link control 3"]
+    pub mod con3 {
+        #[doc = "Register `CON3` reader"]
+        pub type R = crate::R<Con3Spec>;
+        #[doc = "Register `CON3` writer"]
+        pub type W = crate::W<Con3Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Audio link control 3\n\nYou can [`read`](crate::Reg::read) this register and get [`con3::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con3::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Con3Spec;
+        impl crate::RegisterSpec for Con3Spec {
+            type Ux = u8;
+        }
+        #[doc = "`read()` method returns [`con3::R`](R) reader structure"]
+        impl crate::Readable for Con3Spec {}
+        #[doc = "`write(|w| ..)` method takes [`con3::W`](W) writer structure"]
+        impl crate::Writable for Con3Spec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "ADR (w) register accessor: Audio channel DMA buffer address\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`adr::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@adr`] module"]
+    #[doc(alias = "ADR")]
+    pub type Adr = crate::Reg<adr::AdrSpec>;
+    #[doc = "Audio channel DMA buffer address"]
+    pub mod adr {
+        #[doc = "Register `ADR[%s]` writer"]
+        pub type W = crate::W<AdrSpec>;
+        impl core::fmt::Debug for crate::generic::Reg<AdrSpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "Audio channel DMA buffer address\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`adr::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct AdrSpec;
+        impl crate::RegisterSpec for AdrSpec {
+            type Ux = u32;
+        }
+        #[doc = "`write(|w| ..)` method takes [`adr::W`](W) writer structure"]
+        impl crate::Writable for AdrSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "LEN (w) register accessor: Audio DMA length\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`len::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@len`] module"]
+    #[doc(alias = "LEN")]
+    pub type Len = crate::Reg<len::LenSpec>;
+    #[doc = "Audio DMA length"]
+    pub mod len {
+        #[doc = "Register `LEN` writer"]
+        pub type W = crate::W<LenSpec>;
+        impl core::fmt::Debug for crate::generic::Reg<LenSpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "Audio DMA length\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`len::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct LenSpec;
+        impl crate::RegisterSpec for LenSpec {
+            type Ux = u16;
+        }
+        #[doc = "`write(|w| ..)` method takes [`len::W`](W) writer structure"]
+        impl crate::Writable for LenSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+}
+#[doc = "DMA priority and message registers"]
+pub type Dma = crate::Periph<dma::RegisterBlock, 0x0001_3f00>;
+impl core::fmt::Debug for Dma {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Dma").finish()
+    }
+}
+#[doc = "DMA priority and message registers"]
+pub mod dma {
+    #[repr(C)]
+    #[doc = "Register block"]
+    pub struct RegisterBlock {
+        pri: [Pri; 5],
+        _reserved1: [u8; 0x0c],
+        msg: Msg,
+        msg_ch: MsgCh,
+        rdh: Rdh,
+        wrl: Wrl,
+        wrh: Wrh,
+    }
+    impl RegisterBlock {
+        #[doc = "0x00..0x14 - DMA priority word"]
+        #[inline(always)]
+        pub const fn pri(&self, n: usize) -> &Pri {
+            &self.pri[n]
+        }
+        #[doc = "Iterator for array of:"]
+        #[doc = "0x00..0x14 - DMA priority word"]
+        #[inline(always)]
+        pub fn pri_iter(&self) -> impl Iterator<Item = &Pri> {
+            self.pri.iter()
+        }
+        #[doc = "0x20 - DMA message"]
+        #[inline(always)]
+        pub const fn msg(&self) -> &Msg {
+            &self.msg
+        }
+        #[doc = "0x24 - DMA message channel"]
+        #[inline(always)]
+        pub const fn msg_ch(&self) -> &MsgCh {
+            &self.msg_ch
+        }
+        #[doc = "0x28 - DMA read high word"]
+        #[inline(always)]
+        pub const fn rdh(&self) -> &Rdh {
+            &self.rdh
+        }
+        #[doc = "0x2c - DMA write low word"]
+        #[inline(always)]
+        pub const fn wrl(&self) -> &Wrl {
+            &self.wrl
+        }
+        #[doc = "0x30 - DMA write high word"]
+        #[inline(always)]
+        pub const fn wrh(&self) -> &Wrh {
+            &self.wrh
+        }
+    }
+    #[doc = "PRI (rw) register accessor: DMA priority word\n\nYou can [`read`](crate::Reg::read) this register and get [`pri::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`pri::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@pri`] module"]
+    #[doc(alias = "PRI")]
+    pub type Pri = crate::Reg<pri::PriSpec>;
+    #[doc = "DMA priority word"]
+    pub mod pri {
+        #[doc = "Register `PRI[%s]` reader"]
+        pub type R = crate::R<PriSpec>;
+        #[doc = "Register `PRI[%s]` writer"]
+        pub type W = crate::W<PriSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "DMA priority word\n\nYou can [`read`](crate::Reg::read) this register and get [`pri::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`pri::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct PriSpec;
+        impl crate::RegisterSpec for PriSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`pri::R`](R) reader structure"]
+        impl crate::Readable for PriSpec {}
+        #[doc = "`write(|w| ..)` method takes [`pri::W`](W) writer structure"]
+        impl crate::Writable for PriSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "MSG (rw) register accessor: DMA message\n\nYou can [`read`](crate::Reg::read) this register and get [`msg::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`msg::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@msg`] module"]
+    #[doc(alias = "MSG")]
+    pub type Msg = crate::Reg<msg::MsgSpec>;
+    #[doc = "DMA message"]
+    pub mod msg {
+        #[doc = "Register `MSG` reader"]
+        pub type R = crate::R<MsgSpec>;
+        #[doc = "Register `MSG` writer"]
+        pub type W = crate::W<MsgSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "DMA message\n\nYou can [`read`](crate::Reg::read) this register and get [`msg::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`msg::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct MsgSpec;
+        impl crate::RegisterSpec for MsgSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`msg::R`](R) reader structure"]
+        impl crate::Readable for MsgSpec {}
+        #[doc = "`write(|w| ..)` method takes [`msg::W`](W) writer structure"]
+        impl crate::Writable for MsgSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "MSG_CH (r) register accessor: DMA message channel\n\nYou can [`read`](crate::Reg::read) this register and get [`msg_ch::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@msg_ch`] module"]
+    #[doc(alias = "MSG_CH")]
+    pub type MsgCh = crate::Reg<msg_ch::MsgChSpec>;
+    #[doc = "DMA message channel"]
+    pub mod msg_ch {
+        #[doc = "Register `MSG_CH` reader"]
+        pub type R = crate::R<MsgChSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "DMA message channel\n\nYou can [`read`](crate::Reg::read) this register and get [`msg_ch::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct MsgChSpec;
+        impl crate::RegisterSpec for MsgChSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`msg_ch::R`](R) reader structure"]
+        impl crate::Readable for MsgChSpec {}
+    }
+    #[doc = "RDH (rw) register accessor: DMA read high word\n\nYou can [`read`](crate::Reg::read) this register and get [`rdh::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`rdh::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@rdh`] module"]
+    #[doc(alias = "RDH")]
+    pub type Rdh = crate::Reg<rdh::RdhSpec>;
+    #[doc = "DMA read high word"]
+    pub mod rdh {
+        #[doc = "Register `RDH` reader"]
+        pub type R = crate::R<RdhSpec>;
+        #[doc = "Register `RDH` writer"]
+        pub type W = crate::W<RdhSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "DMA read high word\n\nYou can [`read`](crate::Reg::read) this register and get [`rdh::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`rdh::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct RdhSpec;
+        impl crate::RegisterSpec for RdhSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`rdh::R`](R) reader structure"]
+        impl crate::Readable for RdhSpec {}
+        #[doc = "`write(|w| ..)` method takes [`rdh::W`](W) writer structure"]
+        impl crate::Writable for RdhSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "WRL (rw) register accessor: DMA write low word\n\nYou can [`read`](crate::Reg::read) this register and get [`wrl::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`wrl::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@wrl`] module"]
+    #[doc(alias = "WRL")]
+    pub type Wrl = crate::Reg<wrl::WrlSpec>;
+    #[doc = "DMA write low word"]
+    pub mod wrl {
+        #[doc = "Register `WRL` reader"]
+        pub type R = crate::R<WrlSpec>;
+        #[doc = "Register `WRL` writer"]
+        pub type W = crate::W<WrlSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "DMA write low word\n\nYou can [`read`](crate::Reg::read) this register and get [`wrl::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`wrl::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct WrlSpec;
+        impl crate::RegisterSpec for WrlSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`wrl::R`](R) reader structure"]
+        impl crate::Readable for WrlSpec {}
+        #[doc = "`write(|w| ..)` method takes [`wrl::W`](W) writer structure"]
+        impl crate::Writable for WrlSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "WRH (rw) register accessor: DMA write high word\n\nYou can [`read`](crate::Reg::read) this register and get [`wrh::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`wrh::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@wrh`] module"]
+    #[doc(alias = "WRH")]
+    pub type Wrh = crate::Reg<wrh::WrhSpec>;
+    #[doc = "DMA write high word"]
+    pub mod wrh {
+        #[doc = "Register `WRH` reader"]
+        pub type R = crate::R<WrhSpec>;
+        #[doc = "Register `WRH` writer"]
+        pub type W = crate::W<WrhSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "DMA write high word\n\nYou can [`read`](crate::Reg::read) this register and get [`wrh::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`wrh::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct WrhSpec;
+        impl crate::RegisterSpec for WrhSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`wrh::R`](R) reader structure"]
+        impl crate::Readable for WrhSpec {}
+        #[doc = "`write(|w| ..)` method takes [`wrh::W`](W) writer structure"]
+        impl crate::Writable for WrhSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+}
+#[doc = "DMA memory copy engine"]
+pub type Dcp = crate::Periph<dcp::RegisterBlock, 0x0004_1300>;
+impl core::fmt::Debug for Dcp {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Dcp").finish()
+    }
+}
+#[doc = "DMA memory copy engine"]
+pub mod dcp {
+    #[repr(C)]
+    #[doc = "Register block"]
+    pub struct RegisterBlock {
+        con: Con,
+        adr: Adr,
+    }
+    impl RegisterBlock {
+        #[doc = "0x00 - Copy engine control and status"]
+        #[inline(always)]
+        pub const fn con(&self) -> &Con {
+            &self.con
+        }
+        #[doc = "0x04 - Copy task descriptor address"]
+        #[inline(always)]
+        pub const fn adr(&self) -> &Adr {
+            &self.adr
+        }
+    }
+    #[doc = "CON (rw) register accessor: Copy engine control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con`] module"]
+    #[doc(alias = "CON")]
+    pub type Con = crate::Reg<con::ConSpec>;
+    #[doc = "Copy engine control and status"]
+    pub mod con {
+        #[doc = "Register `CON` reader"]
+        pub type R = crate::R<ConSpec>;
+        #[doc = "Register `CON` writer"]
+        pub type W = crate::W<ConSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Copy engine control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct ConSpec;
+        impl crate::RegisterSpec for ConSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`con::R`](R) reader structure"]
+        impl crate::Readable for ConSpec {}
+        #[doc = "`write(|w| ..)` method takes [`con::W`](W) writer structure"]
+        impl crate::Writable for ConSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "ADR (rw) register accessor: Copy task descriptor address\n\nYou can [`read`](crate::Reg::read) this register and get [`adr::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`adr::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@adr`] module"]
+    #[doc(alias = "ADR")]
+    pub type Adr = crate::Reg<adr::AdrSpec>;
+    #[doc = "Copy task descriptor address"]
+    pub mod adr {
+        #[doc = "Register `ADR` reader"]
+        pub type R = crate::R<AdrSpec>;
+        #[doc = "Register `ADR` writer"]
+        pub type W = crate::W<AdrSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "Copy task descriptor address\n\nYou can [`read`](crate::Reg::read) this register and get [`adr::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`adr::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct AdrSpec;
+        impl crate::RegisterSpec for AdrSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`adr::R`](R) reader structure"]
+        impl crate::Readable for AdrSpec {}
+        #[doc = "`write(|w| ..)` method takes [`adr::W`](W) writer structure"]
+        impl crate::Writable for AdrSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+}
 #[unsafe(no_mangle)]
 static mut DEVICE_PERIPHERALS: bool = false;
 #[doc = r" All the peripherals."]
@@ -1463,6 +3222,54 @@ pub struct Peripherals {
     pub baseband: Baseband,
     #[doc = "RNG"]
     pub rng: Rng,
+    #[doc = "TIMER0"]
+    pub timer0: Timer0,
+    #[doc = "TIMER1"]
+    pub timer1: Timer1,
+    #[doc = "TIMER2"]
+    pub timer2: Timer2,
+    #[doc = "TIMER3"]
+    pub timer3: Timer3,
+    #[doc = "TIMER4"]
+    pub timer4: Timer4,
+    #[doc = "TIMER5"]
+    pub timer5: Timer5,
+    #[doc = "PA"]
+    pub pa: Pa,
+    #[doc = "PB"]
+    pub pb: Pb,
+    #[doc = "PC"]
+    pub pc: Pc,
+    #[doc = "PD"]
+    pub pd: Pd,
+    #[doc = "PE"]
+    pub pe: Pe,
+    #[doc = "PF"]
+    pub pf: Pf,
+    #[doc = "PG"]
+    pub pg: Pg,
+    #[doc = "PH"]
+    pub ph: Ph,
+    #[doc = "SPI0"]
+    pub spi0: Spi0,
+    #[doc = "SPI1"]
+    pub spi1: Spi1,
+    #[doc = "SPI2"]
+    pub spi2: Spi2,
+    #[doc = "SPI3"]
+    pub spi3: Spi3,
+    #[doc = "UART0"]
+    pub uart0: Uart0,
+    #[doc = "UART1"]
+    pub uart1: Uart1,
+    #[doc = "UART2"]
+    pub uart2: Uart2,
+    #[doc = "ALNK0"]
+    pub alnk0: Alnk0,
+    #[doc = "DMA"]
+    pub dma: Dma,
+    #[doc = "DCP"]
+    pub dcp: Dcp,
 }
 impl Peripherals {
     #[doc = r" Returns all the peripherals *once*."]
@@ -1487,6 +3294,30 @@ impl Peripherals {
         Peripherals {
             baseband: unsafe { Baseband::steal() },
             rng: unsafe { Rng::steal() },
+            timer0: unsafe { Timer0::steal() },
+            timer1: unsafe { Timer1::steal() },
+            timer2: unsafe { Timer2::steal() },
+            timer3: unsafe { Timer3::steal() },
+            timer4: unsafe { Timer4::steal() },
+            timer5: unsafe { Timer5::steal() },
+            pa: unsafe { Pa::steal() },
+            pb: unsafe { Pb::steal() },
+            pc: unsafe { Pc::steal() },
+            pd: unsafe { Pd::steal() },
+            pe: unsafe { Pe::steal() },
+            pf: unsafe { Pf::steal() },
+            pg: unsafe { Pg::steal() },
+            ph: unsafe { Ph::steal() },
+            spi0: unsafe { Spi0::steal() },
+            spi1: unsafe { Spi1::steal() },
+            spi2: unsafe { Spi2::steal() },
+            spi3: unsafe { Spi3::steal() },
+            uart0: unsafe { Uart0::steal() },
+            uart1: unsafe { Uart1::steal() },
+            uart2: unsafe { Uart2::steal() },
+            alnk0: unsafe { Alnk0::steal() },
+            dma: unsafe { Dma::steal() },
+            dcp: unsafe { Dcp::steal() },
         }
     }
 }

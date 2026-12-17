@@ -1,6 +1,6 @@
 [package]
 name = "wl82-pac"
-description = "Peripheral access for the JieLi WL82 (AC791N) Bluetooth baseband and RNG"
+description = "Peripheral access for the JieLi WL82 (AC791N) microcontroller"
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true

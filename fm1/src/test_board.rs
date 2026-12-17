@@ -353,6 +353,7 @@ fn timer2_alarm_arms_acknowledges_and_leaves_other_timers_alone() {
         chip.regs.insert(0x10600, 9 | (1 << 15));
     });
     drop(alarm);
+    assert!(timers.take_alarm().is_none());
     assert_eq!(read(0x10600), 0);
     assert_eq!((read(0x10800), read(0x10900)), clocks);
 }
@@ -506,7 +507,7 @@ fn blink_and_display_use_the_board_api() {
 #[test]
 fn completion_before_resuming_after_preemption_wins() {
     let _display = DISPLAY.lock().expect("exclusive display");
-    let mut lcd = display::DisplayPort(Token::new()).init().expect("SPI init");
+    let mut lcd = display::DisplayPort::new().init().expect("SPI init");
     lcd.write_rect_buffered(0, 0, 1, 1, &[0x12, 0x34])
         .expect("submit");
     CHIP.with_borrow_mut(|chip| {

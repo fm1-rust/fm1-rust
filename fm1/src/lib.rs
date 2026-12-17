@@ -30,12 +30,7 @@ pub mod time;
 pub mod trs_midi;
 pub mod usb_midi;
 use core::marker::PhantomData;
-#[cfg(fm1)]
-use core::sync::atomic::{AtomicBool, Ordering};
 use embedded_hal::digital::{ErrorType, InputPin};
-
-#[cfg(fm1)]
-static TAKEN: AtomicBool = AtomicBool::new(false);
 
 /// A private token keeps peripheral access on the core which acquired it.
 #[derive(Debug)]
@@ -70,16 +65,14 @@ impl Board {
     ///
     /// Starts the two timers and leaves the interrupt controller to the runtime.
     /// Bind TIMER5 and call [`time::Timers::on_interrupt`] to maintain the 100 Hz
-    /// tick count. Returns `None` on other cores, on a host, or after acquisition.
+    /// tick count. Returns `None` on other cores, on a host, or if the board
+    /// or its underlying [PAC](wl82_pac::take) has already been claimed.
     #[must_use]
     pub fn take() -> Option<Self> {
         #[cfg(fm1)]
         {
-            if cpu0::on_cpu0() && !TAKEN.swap(true, Ordering::Relaxed) {
-                return Some(Self::init(
-                    #[cfg(feature = "bluetooth")]
-                    wl82_pac::take()?,
-                ));
+            if cpu0::on_cpu0() {
+                return Some(Self::init(wl82_pac::take()?));
             }
         }
         None
@@ -94,21 +87,28 @@ impl Board {
     #[doc(hidden)]
     #[must_use]
     pub unsafe fn from_reset() -> Self {
-        #[cfg(fm1)]
-        TAKEN.store(true, Ordering::Relaxed);
         let board = Self::init(
-            #[cfg(all(fm1, feature = "bluetooth"))]
+            #[cfg(fm1)]
             wl82_pac::take().expect("WL82 already claimed before board startup"),
         );
         time::install_tick_interrupt();
         board
     }
 
-    fn init(#[cfg(all(fm1, feature = "bluetooth"))] peripherals: wl82_pac::Peripherals) -> Self {
+    fn init(#[cfg(fm1)] peripherals: wl82_pac::Peripherals) -> Self {
         #[cfg(fm1)]
         power::snapshot_reset_cause();
         let panel = panel::Play::init();
-        let timers = time::Timers::start();
+        // Split the one PAC claim into board resources. Blocks still
+        // accessed through the existing drivers remain reserved until reset.
+        let timers = time::Timers::start(
+            #[cfg(fm1)]
+            peripherals.timer2,
+            #[cfg(fm1)]
+            peripherals.timer4,
+            #[cfg(fm1)]
+            peripherals.timer5,
+        );
         Self {
             #[cfg(feature = "audio")]
             audio: audio::AudioPort(Token::new()),
@@ -116,11 +116,16 @@ impl Board {
             bluetooth: bluetooth::BluetoothPort {
                 core: Token::new(),
                 #[cfg(fm1)]
-                peripherals,
+                baseband: peripherals.baseband,
+                #[cfg(fm1)]
+                rng: peripherals.rng,
             },
             panel,
             timers,
-            display: display::DisplayPort(Token::new()),
+            display: display::DisplayPort::new(
+                #[cfg(fm1)]
+                peripherals.spi1,
+            ),
             headphones: HeadphoneJack(Token::new()),
         }
     }
@@ -208,7 +213,7 @@ fn prepare_reset() {
     // SAFETY: both callers own terminal reset paths and never return.
     unsafe { fm1_cli() };
     trs_midi::stop();
-    registers::write(time::T5_CON, 0x4000);
+    registers::write(wl82_pac::Timer5::ptr().addr(), 0x4000);
 }
 
 #[cfg(fm1)]

@@ -1,6 +1,6 @@
-//! Register access for the JieLi WL82 (AC791N) Bluetooth baseband and RNG.
+//! Register access for the JieLi WL82 (AC791N) peripherals.
 //!
-//! [`take`] claims both peripherals once. Applications using the FM-1 BSP
+//! [`take`] claims the mapped peripherals once. Applications using the FM-1 BSP
 //! should let the BSP claim them. A peripheral can be moved into a driver.
 //!
 //! ```compile_fail,E0382
@@ -31,6 +31,7 @@
     missing_copy_implementations,
     missing_debug_implementations,
     missing_docs,
+    non_camel_case_types,
     unused_qualifications,
     clippy::arithmetic_side_effects,
     clippy::missing_panics_doc,
@@ -41,6 +42,15 @@ mod generated;
 pub use generated::generic::*;
 pub use generated::{Baseband, Peripherals, Rng, baseband, generic, rng};
 
+pub use generated::{
+    Alnk0, Dcp, Dma, Spi0, Spi1, Spi2, Spi3, Uart0, Uart1, Uart2, alnk0, dcp, dma, spi0, spi1,
+    spi2, spi3, uart0, uart1, uart2,
+};
+pub use generated::{
+    Interrupt, Pa, Pb, Pc, Pd, Pe, Pf, Pg, Ph, Timer0, Timer1, Timer2, Timer3, Timer4, Timer5, pa,
+    pb, pc, pd, pe, pf, pg, ph, timer0, timer1, timer2, timer3, timer4, timer5,
+};
+
 // Enabling the generated take() would introduce an independent claim flag.
 #[cfg(feature = "critical-section")]
 compile_error!("The WL82 PAC uses a single atomic claim, independent of critical-section.");
@@ -48,7 +58,7 @@ compile_error!("The WL82 PAC uses a single atomic claim, independent of critical
 /// Claim the complete register map once per reset on pi32v2.
 ///
 /// Returns `None` on the host and after the first successful call, even
-/// after dropping both handles. The claim does not initialize the radio
+/// after dropping the handles. The claim does not initialize the radio
 /// or synchronize accesses to registers shared with interrupt handlers.
 /// Unsafe callers of `steal` must exclude all other users, including
 /// subsequent safe callers of this function.

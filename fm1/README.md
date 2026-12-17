@@ -31,6 +31,19 @@ entry path.
 
 ## Board peripherals
 
+Board startup claims [`wl82-pac`](../wl82-pac/) once on CPU0. Let the
+BSP make that claim. Calling `wl82_pac::take()` first prevents the board
+from starting. Move the board fields into their tasks. For example,
+`board.display` owns SPI1 and `board.timers` owns TIMER2, TIMER4, and
+TIMER5. Taking an alarm moves TIMER2 out of the clock driver. With
+`bluetooth` enabled, `board.bluetooth` owns the BLE baseband and RNG.
+
+The PAC also describes peripherals whose drivers still use the existing
+MMIO paths. The BSP reserves those blocks too. In particular, neither
+the DMA priority block nor the DCP copy engine is available as a spare
+DMA channel. The [register notes](../wl82-pac/README.md) document the
+sources and remaining uncertainties.
+
 `fm1::identity::chip_id()` reads the full WL82 register. For m-bootloader,
 compare `identity::bootloader()?.board` with `identity::FM1_BOARD` and use
 `version()` for the optional build string. A direct boot can leave a stale
