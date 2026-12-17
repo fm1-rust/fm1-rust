@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! Bind the HCI central to the WL82 for the duration of each radio callback.
+//! Bind the HCI controller to the WL82 for the duration of each radio callback.
 
 use super::{Controller, Radio, State};
 use crate::bsp::controller_io;
@@ -35,9 +35,8 @@ impl hw::Handler for State {
         self.take_waker()
     }
 
-    // This HCI controller only initiates connections as a central.
-    fn connection_request(&mut self, _: &mut hw::Radio, _: &[u8]) -> bool {
-        false
+    fn connection_request(&mut self, radio: &mut hw::Radio, pdu: &[u8]) -> bool {
+        self.accept_connection(&mut controller_io(radio), pdu)
     }
 
     fn central_connected(&mut self, radio: &mut hw::Radio) {

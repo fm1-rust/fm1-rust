@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! In-process HCI controller for legacy scanning and one LE central link.
+//! In-process HCI controller for scanning, advertising, and one LE link.
 //!
 //! Enable `hci` and use [`Controller`] with a `bt-hci` 0.10 host. Both the
 //! WL82 (feature `fm1`) and [`SimulatedRadio`] run the same link layer.
 //! By default the host owns L2CAP and ATT on an open link. With the
 //! `hci-pairing` feature the controller can complete LE Legacy Pairing
-//! before making a connection available to the host.
+//! as a central before making a connection available to the host.
 //!
 //! With TrouBLE 0.8, configure the random address from [`Controller::address`]
 //! and run the host alongside its scanner and central. Use a 40 ms scan
 //! interval, a 37.5 ms window, and disabled duplicate filtering. Stop scanning
-//! before connecting to one peer by address. Keep the host runner alive to
-//! process cancellation, disconnection, and packet completions.
+//! before connecting to one peer by address. As a peripheral, use undirected
+//! connectable legacy advertising on all three primary channels. Start a new
+//! advertising session after each disconnection. Keep the host runner alive
+//! to process cancellation, disconnection, and packet completions.
 
+mod advertising;
 mod commands;
 mod events;
 mod reports;
@@ -159,10 +162,11 @@ impl<'a> Controller<'a> {
     /// It uses LE Legacy Just Works with a 16-byte key. This does not
     /// authenticate the peer. Failure terminates the link without exposing
     /// plaintext data. HCI Reset forgets the RAM bond and retains the policy.
+    /// This policy disables advertising because pairing is central-only.
     ///
     /// # Errors
     /// Returns [`Error::Busy`] if the controller is already scanning,
-    /// connecting, connected, or waiting for the host to drain events.
+    /// advertising, connecting, connected, or waiting for the host to drain events.
     #[cfg(feature = "hci-pairing")]
     pub fn require_encryption(self) -> Result<Self, Error> {
         self.radio.poll(|state| state.require_encryption(None))?;

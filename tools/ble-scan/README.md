@@ -1,4 +1,4 @@
-# FM-1 TrouBLE scan and connection monitor
+# FM-1 TrouBLE monitors and wireless MIDI keyboard
 
 Exercise the WL82 through the in-process [HCI controller](../../fm1-bluetooth/src/hci.rs)
 and the published [TrouBLE host](https://docs.rs/trouble-host/0.8.0/).
@@ -7,7 +7,8 @@ open connection to the DJControl Mix Ultra, an ATT MTU exchange, and
 HCI transmit credits. The `midi` feature adds MIDI input over that
 connection. The `encrypted` feature requires link encryption before
 TrouBLE can begin discovery. The [Hercules monitor](../ble-hercules/README.md)
-exercises the separate built-in MIDI host.
+exercises the separate built-in MIDI host. The `--peripheral` build turns
+the FM-1 into a [wireless MIDI keyboard](#wireless-midi-keyboard).
 
 ## Build
 
@@ -16,6 +17,29 @@ bin directory. From the repository root run `./tools/ble-scan/build.sh`.
 The app-only image is `tools/ble-scan/target/firmware/ble-scan.fwsc`.
 For the report parser tests, use a regular host toolchain and run
 `cargo test --locked --manifest-path tools/ble-scan/Cargo.toml`.
+
+## Wireless MIDI keyboard
+
+Run `./tools/ble-scan/build.sh --peripheral` and flash
+`tools/ble-scan/target/firmware/ble-peripheral.fwsc` with M-Flasher.
+This app uses one open BLE-MIDI connection. A nearby host can connect
+without pairing.
+
+1. Wait for `ADVERTISING`. On a Mac, open MIDI Studio in Audio MIDI Setup,
+   click Configure Bluetooth, and connect to `FM-1 MIDI`.
+2. `CONNECTED` means the link is up. `MIDI READY` and a green PLAY LED
+   mean the host subscribed to notifications.
+3. Route the input to an instrument in your DAW. Play the keys or tap
+   PLAY to send middle C (MIDI note 60). Check that `TX` increases for
+   both the press and release.
+4. Send notes 53 through 79 back from the DAW. Check that `RX` increases,
+   the corresponding keys light while held, and `BAD` stays at zero.
+   The keyboard does not echo incoming events.
+5. Disconnect and look for `ADVERTISING` again. Reconnect and play a few
+   notes. Hold PLAY for two seconds to return to M-Flasher.
+
+Run the keyboard tests on the host with
+`cargo test --locked --manifest-path tools/ble-scan/Cargo.toml --features peripheral --bin ble-peripheral`.
 
 ## Default scanner on the FM-1
 
@@ -174,9 +198,10 @@ controller accept list. The foreground loop polls the same host runner
 on CPU0 across rounds. It tracks up to eight MIDI source addresses per
 round to associate a service list with a later scan response.
 
-The display takes a snapshot every 100 ms. The loop transfers one row
-at a time and polls the host between rows so a full redraw does not
-block processing of encrypted notifications.
+The display takes a snapshot every 100 ms. The central monitors transfer
+one row at a time and poll the host between rows. The keyboard also
+scans the LED matrix in the foreground. It paints at most one changed
+character per column scan to keep the PLAY LED steady.
 
 The [application runtime](src/runtime.rs) extends the BSP's wrapping
 100 Hz TIMER5 count for Embassy time. Its single alarm wakes the shared

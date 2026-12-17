@@ -17,9 +17,8 @@ use bt_hci::{
         le::{
             LeAddDeviceToFilterAcceptList, LeClearFilterAcceptList, LeConnUpdate, LeCreateConn,
             LeCreateConnCancel, LeReadBufferSize, LeReadBufferSizeReturn,
-            LeReadFilterAcceptListSize, LeSetAdvData, LeSetAdvEnable, LeSetAdvParams,
-            LeSetEventMask, LeSetExtAdvEnable, LeSetExtScanEnable, LeSetRandomAddr,
-            LeSetScanEnable, LeSetScanParams, LeSetScanResponseData,
+            LeReadFilterAcceptListSize, LeSetEventMask, LeSetExtAdvEnable, LeSetExtScanEnable,
+            LeSetRandomAddr, LeSetScanEnable, LeSetScanParams,
         },
         link_control::Disconnect,
         status::ReadRssi,
@@ -28,7 +27,7 @@ use bt_hci::{
     param::{AddrKind, BdAddr, Error as Status, LeScanKind, ScanningFilterPolicy},
 };
 
-type Result<T> = core::result::Result<T, cmd::Error<Error>>;
+pub(super) type Result<T> = core::result::Result<T, cmd::Error<Error>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Parameters {
@@ -38,7 +37,7 @@ pub(super) struct Parameters {
 }
 
 impl Controller<'_> {
-    fn require_idle(&self) -> Result<()> {
+    pub(super) fn require_idle(&self) -> Result<()> {
         if !self.radio.poll(|rx| rx.idle()) {
             return Err(Status::CMD_DISALLOWED.into());
         }
@@ -214,11 +213,7 @@ unsupported!(
     ReadRssi,
     LeAddDeviceToFilterAcceptList,
     LeSetExtScanEnable,
-    LeSetAdvEnable,
     LeSetExtAdvEnable<'_>,
-    LeSetAdvData,
-    LeSetAdvParams,
-    LeSetScanResponseData,
 );
 
 impl ControllerCmdAsync<LeCreateConn> for Controller<'_> {
@@ -259,6 +254,7 @@ impl ControllerCmdAsync<LeCreateConn> for Controller<'_> {
             random: p.peer_addr_kind == AddrKind::RANDOM,
             interval: min,
             timeout,
+            ..Default::default()
         };
         self.radio.run(Action::Create {
             own,

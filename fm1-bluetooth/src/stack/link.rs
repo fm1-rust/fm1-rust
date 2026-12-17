@@ -106,6 +106,8 @@ pub(super) struct LinkState {
     pub(super) sr: [u8; 39],
     pub(super) sr_len: u8,
     interval: u16,
+    latency: u16,
+    sca: u8,
     timeout: u16,
     pub(super) last_evt: u16,
     win_size: u8,
@@ -147,6 +149,8 @@ pub(super) const EMPTY: LinkState = LinkState {
     sr: [0; 39],
     sr_len: 0,
     interval: 0,
+    latency: 0,
+    sca: 0,
     timeout: 0,
     last_evt: 0,
     win_size: 0,
@@ -240,6 +244,7 @@ impl LinkState {
         let channel_change = self.channel_instant.take_if(|instant| due(*instant));
         if let Some(update) = update {
             self.interval = update.interval;
+            self.latency = update.latency;
             self.timeout = update.timeout;
             self.t_rx = now;
         }
@@ -319,6 +324,21 @@ impl super::Controller {
     }
 
     #[cfg(feature = "hci")]
+    pub(crate) fn latency(&self) -> u16 {
+        self.link.latency
+    }
+
+    #[cfg(feature = "hci")]
+    pub(crate) fn clock_accuracy(&self) -> u8 {
+        self.link.sca
+    }
+
+    #[cfg(feature = "hci")]
+    pub(crate) fn peer_address(&self) -> ([u8; 6], bool) {
+        (self.link.peer, self.link.peer_rand != 0)
+    }
+
+    #[cfg(feature = "hci")]
     pub(crate) fn send_acl(&mut self, start: bool, payload: &[u8]) -> bool {
         self.link.can_send() && self.link.data.push_acl(start, payload)
     }
@@ -363,20 +383,23 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
     }
 
     pub(super) fn advertise(&mut self) {
-        // Legacy advertising uses 625 us units and a bit per primary
-        // channel. Advertise every 100 ms on channels 37, 38, and 39.
+        self.advertise_with(160); // 100 ms in 625 us units
+    }
+
+    pub(crate) fn advertise_with(&mut self, interval: u16) {
+        // One bit per primary channel. Always use channels 37, 38, and 39.
         self.state.link.state = State::Advertising;
         self.radio.adv_start(
             &self.state.link.adv,
             self.state.link.adv_len,
             &self.state.link.sr,
             self.state.link.sr_len,
-            160,
+            interval,
             7,
         );
     }
 
-    pub(super) fn set_advertising_data(&mut self, ad: &[u8], sr: &[u8]) {
+    pub(crate) fn set_advertising_data(&mut self, ad: &[u8], sr: &[u8]) {
         let address = self.state.link.addr;
         let tx_add = self.state.link.addr_rand << 6;
         self.state.link.adv_len = advertising_pdu(&mut self.state.link.adv, tx_add, &address, ad);
@@ -438,6 +461,8 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         link.peer_rand = peer_rand;
         link.central = central;
         link.interval = c.interval;
+        link.latency = c.latency;
+        link.sca = c.sca;
         link.timeout = c.timeout;
         link.win_size = c.win_size;
         link.win_offset = c.win_offset;
@@ -448,7 +473,7 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         link.t_start = link.t_rx;
     }
 
-    pub(super) fn connection_request(&mut self, pdu: &[u8]) -> bool {
+    pub(crate) fn connection_request(&mut self, pdu: &[u8]) -> bool {
         if self.state.link.state != State::Advertising {
             return false;
         }
@@ -627,9 +652,10 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
                     self.close(BLE_ERR_INVALID_LL_PARAMS);
                     return;
                 }
-                // Validate the peer's latency above. Our radio attends every event.
-                update.latency = 0;
+                // Report the negotiated latency to the host, even though
+                // the WL82 attends every event.
                 self.state.link.update = Some(update);
+                update.latency = 0;
                 self.radio.conn_update(&update);
                 if self.state.link.rproc == Procedure::Update {
                     self.state.link.rproc = Procedure::None;

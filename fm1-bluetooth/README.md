@@ -55,20 +55,22 @@ in milliseconds modulo 8192. Running status ends at a packet boundary.
 Only System Exclusive messages may span packets. The [module example]
 shows a two-note packet that crosses the timestamp wrap.
 
-## Scanning and connecting with another host
+## Using another host over HCI
 
 The optional `hci` feature exposes an experimental
 [`bt-hci` 0.10](https://docs.rs/bt-hci/0.10.1/bt_hci/controller/trait.Controller.html)
-controller for legacy LE scanning and one direct central connection.
-It runs in process. Choose one owner for the radio at startup.
-Connections are open by default.
+controller for legacy LE scanning, advertising, and one connection in
+either role. It runs in process. Choose one owner for the radio at
+startup. Connections are open by default.
 
 With the default `fm1` feature, pass the board's Bluetooth port to
 `hci::Controller::start` on CPU0. With [TrouBLE 0.8](https://docs.rs/trouble-host/0.8.0/trouble_host/),
 pass the controller's `address()` to `Address::random` before moving
 the controller into `trouble_host::new`. Call `set_random_address` on
-the builder. Keep the host runner alive throughout scanning, connecting,
-and disconnecting. The executor must accept wakeups from radio interrupts.
+the builder. Keep the host runner alive across connections. The executor
+must accept wakeups from radio interrupts.
+
+### Scanning and connecting as a central
 
 Use a 37.5 ms window every 40 ms. The WL82 needs a 2.5 ms gap and
 supports windows up to 37.5 ms with the current stop timeout. TrouBLE's
@@ -78,7 +80,6 @@ Use active scanning to retrieve names sent in scan responses.
 
 The queue holds 16 reports and drops new arrivals when full. RSSI is
 reported as unavailable until the WL82 readings can be calibrated.
-Directed and extended advertising are unsupported.
 
 Stop the scan before calling `central.connect`. Pass one address in
 TrouBLE's `ConnectConfig` filter list. With a single peer, TrouBLE sends
@@ -89,12 +90,22 @@ The [connection monitor](../tools/ble-scan/src/connect.rs) uses 11.25 ms
 and a two-second supervision timeout. It waits for the first successful
 radio exchange before reporting connection success on an open link.
 
-### Requiring encryption
+### Advertising as a peripheral
+
+Use connectable, undirected legacy advertising on all three primary
+channels with a random static address and no filtering. The controller
+selects the shortest requested interval between 20 ms and 10.24 s.
+Advertising data and scan response data can each occupy up to 31 bytes.
+Stop scanning before advertising. After a disconnect, advertise again
+to accept a new connection.
+
+### Requiring encryption as a central
 
 Enable `hci-pairing` and call `require_encryption()` on the idle controller
 before passing it to the host. For the TrouBLE MIDI client, enable both
 `trouble` and `hci-pairing` on `fm1-bluetooth`. Leave TrouBLE's own security
-manager disabled.
+manager disabled. The controller rejects advertising while this policy
+is active. Use the built-in host for peripheral pairing.
 
 During setup the adapter handles the Security Manager Protocol (SMP)
 on L2CAP channel 6.
@@ -128,7 +139,7 @@ addresses. HCI Reset clears that key and keeps the encryption requirement.
 
 The host owns L2CAP framing. Each of the four transmit credits covers
 one HCI ACL packet of up to 251 octets, including any L2CAP header.
-The controller returns a credit when the peripheral acknowledges the
+The controller returns a credit when the peer acknowledges the
 final link fragment. On disconnection the host can reclaim all outstanding
 credits. The receiver holds four fragments. If the runner falls behind
 and a fifth arrives, the controller disconnects to prevent reassembly
@@ -162,8 +173,26 @@ disconnect, drop the listener and client and rediscover on the next link.
 
 The [MIDI input monitor](../tools/ble-scan/src/midi.rs) shows how to
 handle a silent controller, a lost link, and ATT errors on open or
-encrypted connections. Use the built-in MIDI host for transmission
-and peripheral operation.
+encrypted connections. Use the built-in MIDI host to send as a central.
+
+## Playing a MIDI instrument over TrouBLE
+
+Enable `trouble-peripheral` to expose the [MIDI GATT server](src/midi/peripheral.rs).
+It works with `default-features = false` and accepts one unencrypted link.
+Advertise `midi::peripheral::ADV_DATA` and put the local name in the scan
+response. Create a fresh table for each connection with
+`midi::peripheral::server` and attach it with `with_attribute_server`.
+
+Poll the GATT connection alongside the host runner. Decode MIDI I/O
+writes with `midi::Decoder` and use `accept_unprocessed` to acknowledge
+them without storing the last packet as a readable value. Let TrouBLE
+handle discovery and subscription writes. When `io.should_notify(&conn)`
+is true, send encoded packets with `io.notify_raw`. Limit each value to
+the negotiated ATT MTU minus three bytes.
+
+The [wireless keyboard](../tools/ble-scan/src/peripheral.rs) shows both
+directions. Each new client must enable notifications before receiving
+keystrokes.
 
 ## Protocol stack
 
@@ -196,6 +225,7 @@ cargo test -p fm1-bluetooth --all-features --locked
 cargo test -p fm1-bluetooth --no-default-features --locked
 cargo test -p fm1-bluetooth --no-default-features --features hci --locked
 cargo test -p fm1-bluetooth --no-default-features --features hci-pairing,trouble --locked
+cargo test -p fm1-bluetooth --no-default-features --features trouble-peripheral --locked
 ```
 
 Tests live beside the code they exercise in `src/stack/`, `src/midi/`,
@@ -205,6 +235,11 @@ pairs a central and a peripheral, subscribes to MIDI notifications, and
 exchanges encrypted MIDI in both directions. It then corrupts a message
 integrity check (MIC) and verifies that the central closes the link
 without delivering the damaged message.
+
+The [TrouBLE peripheral test](src/hci/tests/trouble/peripheral.rs) drives
+a simulated central through two connections. It checks the advertised
+UUID, discovery, writes with and without a response, notifications, and
+fresh subscription state on reconnect.
 
 The [encrypted TrouBLE regression test](src/hci/tests/trouble/pairing.rs)
 starts with the peer's early MTU and connection parameter requests. It

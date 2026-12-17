@@ -19,8 +19,11 @@ pub(super) type Buffer = [u8; MAX_PACKET];
 pub(super) struct Parameters {
     pub(super) peer: [u8; 6],
     pub(super) random: bool,
+    pub(super) peripheral: bool,
     pub(super) interval: u16,
+    pub(super) latency: u16,
     pub(super) timeout: u16,
+    pub(super) sca: u8,
 }
 
 // Format HCI events after releasing the radio. The only large copy in a
@@ -37,24 +40,31 @@ pub(super) enum Packet {
 impl Packet {
     pub(super) fn borrow(self, buf: &mut Buffer) -> ControllerToHostPacket<'_> {
         // Core Vol 4, Part E, 7.7.65.1 and 7.7.65.3. LE events include
-        // the subevent byte. We are always the central, with zero latency.
+        // the subevent byte. Role 0 is central and 1 is peripheral.
         let (kind, len) = match self {
             Self::Report(report) => return ControllerToHostPacket::Event(report.event(buf)),
             Self::Complete(handle, status, p) => {
                 let [lo, hi] = handle.to_le_bytes();
-                buf[..6].copy_from_slice(&[1, status, lo, hi, 0, u8::from(p.random)]);
+                buf[..6].copy_from_slice(&[
+                    1,
+                    status,
+                    lo,
+                    hi,
+                    u8::from(p.peripheral),
+                    u8::from(p.random),
+                ]);
                 buf[6..12].copy_from_slice(&p.peer);
                 buf[12..14].copy_from_slice(&p.interval.to_le_bytes());
-                buf[14..16].fill(0);
+                buf[14..16].copy_from_slice(&p.latency.to_le_bytes());
                 buf[16..18].copy_from_slice(&p.timeout.to_le_bytes());
-                buf[18] = 0;
+                buf[18] = p.sca;
                 (EventKind::Le, 19)
             }
             Self::Updated(handle, p) => {
                 let [lo, hi] = handle.to_le_bytes();
                 buf[..4].copy_from_slice(&[3, 0, lo, hi]);
                 buf[4..6].copy_from_slice(&p.interval.to_le_bytes());
-                buf[6..8].fill(0);
+                buf[6..8].copy_from_slice(&p.latency.to_le_bytes());
                 buf[8..10].copy_from_slice(&p.timeout.to_le_bytes());
                 (EventKind::Le, 10)
             }
@@ -118,6 +128,9 @@ pub(super) struct Events {
     #[cfg(feature = "hci-pairing")]
     att_pending: u8,
     phase: Phase,
+    // Keep the advertising interval until the central's first packet so
+    // a failed connection attempt can resume the same advertising session.
+    pub(super) advertising: Option<u16>,
     handle: u16,
     params: Parameters,
     // The main LE Meta mask defaults to off. The LE mask initially allows
@@ -144,12 +157,16 @@ impl Events {
             #[cfg(feature = "hci-pairing")]
             att_pending: 0,
             phase: Phase::Idle,
+            advertising: None,
             handle: 0,
             params: Parameters {
                 peer: [0; 6],
                 random: false,
+                peripheral: false,
                 interval: 0,
+                latency: 0,
                 timeout: 0,
+                sca: 0,
             },
             meta: false,
             mask_complete: false,
@@ -196,7 +213,7 @@ impl Events {
     }
 
     pub(super) fn idle(&self) -> bool {
-        self.phase == Phase::Idle && !self.pending()
+        self.phase == Phase::Idle && self.advertising.is_none() && !self.pending()
     }
 
     pub(super) fn initiating(&self) -> bool {
@@ -238,7 +255,7 @@ impl Events {
         Ok(())
     }
 
-    // CONNECT_IND alone cannot establish that a peripheral heard us.
+    // CONNECT_IND alone does not guarantee a working link.
     // Publish the handle on the first successful event, before any data.
     pub(super) fn establish(&mut self, link: &Controller) {
         #[cfg(feature = "hci-pairing")]
@@ -246,6 +263,7 @@ impl Events {
             return;
         }
         if self.initiating() && link.established() {
+            self.advertising = None;
             self.phase = Phase::Connected;
             self.complete = (self.meta && !self.mask_complete).then_some((0, self.params));
             // take() always delivers Connection Complete before ACL.
@@ -379,14 +397,29 @@ impl<R: crate::Radio> Host<R> for Events {
             return;
         }
         match event {
-            Event::Connected => {}
+            Event::Connected => {
+                if self.advertising.is_some() {
+                    let (peer, random) = link.peer_address();
+                    self.begin(Parameters {
+                        peer,
+                        random,
+                        peripheral: true,
+                        interval: link.interval(),
+                        latency: link.latency(),
+                        timeout: link.timeout(),
+                        sca: link.clock_accuracy(),
+                    });
+                }
+            }
             Event::ConnectionEventEnd => {
                 self.establish(link);
                 if self.phase == Phase::Connected
                     && (self.params.interval != link.interval()
+                        || self.params.latency != link.latency()
                         || self.params.timeout != link.timeout())
                 {
                     self.params.interval = link.interval();
+                    self.params.latency = link.latency();
                     self.params.timeout = link.timeout();
                     self.updated = self.meta && !self.mask_update;
                 }
@@ -395,6 +428,15 @@ impl<R: crate::Radio> Host<R> for Events {
                 // Disconnection releases every outstanding buffer. A later
                 // Number Of Completed Packets would credit the wrong link.
                 self.clear_data();
+                if self.initiating() && self.params.peripheral {
+                    // No handle reached the host. An explicit disable or
+                    // reset clears the interval before closing the link.
+                    self.phase = Phase::Idle;
+                    if let Some(interval) = self.advertising {
+                        link.bind(radio, self).advertise_with(interval);
+                    }
+                    return;
+                }
                 if self.initiating() {
                     // Zero denotes a successful Connection Complete. A
                     // termination before handoff must never supply that status.

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! Drive the TrouBLE runner, scanner, and GATT client against the simulated radio.
+//! Drive the TrouBLE runner, scanner, and both GATT roles against the simulated radio.
 
 #[cfg(feature = "trouble")]
 mod midi;
 #[cfg(feature = "hci-pairing")]
 mod pairing;
+#[cfg(feature = "trouble-peripheral")]
+mod peripheral;
 
 use crate::hci::{Controller, SimulatedRadio};
 use crate::midi::MIDI_SERVICE;
@@ -41,6 +43,16 @@ embassy_time_driver::time_driver_impl!(static CLOCK: Clock = Clock);
 const ADV: &[u8] = b"\x40\x18\x31\x94\x48\x0e\x4c\xd0\x11\x07\
     \x00\xc7\xc4\x4e\xe3\x6c\x51\xa7\x33\x4b\xe8\xed\x5a\x0e\xb8\x03";
 const RESPONSE: &[u8] = b"\x44\x1b\x31\x94\x48\x0e\x4c\xd0\x14\x09DJControl Mix Ultra";
+
+// These ATT PDUs fit in a single 27-byte LL payload. Include the LL
+// header, L2CAP length, and ATT channel ID in both directions.
+#[cfg(any(feature = "trouble", feature = "trouble-peripheral"))]
+fn att(body: &[u8]) -> alloc::vec::Vec<u8> {
+    let len = u8::try_from(body.len()).expect("short ATT packet");
+    let mut packet = alloc::vec![2, len.checked_add(4).expect("LL length"), len, 0, 4, 0];
+    packet.extend_from_slice(body);
+    packet
+}
 
 #[derive(Default)]
 struct Reports(Cell<Option<LeAdvEventKind>>);

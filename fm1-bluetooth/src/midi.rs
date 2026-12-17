@@ -26,6 +26,8 @@
 
 mod decoder;
 mod encoder;
+#[cfg(feature = "trouble-peripheral")]
+pub mod peripheral;
 #[cfg(feature = "fm1")]
 pub(crate) use encoder::sysex_after;
 #[cfg(test)]
