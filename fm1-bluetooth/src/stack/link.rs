@@ -212,6 +212,15 @@ pub(super) fn local_lengths(d: &mut [u8; 8]) {
 }
 
 impl LinkState {
+    // close() has already switched the link off when the host sees the
+    // disconnect. The latched flag survives until the next begin_connection.
+    // A peer can terminate with the same reason, but receiving that packet
+    // establishes the link first.
+    #[cfg(feature = "hci-pairing")]
+    pub(super) fn establishment_timed_out(&self, reason: u8) -> bool {
+        reason == BLE_ERR_CONN_FAILED && !self.established
+    }
+
     // The first transmit window starts one slot plus win_offset slots
     // after CONNECT_IND. Allow its full width and six connection intervals
     // before declaring establishment failed. Each slot lasts 1.25 ms.

@@ -31,6 +31,8 @@ pub struct Round {
     pub disconnect: bool,
     #[cfg(feature = "midi")]
     pub input: crate::midi::Input,
+    #[cfg(feature = "encrypted")]
+    pub retries: crate::connect::LinkRetries,
     midi_sources: HistoryBuf<Address, 8>,
 }
 
@@ -101,11 +103,13 @@ pub struct Reports(pub RefCell<Round>);
 
 impl Reports {
     pub fn restart(&self) {
-        let number = self.0.borrow().number.wrapping_add(1);
-        self.0.replace(Round {
-            number,
+        let mut round = self.0.borrow_mut();
+        *round = Round {
+            number: round.number.wrapping_add(1),
+            #[cfg(feature = "encrypted")]
+            retries: round.retries,
             ..Round::default()
-        });
+        };
     }
 }
 

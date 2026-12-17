@@ -611,13 +611,24 @@ mod connected {
         }
 
         #[test]
-        fn termination_with_reason_zero_cannot_report_a_successful_connection() {
+        fn peer_termination_before_handoff_is_neither_success_nor_a_local_timeout() {
             let radio = SimulatedRadio::new();
-            let c = controller(&radio);
+            let report = core::cell::Cell::new(None);
+            let c = controller(&radio).with_setup_report(&report);
             negotiate(&radio, &c, true);
             radio.receive(&[3, 2, 2, 0]);
             radio.event_end(3, true, 11_250);
             next(&c, |data| assert_eq!(&data[..2], &[1, 0x3e]));
+            assert_eq!(report.take().expect("termination").error, None);
+            empty(&c);
+
+            // Even the very first packet can be a peer termination.
+            ready(create(9, 9).exec(&c)).expect("initiate");
+            radio.central_connected();
+            radio.receive(&[3, 2, 2, 0x3e]);
+            radio.event_end(0, true, 11_250);
+            next(&c, |data| assert_eq!(&data[..2], &[1, 0x3e]));
+            assert_eq!(report.take().expect("termination").error, None);
             empty(&c);
         }
 

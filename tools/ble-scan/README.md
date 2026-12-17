@@ -144,7 +144,7 @@ succeeds. A failed attempt never falls back to an open link.
 The monitor selects the device by advertised name. Just Works
 pairing does not authenticate that identity.
 
-### D3 diagnostic build
+### Encrypted monitor diagnostics
 
 The monitor answers an early ATT Exchange MTU Request with its receive
 limit of 247 and declines connection parameter changes during pairing.
@@ -157,7 +157,20 @@ Holding PLAY for two seconds from startup requests USB download mode
 before starting the radio. To bypass the app entirely, hold REC while
 powering on the FM-1.
 
-The encrypted monitor pauses on errors until a short PLAY press.
+Power cycle the Hercules several times with the FM-1 running. After
+each cycle, check for fresh MIDI events on an encrypted link without
+pressing PLAY. `MISS` counts attempts since boot where the local link
+deadline expired before the first valid packet. It remains visible
+after recovery so a successful retry cannot hide an unreliable link.
+
+After a miss, `3E RETRY` appears in yellow. The monitor waits one
+second before scanning again, then two seconds after a second miss.
+Each attempt requires a fresh advertisement or scan response. A third
+consecutive miss shows `NO FIRST PACKET` and waits for PLAY. HCI 3E
+alone cannot identify a local timeout. An early peer termination can
+also produce that status.
+
+Other setup errors still pause until a short PLAY press.
 On a setup failure, photograph the screen before retrying. The first
 error and its protocol phase appear above the raw negotiation fields.
 `RSP` shows the six Pairing Response bytes after the opcode. `SEC`
