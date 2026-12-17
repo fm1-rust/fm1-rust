@@ -6,21 +6,31 @@
 //! Link radio firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.
 
 mod hardware;
-use core::sync::atomic::{AtomicBool, Ordering};
 pub use hardware::adapter::{Foreground, Radio, Storage};
 
 /// The board's idle WL82. Starting the radio consumes the only port.
-#[derive(Debug)]
-pub struct BluetoothPort(crate::Token);
+/// Even after a failed start or shutdown, the radio stays reserved until reset.
+///
+/// ```compile_fail,E0382
+/// fn use_twice(board: fm1::Board) {
+///     let first = board.bluetooth;
+///     let second = board.bluetooth;
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn require_send<T: Send>() {}
+/// require_send::<fm1::bluetooth::BluetoothPort>();
+/// ```
+pub struct BluetoothPort {
+    pub(super) core: crate::Token,
+    #[cfg(fm1)]
+    pub(super) peripherals: wl82_pac::Peripherals,
+}
 
-impl crate::Board {
-    /// Take the idle WL82 before moving other board fields into tasks.
-    /// Returns `None` after the first claim. The interrupt vectors and
-    /// handler storage stay reserved until reset, even after shutdown.
-    #[must_use]
-    pub fn take_bluetooth(&self) -> Option<BluetoothPort> {
-        static CLAIMED: AtomicBool = AtomicBool::new(false);
-        (!CLAIMED.swap(true, Ordering::Relaxed)).then(|| BluetoothPort(crate::Token::new()))
+impl core::fmt::Debug for BluetoothPort {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BluetoothPort").finish_non_exhaustive()
     }
 }
 
@@ -41,11 +51,11 @@ impl BluetoothPort {
         {
             // SAFETY: Board issues exactly one CPU0 token after initializing
             // the timer. Passing it consumes the sole right to start the radio.
-            unsafe { hardware::adapter::start(self.0, storage, init) }
+            unsafe { hardware::adapter::start(self.core, self.peripherals, storage, init) }
         }
         #[cfg(not(fm1))]
         {
-            let _ = (self.0, storage, init);
+            let _ = (self.core, storage, init);
             Err(StartError::Unavailable)
         }
     }
@@ -175,11 +185,9 @@ mod tests {
         static STORAGE: Storage<Idle> = Storage::new(Idle);
         let mut initialized = false;
         let board = crate::Board::init();
-        let port = board.take_bluetooth().expect("first claim");
-        assert!(board.take_bluetooth().is_none());
+        let port = board.bluetooth;
         let result = port.start(&STORAGE, |_, _, _| initialized = true);
         assert!(matches!(result, Err(StartError::Unavailable)));
         assert!(!initialized);
-        assert!(board.take_bluetooth().is_none());
     }
 }

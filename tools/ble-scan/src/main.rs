@@ -64,7 +64,6 @@ fn scan_config(peers: &[Address]) -> ScanConfig<'_> {
 }
 
 fn run(mut board: Board) -> ! {
-    let port = board.take_bluetooth();
     let mut lcd = board
         .display
         .init_mipidsi(SpiClock::Div1, &mut board.timers)
@@ -99,10 +98,7 @@ fn run(mut board: Board) -> ! {
     }
     line(&mut lcd, 62, "02 START WL82", Rgb565::CYAN);
     let mut exit = Exit::default();
-    let controller = match port
-        .ok_or(StartError::Unavailable)
-        .and_then(Controller::start)
-    {
+    let controller = match Controller::start(board.bluetooth) {
         Ok(controller) => controller,
         Err(error) => {
             let message = match error {

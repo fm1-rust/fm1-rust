@@ -10,6 +10,10 @@ TrouBLE can begin discovery. The [Hercules monitor](../ble-hercules/README.md)
 exercises the separate built-in MIDI host. The `--peripheral` build turns
 the FM-1 into a [wireless MIDI keyboard](#wireless-midi-keyboard).
 
+Both apps call `Controller::start(board.bluetooth)` once on CPU0 and
+keep the controller alive across connections. Starting a new controller
+requires a board reset.
+
 ## Build
 
 Set `RUSTC` to the patched pi32v2 compiler and `PI32V2_BIN` to its LLVM

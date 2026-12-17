@@ -3,7 +3,7 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use super::adapter::{Device, dispatch};
+use super::adapter::{Device, Radio, dispatch};
 use super::baseband::{
     RxBuffer, TxBuffer, ble_bb, ble_bb_storage, ble_bb_storage_Inner, ble_cb, ble_hw_adv,
     ble_hw_stats,
@@ -264,13 +264,13 @@ unsafe fn ble_hw_diag_now() -> u32 {
     return hwd.us;
 }
 
-unsafe fn hw_stop(path: u8, max_us: u32) {
+unsafe fn hw_stop(radio: &mut Radio, path: u8, max_us: u32) {
     let mut us: u32 = 0;
     core::ptr::write_volatile(
         &raw mut fm1_ble_bc.stop,
         0x5d000000u32 | (path as u32) << 16,
     );
-    us = fm1_ble_link_stop(0, max_us);
+    us = fm1_ble_link_stop(radio, 0, max_us);
     core::ptr::write_volatile(
         &raw mut fm1_ble_bc.stop,
         0x5e000000u32 | (path as u32) << 16 | (if us > 0xffff { 0xffffu32 } else { us }),
@@ -299,9 +299,9 @@ pub(super) unsafe fn ble_hw_time_us() -> u32 {
     return t;
 }
 
-pub(super) unsafe fn ble_hw_rand(out: &mut [u8]) {
+pub(super) fn ble_hw_rand(radio: &Radio, out: &mut [u8]) {
     for chunk in out.chunks_mut(4) {
-        let word = fm1_ble_rng32().to_le_bytes();
+        let word = fm1_ble_rng32(radio).to_le_bytes();
         chunk.copy_from_slice(&word[..chunk.len()]);
     }
 }
@@ -411,19 +411,19 @@ unsafe fn cb_window(us: u32) {
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl[1], (us >> 16) as u16);
 }
 
-unsafe fn hw_link_open() {
+unsafe fn hw_link_open(radio: &mut Radio) {
     const ALL: [u8; 5] = [0xff, 0xff, 0xff, 0xff, 0x1f];
     let mut c: u32 = 0;
     let p: *mut u8 = &raw mut bb_storage.0.block.sw as *mut u8;
     fm1_ble_step(FM1_BLE_STEP_LINK_STOP);
-    hw_stop(BDS_OPEN as u8, 200);
+    hw_stop(radio, BDS_OPEN as u8, 200);
     fm1_ble_step(FM1_BLE_STEP_LINK_OPEN);
     c = 0;
     while c <= 16 {
-        fm1_ble_col_wr(0, c, 0);
+        fm1_ble_col_wr(radio, 0, c, 0);
         c = c.wrapping_add(1);
     }
-    fm1_ble_col_wr(0, 14, 0);
+    fm1_ble_col_wr(radio, 0, 14, 0);
     c = 0;
     while c < size_of::<[u8; 48]>() as u32 {
         *p.offset(c as isize) = 0;
@@ -546,25 +546,25 @@ unsafe fn hw_adv_buffer(b: u32, pdu: *const u8, len: u8) {
     );
 }
 
-unsafe fn hw_adv_program() {
+unsafe fn hw_adv_program(radio: &mut Radio) {
     let a: *const ble_hw_adv = &raw mut drv.adv;
     let adva: *const u8 = (&raw const (*a).adv).cast::<u8>().add(2);
-    hw_link_open();
+    hw_link_open(radio);
     fm1_ble_step(FM1_BLE_STEP_ADV_PROG);
     cb_rfprio(26);
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.crcword[0], 0x5555u16);
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.crcword[1], 0x55u16);
     cb_window(50);
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl2, 50u16);
-    fm1_ble_col_wr(0, 1, (*a).interval as u32);
-    fm1_ble_col_wr(0, 15, 0x8000u32 | (*a).interval as u32 >> 16);
+    fm1_ble_col_wr(radio, 0, 1, (*a).interval as u32);
+    fm1_ble_col_wr(radio, 0, 15, 0x8000u32 | (*a).interval as u32 >> 16);
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.filtercntl, 0u16);
     core::ptr::write_volatile(
         &raw mut bb_storage.0.block.cb.advidx,
         (3u32 << 14 | 1250u32) as u16,
     );
-    fm1_ble_col_wr(0, 8, 0xc000);
-    fm1_ble_col_wr(0, 6, 0x41a5);
+    fm1_ble_col_wr(radio, 0, 8, 0xc000);
+    fm1_ble_col_wr(radio, 0, 6, 0x41a5);
     core::ptr::write_volatile(
         &raw mut bb_storage.0.block.cb.rxptr[0],
         ((&raw mut (*(&raw mut bb_storage.0.block.rx as *mut RxBuffer)).buf as *mut u8).offset(20)
@@ -612,25 +612,26 @@ unsafe fn hw_adv_program() {
     );
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.format, 0xcu16);
     sync_peripherals();
-    fm1_ble_col_wr(0, 2, 0x2000);
-    fm1_ble_link_irqs_on(0);
-    fm1_ble_col_wr(0, 7, 0);
-    fm1_ble_col_wr(0, 0, 0);
-    fm1_ble_col_wr(0, 14, 0);
-    fm1_ble_col_wr(0, 0, 0);
-    fm1_ble_col_wr(0, 14, 0x8000);
+    fm1_ble_col_wr(radio, 0, 2, 0x2000);
+    fm1_ble_link_irqs_on(radio, 0);
+    fm1_ble_col_wr(radio, 0, 7, 0);
+    fm1_ble_col_wr(radio, 0, 0, 0);
+    fm1_ble_col_wr(radio, 0, 14, 0);
+    fm1_ble_col_wr(radio, 0, 0, 0);
+    fm1_ble_col_wr(radio, 0, 14, 0x8000);
     drv.state = HW_ADV as u8;
     drv.reconfigured = true;
     fm1_ble_step(FM1_BLE_STEP_ADV_STARTED);
 }
 
-pub(super) unsafe fn ble_hw_adv_start(a: &ble_hw_adv) {
+pub(super) unsafe fn ble_hw_adv_start(radio: &mut Radio, a: &ble_hw_adv) {
     drv.adv = *a;
-    hw_adv_program();
+    hw_adv_program(radio);
 }
 
-pub(super) unsafe fn ble_hw_adv_stop() {
+pub(super) unsafe fn ble_hw_adv_stop(radio: &mut Radio) {
     hw_stop(
+        radio,
         (if drv.state as i32 == HW_CONN as i32 {
             BDS_CONN as i32
         } else {
@@ -655,6 +656,7 @@ unsafe fn hw_scan_backoff_reset() {
 }
 
 pub(super) unsafe fn ble_hw_scan_start(
+    radio: &mut Radio,
     interval: u16,
     window: u16,
     active: u8,
@@ -665,9 +667,9 @@ pub(super) unsafe fn ble_hw_scan_start(
     let mut win: u32 = window as u32;
     let mut b: u32 = 0;
     let mut i: u32 = 0;
-    hw_link_open();
+    hw_link_open(radio);
     cb_rfprio(17);
-    fm1_ble_col_wr(0, 8, 0);
+    fm1_ble_col_wr(radio, 0, 8, 0);
     if win.wrapping_add(4) > iv {
         if iv > 4 {
             win = iv.wrapping_sub(4);
@@ -678,8 +680,8 @@ pub(super) unsafe fn ble_hw_scan_start(
     }
     cb_window(win.wrapping_mul(625));
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl2, 50u16);
-    fm1_ble_col_wr(0, 1, iv & 0xffffu32);
-    fm1_ble_col_wr(0, 15, iv >> 16);
+    fm1_ble_col_wr(radio, 0, 1, iv & 0xffffu32);
+    fm1_ble_col_wr(radio, 0, 15, iv >> 16);
     core::ptr::write_volatile(
         &raw mut bb_storage.0.block.cb.filtercntl,
         (core::ptr::read_volatile::<u16>(&raw const bb_storage.0.block.cb.filtercntl) as i32
@@ -690,7 +692,7 @@ pub(super) unsafe fn ble_hw_scan_start(
         &raw mut bb_storage.0.block.cb.format,
         (if drv.scan_active != 0 { 0u32 } else { 0x100u32 }) as u16,
     );
-    fm1_ble_col_wr(0, 6, 0x2100u32 | 37u32);
+    fm1_ble_col_wr(radio, 0, 6, 0x2100u32 | 37u32);
     core::ptr::write_volatile(
         &raw mut bb_storage.0.block.cb.rxptr[0],
         ((&raw mut (*(&raw mut bb_storage.0.block.rx as *mut RxBuffer)).buf as *mut u8).offset(20)
@@ -739,7 +741,7 @@ pub(super) unsafe fn ble_hw_scan_start(
     }
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.txtog, 0u16);
     sync_peripherals();
-    fm1_ble_col_wr(0, 2, 0x1000);
+    fm1_ble_col_wr(radio, 0, 2, 0x1000);
     core::ptr::write_volatile(
         &raw mut bb_storage.0.block.cb.optcntl,
         (core::ptr::read_volatile::<u16>(&raw const bb_storage.0.block.cb.optcntl) as i32
@@ -754,23 +756,27 @@ pub(super) unsafe fn ble_hw_scan_start(
     drv.scan_ch = 37;
     drv.scan_evts = 0;
     sync_peripherals();
-    fm1_ble_link_irqs_on(0);
-    fm1_ble_col_wr(0, 7, 0);
-    fm1_ble_col_wr(0, 0, 0);
-    fm1_ble_col_wr(0, 14, 0);
-    fm1_ble_col_wr(0, 0, 0);
-    fm1_ble_col_wr(0, 14, 0x8000);
+    fm1_ble_link_irqs_on(radio, 0);
+    fm1_ble_col_wr(radio, 0, 7, 0);
+    fm1_ble_col_wr(radio, 0, 0, 0);
+    fm1_ble_col_wr(radio, 0, 14, 0);
+    fm1_ble_col_wr(radio, 0, 0, 0);
+    fm1_ble_col_wr(radio, 0, 14, 0x8000);
     drv.state = HW_SCAN as u8;
     drv.reconfigured = true;
 }
 
-pub(super) unsafe fn ble_hw_scan_stop() {
-    hw_stop(BDS_SCAN as u8, 60u32.wrapping_mul(625).wrapping_add(2500));
+pub(super) unsafe fn ble_hw_scan_stop(radio: &mut Radio) {
+    hw_stop(
+        radio,
+        BDS_SCAN as u8,
+        60u32.wrapping_mul(625).wrapping_add(2500),
+    );
     drv.state = HW_OFF as u8;
     drv.reconfigured = true;
 }
 
-unsafe fn hw_scan_backoff(type_0: u8) {
+unsafe fn hw_scan_backoff(radio: &Radio, type_0: u8) {
     let mut r: u8 = 0;
     if drv.scan_active == 0 {
         return;
@@ -809,7 +815,7 @@ unsafe fn hw_scan_backoff(type_0: u8) {
             }
         }
         drv.bo_sent = 1;
-        ble_hw_rand(core::slice::from_mut(&mut r));
+        ble_hw_rand(radio, core::slice::from_mut(&mut r));
         drv.bo_count = 1u32.wrapping_add((r as i32 % drv.bo_upper as i32) as u32) as u8;
         if drv.bo_count == 0 {
             drv.bo_count = 1;
@@ -826,7 +832,7 @@ unsafe fn hw_scan_backoff(type_0: u8) {
     );
 }
 
-unsafe fn hw_scan_take(device: &mut Device<impl Handler>, b: u32) {
+unsafe fn hw_scan_take(radio: &mut Radio, device: &mut Device<impl Handler>, b: u32) {
     let ah: u16 = core::ptr::read_volatile(&raw const bb_storage.0.block.cb.rxahdr[b as usize]);
     let dh: u16 = core::ptr::read_volatile(&raw const bb_storage.0.block.cb.rxdhdr[b as usize]);
     let st: u16 = core::ptr::read_volatile(&raw const bb_storage.0.block.cb.rxstat[b as usize]);
@@ -858,17 +864,17 @@ unsafe fn hw_scan_take(device: &mut Device<impl Handler>, b: u32) {
         .offset(20u32.wrapping_sub(2) as isize);
     *pdu = ah as u8;
     *pdu.offset(1) = n;
-    hw_scan_backoff(type_0);
+    hw_scan_backoff(radio, type_0);
     // Read the completed slot before hw_rx_scan returns it to the radio.
     let len = usize::from(n) + 2;
     core::ptr::copy_nonoverlapping(pdu, device.packet.as_mut_ptr(), len);
     fm1_ble_compiler_barrier();
     device
         .stack
-        .advertisement(&mut super::Radio::new(), &device.packet[..len], rssi);
+        .advertisement(radio, &device.packet[..len], rssi);
 }
 
-unsafe fn hw_rx_scan(device: &mut Device<impl Handler>) {
+unsafe fn hw_rx_scan(radio: &mut Radio, device: &mut Device<impl Handler>) {
     let mut t1: u32 = 0;
     let mut t2: u32 = 0;
     let mut k: u32 = 0;
@@ -892,7 +898,7 @@ unsafe fn hw_rx_scan(device: &mut Device<impl Handler>) {
     while k < 2 {
         let b: u32 = t2 ^ k;
         if (if b != 0 { c1 as i32 } else { c0 as i32 }) as u32 & 1u32 != 0 {
-            hw_scan_take(device, b);
+            hw_scan_take(radio, device, b);
             if drv.reconfigured {
                 return;
             }
@@ -916,13 +922,13 @@ unsafe fn hw_rx_scan(device: &mut Device<impl Handler>) {
             ) as i32
                 != 0)
     {
-        hw_scan_take(device, t2 ^ 1u32);
+        hw_scan_take(radio, device, t2 ^ 1u32);
         took = took.wrapping_add(1);
     }
 }
 
-unsafe fn hw_scan_event() {
-    fm1_ble_col_wr(0, 6, 0x2100u32 | drv.scan_ch as u32);
+unsafe fn hw_scan_event(radio: &mut Radio) {
+    fm1_ble_col_wr(radio, 0, 6, 0x2100u32 | drv.scan_ch as u32);
     drv.scan_ch = (if drv.scan_ch as u32 >= 39 {
         37u32
     } else {
@@ -951,6 +957,7 @@ unsafe fn hw_adr(r: *mut u16, a: *const u8) {
 }
 
 pub(super) unsafe fn ble_hw_init_start(
+    radio: &mut Radio,
     interval: u16,
     window: u16,
     cind: &[u8; 36],
@@ -966,9 +973,9 @@ pub(super) unsafe fn ble_hw_init_start(
     drv.init_own_rand = ((*p as i32 >> 6) as u32 & 1u32) as u8;
     drv.init_peer_rand = ((*p as i32 >> 7) as u32 & 1u32) as u8;
     drv.ic = *conn;
-    hw_link_open();
+    hw_link_open(radio);
     cb_rfprio(26);
-    fm1_ble_col_wr(0, 8, 0);
+    fm1_ble_col_wr(radio, 0, 8, 0);
     if win.wrapping_add(4) > iv {
         if iv > 4 {
             win = iv.wrapping_sub(4);
@@ -979,9 +986,9 @@ pub(super) unsafe fn ble_hw_init_start(
     }
     cb_window(win.wrapping_mul(625));
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl2, 50u16);
-    fm1_ble_col_wr(0, 1, iv & 0xffffu32);
-    fm1_ble_col_wr(0, 15, iv >> 16);
-    fm1_ble_col_wr(0, 6, 0x2100u32 | 37u32);
+    fm1_ble_col_wr(radio, 0, 1, iv & 0xffffu32);
+    fm1_ble_col_wr(radio, 0, 15, iv >> 16);
+    fm1_ble_col_wr(radio, 0, 6, 0x2100u32 | 37u32);
     hw_adr(
         &raw mut bb_storage.0.block.cb.localadr as *mut u16,
         &raw mut drv.init_own as *const u8,
@@ -1063,26 +1070,30 @@ pub(super) unsafe fn ble_hw_init_start(
     }
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.txtog, 0u16);
     sync_peripherals();
-    fm1_ble_col_wr(0, 2, 0x3000);
+    fm1_ble_col_wr(radio, 0, 2, 0x3000);
     drv.scan_ch = 37;
     drv.scan_evts = 0;
     drv.init_hit = 0;
     drv.master = 0;
     sync_peripherals();
-    fm1_ble_link_irqs_on(0);
-    fm1_ble_col_wr(0, 7, 0);
-    fm1_ble_col_wr(0, 0, 0);
-    fm1_ble_col_wr(0, 14, 0);
-    fm1_ble_col_wr(0, 0, 0);
-    fm1_ble_col_wr(0, 14, 0x8000);
-    fm1_ble_col_wr(0, 9, 1);
+    fm1_ble_link_irqs_on(radio, 0);
+    fm1_ble_col_wr(radio, 0, 7, 0);
+    fm1_ble_col_wr(radio, 0, 0, 0);
+    fm1_ble_col_wr(radio, 0, 14, 0);
+    fm1_ble_col_wr(radio, 0, 0, 0);
+    fm1_ble_col_wr(radio, 0, 14, 0x8000);
+    fm1_ble_col_wr(radio, 0, 9, 1);
     drv.state = HW_INIT as u8;
     drv.reconfigured = true;
     drv.init_t0 = fm1_ticks();
 }
 
-pub(super) unsafe fn ble_hw_init_stop() {
-    hw_stop(BDS_INIT as u8, 60u32.wrapping_mul(625).wrapping_add(2500));
+pub(super) unsafe fn ble_hw_init_stop(radio: &mut Radio) {
+    hw_stop(
+        radio,
+        BDS_INIT as u8,
+        60u32.wrapping_mul(625).wrapping_add(2500),
+    );
     drv.state = HW_OFF as u8;
     drv.reconfigured = true;
 }
@@ -1180,7 +1191,7 @@ unsafe fn hw_first_anchor(c: *const ble_hw_conn) -> u32 {
     return n.wrapping_sub(adj).wrapping_sub(1);
 }
 
-unsafe fn hw_master_setup(device: &mut Device<impl Handler>) {
+unsafe fn hw_master_setup(radio: &mut Radio, device: &mut Device<impl Handler>) {
     let c: *const ble_hw_conn = &raw mut drv.ic;
     let mut a: u32 = 0;
     let mut k: u32 = 0;
@@ -1245,32 +1256,38 @@ unsafe fn hw_master_setup(device: &mut Device<impl Handler>) {
         (core::ptr::read_volatile(&raw const bb_storage.0.block.cb.anchor) as u32 & 0x8000u32
             | 4u32) as u16,
     );
-    fm1_ble_col_wr(0, 5, 0);
-    fm1_ble_col_wr(0, 4, 0);
-    fm1_ble_col_wr(0, 7, 0);
-    fm1_ble_col_wr(0, 0, 0);
-    fm1_ble_col_wr(0, 14, 0);
+    fm1_ble_col_wr(radio, 0, 5, 0);
+    fm1_ble_col_wr(radio, 0, 4, 0);
+    fm1_ble_col_wr(radio, 0, 7, 0);
+    fm1_ble_col_wr(radio, 0, 0, 0);
+    fm1_ble_col_wr(radio, 0, 14, 0);
     a = hw_first_anchor(c);
     k = 0;
     while k < 2 {
-        fm1_ble_col_wr(0, 0, a & 0xffffu32);
-        fm1_ble_col_wr(0, 14, 0x8000u32 | a >> 16);
+        fm1_ble_col_wr(radio, 0, 0, a & 0xffffu32);
+        fm1_ble_col_wr(radio, 0, 14, 0x8000u32 | a >> 16);
         k = k.wrapping_add(1);
     }
-    fm1_ble_col_wr(0, 2, 0x6000);
-    fm1_ble_col_wr(0, 8, 0);
-    fm1_ble_col_wr(0, 3, 0);
+    fm1_ble_col_wr(radio, 0, 2, 0x6000);
+    fm1_ble_col_wr(radio, 0, 8, 0);
+    fm1_ble_col_wr(radio, 0, 3, 0);
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.evtcount, 0u16);
     cb_window(((*c).win_size as u32).wrapping_mul(1250).wrapping_add(1250));
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl2, 50u16);
-    fm1_ble_col_wr(0, 1, 2u32.wrapping_mul((*c).interval as u32));
+    fm1_ble_col_wr(radio, 0, 1, 2u32.wrapping_mul((*c).interval as u32));
     fm1_ble_col_wr(
+        radio,
         0,
         15,
         0x8000u32 | 2u32.wrapping_mul((*c).interval as u32) >> 16,
     );
     cb_channels(&raw const (*c).chm as *const u8);
-    fm1_ble_col_wr(0, 6, 0x8000u32 | ((*c).hop as u32) << 8 | (*c).hop as u32);
+    fm1_ble_col_wr(
+        radio,
+        0,
+        6,
+        0x8000u32 | ((*c).hop as u32) << 8 | (*c).hop as u32,
+    );
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.txahdr[1], 0u16);
     core::ptr::write_volatile(
         &raw mut bb_storage.0.block.cb.txahdr[0],
@@ -1313,15 +1330,15 @@ unsafe fn hw_master_setup(device: &mut Device<impl Handler>) {
     hwd.conn_t0 = fm1_ticks();
     hwd.c3_seen = 0;
     hwd.first_rx = hwd.c3_seen;
-    device.stack.central_connected(&mut super::Radio::new());
+    device.stack.central_connected(radio);
 }
 
-unsafe fn hw_init_event(device: &mut Device<impl Handler>) {
+unsafe fn hw_init_event(radio: &mut Radio, device: &mut Device<impl Handler>) {
     if drv.init_hit != 0 {
-        hw_master_setup(device);
+        hw_master_setup(radio, device);
         return;
     }
-    fm1_ble_col_wr(0, 6, 0x2100u32 | drv.scan_ch as u32);
+    fm1_ble_col_wr(radio, 0, 6, 0x2100u32 | drv.scan_ch as u32);
     drv.scan_ch = (if drv.scan_ch as u32 >= 39 {
         37u32
     } else {
@@ -1337,7 +1354,7 @@ unsafe fn hw_init_event(device: &mut Device<impl Handler>) {
     );
 }
 
-pub(super) unsafe fn ble_hw_conn_start(c: &ble_hw_conn) {
+pub(super) unsafe fn ble_hw_conn_start(radio: &mut Radio, c: &ble_hw_conn) {
     // The peripheral inherits the DMA addresses set up by advertising.
     if drv.state != HW_ADV as u8 {
         return;
@@ -1404,8 +1421,9 @@ pub(super) unsafe fn ble_hw_conn_start(c: &ble_hw_conn) {
         (core::ptr::read_volatile(&raw const bb_storage.0.block.cb.anchor) as u32 & 0x8000u32
             | 4u32) as u16,
     );
-    fm1_ble_col_wr(0, 5, 0);
+    fm1_ble_col_wr(radio, 0, 5, 0);
     fm1_ble_col_wr(
+        radio,
         0,
         4,
         if (*c).win_offset != 0 {
@@ -1414,22 +1432,28 @@ pub(super) unsafe fn ble_hw_conn_start(c: &ble_hw_conn) {
             0u32
         },
     );
-    fm1_ble_col_wr(0, 2, 7u32 << 12);
+    fm1_ble_col_wr(radio, 0, 2, 7u32 << 12);
     drv.widening = hw_widening((*c).interval, (*c).sca) as u16;
     cb_widen(drv.widening as u32);
-    fm1_ble_col_wr(0, 8, 0);
-    fm1_ble_col_wr(0, 3, 0);
+    fm1_ble_col_wr(radio, 0, 8, 0);
+    fm1_ble_col_wr(radio, 0, 3, 0);
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.evtcount, 0u16);
     cb_window(((*c).win_size as u32).wrapping_mul(1250).wrapping_add(1250));
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl2, 50u16);
-    fm1_ble_col_wr(0, 1, 2u32.wrapping_mul((*c).interval as u32));
+    fm1_ble_col_wr(radio, 0, 1, 2u32.wrapping_mul((*c).interval as u32));
     fm1_ble_col_wr(
+        radio,
         0,
         15,
         0x8000u32 | 2u32.wrapping_mul((*c).interval as u32) >> 16,
     );
     cb_channels(&raw const (*c).chm as *const u8);
-    fm1_ble_col_wr(0, 6, 0x8000u32 | ((*c).hop as u32) << 8 | (*c).hop as u32);
+    fm1_ble_col_wr(
+        radio,
+        0,
+        6,
+        0x8000u32 | ((*c).hop as u32) << 8 | (*c).hop as u32,
+    );
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.txahdr[1], 0u16);
     core::ptr::write_volatile(
         &raw mut bb_storage.0.block.cb.txahdr[0],
@@ -1466,29 +1490,29 @@ pub(super) unsafe fn ble_hw_conn_start(c: &ble_hw_conn) {
     hwd.first_rx = hwd.c3_seen;
 }
 
-pub(super) unsafe fn ble_hw_conn_stop() {
-    ble_hw_adv_stop();
+pub(super) unsafe fn ble_hw_conn_stop(radio: &mut Radio) {
+    ble_hw_adv_stop(radio);
 }
 
-pub(super) unsafe fn ble_hw_conn_update(u: &ble_hw_conn_upd) {
+pub(super) unsafe fn ble_hw_conn_update(radio: &mut Radio, u: &ble_hw_conn_upd) {
     if drv.state != HW_CONN as u8 {
         return;
     }
     drv.u = *u;
     drv.upd_instant = (*u).instant;
     drv.upd = (drv.upd as i32 | UPD_CONN as i32) as u8;
-    fm1_ble_col_wr(0, 5, (*u).instant as u32);
+    fm1_ble_col_wr(radio, 0, 5, (*u).instant as u32);
     cb_rfprio(30);
 }
 
-pub(super) unsafe fn ble_hw_chmap_update(chm: &[u8; 5], instant: u16) {
+pub(super) unsafe fn ble_hw_chmap_update(radio: &mut Radio, chm: &[u8; 5], instant: u16) {
     if drv.state != HW_CONN as u8 {
         return;
     }
     drv.chm = *chm;
     drv.chm_instant = instant;
     drv.upd = (drv.upd as i32 | UPD_CHM as i32) as u8;
-    fm1_ble_col_wr(0, 5, instant as u32);
+    fm1_ble_col_wr(radio, 0, 5, instant as u32);
     cb_rfprio(30);
 }
 
@@ -1500,11 +1524,11 @@ unsafe fn hw_tx_read() -> u32 {
             << 2;
 }
 
-unsafe fn hw_tx_empty(device: &mut Device<impl Handler>, b: u32) {
+unsafe fn hw_tx_empty(radio: &mut Radio, device: &mut Device<impl Handler>, b: u32) {
     if drv.tx_rec[b as usize] != 0 {
         drv.tx_rec[b as usize] = 0;
         ble_hw_stat.acked = ble_hw_stat.acked.wrapping_add(1);
-        device.stack.tx_acked(&mut super::Radio::new());
+        device.stack.tx_acked(radio);
         if drv.reconfigured {
             return;
         }
@@ -1512,9 +1536,7 @@ unsafe fn hw_tx_empty(device: &mut Device<impl Handler>, b: u32) {
     // A handler can stop or restart the radio while constructing a packet.
     // Lend it CPU storage and check the slot still belongs to this connection
     // before touching any DMA memory or control registers.
-    let n = device
-        .stack
-        .transmit(&mut super::Radio::new(), &mut device.packet);
+    let n = device.stack.transmit(radio, &mut device.packet);
     if drv.reconfigured {
         return;
     }
@@ -1567,14 +1589,11 @@ unsafe fn hw_tx_empty(device: &mut Device<impl Handler>, b: u32) {
     ble_hw_stat.tx = ble_hw_stat.tx.wrapping_add(1);
 }
 
-unsafe fn hw_tx_held(device: &mut Device<impl Handler>, b: u32) {
+unsafe fn hw_tx_held(radio: &mut Radio, device: &mut Device<impl Handler>, b: u32) {
     if drv.tx_rec[b as usize] == 0 {
         return;
     }
-    if drv.tx_md[b as usize] == 0
-        && device.stack.tx_pending(&mut super::Radio::new())
-        && !drv.reconfigured
-    {
+    if drv.tx_md[b as usize] == 0 && device.stack.tx_pending(radio) && !drv.reconfigured {
         drv.tx_md[b as usize] = 1;
         core::ptr::write_volatile(
             &raw mut bb_storage.0.block.cb.txdhdr[b as usize],
@@ -1584,7 +1603,7 @@ unsafe fn hw_tx_held(device: &mut Device<impl Handler>, b: u32) {
     }
 }
 
-unsafe fn hw_tx_service(device: &mut Device<impl Handler>) {
+unsafe fn hw_tx_service(radio: &mut Radio, device: &mut Device<impl Handler>) {
     let mut s1: u32 = 0;
     let mut s2: u32 = 0;
     let mut s: u32 = 0;
@@ -1601,9 +1620,9 @@ unsafe fn hw_tx_service(device: &mut Device<impl Handler>) {
     while k < 2 && !drv.reconfigured {
         let b: u32 = t ^ k;
         if s >> 1u32.wrapping_add(b) & 1u32 != 0 {
-            hw_tx_empty(device, b);
+            hw_tx_empty(radio, device, b);
         } else {
-            hw_tx_held(device, b);
+            hw_tx_held(radio, device, b);
         }
         k = k.wrapping_add(1);
     }
@@ -1716,7 +1735,7 @@ unsafe fn hw_adv_find(found: *mut u8) -> i32 {
     return -1i32;
 }
 
-unsafe fn hw_rx_adv(device: &mut Device<impl Handler>, b: u32, found: u8) {
+unsafe fn hw_rx_adv(radio: &mut Radio, device: &mut Device<impl Handler>, b: u32, found: u8) {
     let mut o: hw_adv_pdu = hw_adv_pdu {
         pdu: core::ptr::null_mut::<u8>(),
         type_0: 0,
@@ -1754,16 +1773,12 @@ unsafe fn hw_rx_adv(device: &mut Device<impl Handler>, b: u32, found: u8) {
         &raw mut bb_storage.0.block.cb.rxahdr[b as usize],
         core::ptr::read_volatile::<u16>(&raw const bb_storage.0.block.cb.rxdhdr[b as usize]),
     );
-    if !device
-        .stack
-        .connection_request(&mut super::Radio::new(), &device.packet[..36])
-        && !drv.reconfigured
-    {
-        hw_adv_program();
+    if !device.stack.connection_request(radio, &device.packet[..36]) && !drv.reconfigured {
+        hw_adv_program(radio);
     }
 }
 
-unsafe fn hw_rx_adv_isr(device: &mut Device<impl Handler>, t0: u32) {
+unsafe fn hw_rx_adv_isr(radio: &mut Radio, device: &mut Device<impl Handler>, t0: u32) {
     let mut f: u8 = 0;
     let mut k: u32 = 0;
     let mut w: u32 = 0;
@@ -1801,7 +1816,7 @@ unsafe fn hw_rx_adv_isr(device: &mut Device<impl Handler>, t0: u32) {
     }
     k = 0;
     while k < 2 && b >= 0 && drv.state as i32 == HW_ADV as i32 && !drv.reconfigured {
-        hw_rx_adv(device, b as u32, f);
+        hw_rx_adv(radio, device, b as u32, f);
         if drv.reconfigured || drv.state as i32 != HW_ADV as i32 {
             return;
         }
@@ -1810,7 +1825,7 @@ unsafe fn hw_rx_adv_isr(device: &mut Device<impl Handler>, t0: u32) {
     }
 }
 
-unsafe fn hw_rx_adv_late(device: &mut Device<impl Handler>) {
+unsafe fn hw_rx_adv_late(radio: &mut Radio, device: &mut Device<impl Handler>) {
     let mut o: hw_adv_pdu = hw_adv_pdu {
         pdu: core::ptr::null_mut::<u8>(),
         type_0: 0,
@@ -1828,7 +1843,7 @@ unsafe fn hw_rx_adv_late(device: &mut Device<impl Handler>) {
     };
     k = 0;
     while k < 2 && b >= 0 && drv.state as i32 == HW_ADV as i32 && !drv.reconfigured {
-        hw_rx_adv(device, b as u32, f);
+        hw_rx_adv(radio, device, b as u32, f);
         if drv.reconfigured || drv.state as i32 != HW_ADV as i32 {
             return;
         }
@@ -1837,10 +1852,10 @@ unsafe fn hw_rx_adv_late(device: &mut Device<impl Handler>) {
     }
 }
 
-unsafe fn hw_rx_service(device: &mut Device<impl Handler>) {
+unsafe fn hw_rx_service(radio: &mut Radio, device: &mut Device<impl Handler>) {
     if drv.state as i32 == HW_ADV as i32 {
         fm1_ble_compiler_barrier();
-        hw_rx_adv_late(device);
+        hw_rx_adv_late(radio, device);
         return;
     }
     while drv.state as i32 == HW_CONN as i32
@@ -1886,11 +1901,9 @@ unsafe fn hw_rx_service(device: &mut Device<impl Handler>) {
                 // both DMA slots, even before this call returns.
                 let n = usize::from(*pdu.add(1)) + 2;
                 core::ptr::copy_nonoverlapping(pdu, device.packet.as_mut_ptr(), n);
-                device.stack.receive(
-                    &mut super::Radio::new(),
-                    &device.packet[..n],
-                    &mut device.plaintext,
-                );
+                device
+                    .stack
+                    .receive(radio, &device.packet[..n], &mut device.plaintext);
             }
             if drv.reconfigured {
                 return;
@@ -1905,7 +1918,7 @@ unsafe fn hw_rx_service(device: &mut Device<impl Handler>) {
     }
 }
 
-unsafe fn hw_instants(counter: u16) {
+unsafe fn hw_instants(radio: &mut Radio, counter: u16) {
     if drv.upd as i32 & UPD_CHM as i32 != 0
         && (drv.chm_instant as i32 - counter as i32) as i16 as i32 <= 1
     {
@@ -1925,6 +1938,7 @@ unsafe fn hw_instants(counter: u16) {
         }
         if drv.master != 0 {
             fm1_ble_col_wr(
+                radio,
                 0,
                 4,
                 if (*u).win_offset != 0 {
@@ -1935,9 +1949,10 @@ unsafe fn hw_instants(counter: u16) {
             );
             cb_window(((*u).win_size as u32).wrapping_mul(1250).wrapping_add(625));
             core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl2, 50u16);
-            fm1_ble_col_wr(0, 2, 0x6000);
-            fm1_ble_col_wr(0, 1, 2u32.wrapping_mul((*u).interval as u32));
+            fm1_ble_col_wr(radio, 0, 2, 0x6000);
+            fm1_ble_col_wr(radio, 0, 1, 2u32.wrapping_mul((*u).interval as u32));
             fm1_ble_col_wr(
+                radio,
                 0,
                 15,
                 0x8000u32 | 2u32.wrapping_mul((*u).interval as u32) >> 16,
@@ -1956,10 +1971,11 @@ unsafe fn hw_instants(counter: u16) {
                 .wrapping_add(w),
         );
         core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl2, 50u16);
-        fm1_ble_col_wr(0, 2, 7u32 << 12);
+        fm1_ble_col_wr(radio, 0, 2, 7u32 << 12);
         cb_widen(w);
         drv.widening = w as u16;
         fm1_ble_col_wr(
+            radio,
             0,
             4,
             if (*u).win_offset != 0 {
@@ -1968,8 +1984,9 @@ unsafe fn hw_instants(counter: u16) {
                 0u32
             },
         );
-        fm1_ble_col_wr(0, 1, 2u32.wrapping_mul((*u).interval as u32));
+        fm1_ble_col_wr(radio, 0, 1, 2u32.wrapping_mul((*u).interval as u32));
         fm1_ble_col_wr(
+            radio,
             0,
             15,
             0x8000u32 | 2u32.wrapping_mul((*u).interval as u32) >> 16,
@@ -1981,14 +1998,14 @@ unsafe fn hw_instants(counter: u16) {
     }
 }
 
-unsafe fn hw_event_service(device: &mut Device<impl Handler>) {
+unsafe fn hw_event_service(radio: &mut Radio, device: &mut Device<impl Handler>) {
     let mut c3: u16 = 0;
     let mut counter: u16 = 0;
     let mut rx_ok: u8 = 0;
     if drv.state as i32 != HW_CONN as i32 {
         return;
     }
-    c3 = fm1_ble_col_rd(0, 3) as u16;
+    c3 = fm1_ble_col_rd(radio, 0, 3) as u16;
     if c3 == 0 {
         if hwd.c3_seen == 0 {
             hwd.c3_seen = 1;
@@ -2004,7 +2021,7 @@ unsafe fn hw_event_service(device: &mut Device<impl Handler>) {
     ble_hw_stat.events = ble_hw_stat.events.wrapping_add(1);
     rx_ok = drv.rx_seen;
     drv.rx_seen = 0;
-    hw_instants(counter);
+    hw_instants(radio, counter);
     if drv.master != 0 {
         if drv.win_wide != 0
             && rx_ok != 0
@@ -2013,13 +2030,11 @@ unsafe fn hw_event_service(device: &mut Device<impl Handler>) {
         {
             cb_window(0);
             core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.wincntl2, 30u16);
-            fm1_ble_col_wr(0, 4, 0);
+            fm1_ble_col_wr(radio, 0, 4, 0);
             cb_rfprio(28);
             drv.win_wide = 0;
         }
-        device
-            .stack
-            .event_end(&mut super::Radio::new(), counter, rx_ok != 0);
+        device.stack.event_end(radio, counter, rx_ok != 0);
         return;
     }
     if drv.win_wide != 0
@@ -2028,13 +2043,11 @@ unsafe fn hw_event_service(device: &mut Device<impl Handler>) {
         && drv.upd == 0
     {
         cb_window(2u32.wrapping_mul(drv.widening as u32).wrapping_add(50));
-        fm1_ble_col_wr(0, 4, 0);
+        fm1_ble_col_wr(radio, 0, 4, 0);
         cb_rfprio(28);
         drv.win_wide = 0;
     }
-    device
-        .stack
-        .event_end(&mut super::Radio::new(), counter, rx_ok != 0);
+    device.stack.event_end(radio, counter, rx_ok != 0);
 }
 
 unsafe fn hw_isr_end(t0: u32) {
@@ -2050,7 +2063,7 @@ pub(crate) unsafe fn ble_wl82_rx_irq() {
     unsafe { dispatch(true) }
 }
 
-pub(super) unsafe fn hw_rx_irq(device: &mut Device<impl Handler>) {
+pub(super) unsafe fn hw_rx_irq(radio: &mut Radio, device: &mut Device<impl Handler>) {
     drv.reconfigured = false;
     let t0: u32 = fm1_ticks();
     let conn: u8 = (drv.state as i32 == HW_CONN as i32) as u8;
@@ -2059,10 +2072,10 @@ pub(super) unsafe fn hw_rx_irq(device: &mut Device<impl Handler>) {
         &raw mut fm1_ble_bc.irqs,
         core::ptr::read_volatile::<u32>(&raw const fm1_ble_bc.irqs).wrapping_add(1),
     );
-    fm1_ble_rx_ack(0);
+    fm1_ble_rx_ack(radio, 0);
     if drv.state as i32 == HW_SCAN as i32 {
         fm1_ble_compiler_barrier();
-        hw_rx_scan(device);
+        hw_rx_scan(radio, device);
         hw_isr_end(t0);
         return;
     }
@@ -2074,7 +2087,7 @@ pub(super) unsafe fn hw_rx_irq(device: &mut Device<impl Handler>) {
     }
     if drv.state as i32 == HW_ADV as i32 {
         fm1_ble_compiler_barrier();
-        hw_rx_adv_isr(device, t0);
+        hw_rx_adv_isr(radio, device, t0);
         hw_isr_end(t0);
         return;
     }
@@ -2091,9 +2104,9 @@ pub(super) unsafe fn hw_rx_irq(device: &mut Device<impl Handler>) {
             & 1u32
             != 0;
     }
-    hw_rx_service(device);
+    hw_rx_service(radio, device);
     if conn != 0 && !drv.reconfigured {
-        hw_tx_service(device);
+        hw_tx_service(radio, device);
     }
     hw_isr_end(t0);
 }
@@ -2104,7 +2117,7 @@ pub(crate) unsafe fn ble_wl82_event_irq() {
     unsafe { dispatch(false) }
 }
 
-pub(super) unsafe fn hw_event_irq(device: &mut Device<impl Handler>) {
+pub(super) unsafe fn hw_event_irq(radio: &mut Radio, device: &mut Device<impl Handler>) {
     drv.reconfigured = false;
     let t0: u32 = fm1_ticks();
     hwd.isr_t0 = t0;
@@ -2112,37 +2125,37 @@ pub(super) unsafe fn hw_event_irq(device: &mut Device<impl Handler>) {
         &raw mut fm1_ble_bc.irqs,
         core::ptr::read_volatile::<u32>(&raw const fm1_ble_bc.irqs).wrapping_add(1),
     );
-    fm1_ble_event_ack(0);
+    fm1_ble_event_ack(radio, 0);
 
     if drv.state as i32 == HW_SCAN as i32 {
-        if fm1_ble_rx_pending(0) != 0 {
-            fm1_ble_rx_ack(0);
+        if fm1_ble_rx_pending(radio, 0) != 0 {
+            fm1_ble_rx_ack(radio, 0);
             fm1_ble_compiler_barrier();
-            hw_rx_scan(device);
+            hw_rx_scan(radio, device);
         }
         if !drv.reconfigured {
-            hw_scan_event();
+            hw_scan_event(radio);
         }
-        fm1_ble_event_tail(0);
+        fm1_ble_event_tail(radio, 0);
         hw_isr_end(t0);
         return;
     }
     if drv.state as i32 == HW_INIT as i32 {
-        if fm1_ble_rx_pending(0) != 0 {
-            fm1_ble_rx_ack(0);
+        if fm1_ble_rx_pending(radio, 0) != 0 {
+            fm1_ble_rx_ack(radio, 0);
             fm1_ble_compiler_barrier();
             hw_rx_init();
         }
-        hw_init_event(device);
-        fm1_ble_event_tail(0);
+        hw_init_event(radio, device);
+        fm1_ble_event_tail(radio, 0);
         hw_isr_end(t0);
         return;
     }
-    if fm1_ble_rx_pending(0) != 0 {
-        fm1_ble_rx_ack(0);
-        hw_rx_service(device);
+    if fm1_ble_rx_pending(radio, 0) != 0 {
+        fm1_ble_rx_ack(radio, 0);
+        hw_rx_service(radio, device);
     } else if drv.state as i32 == HW_ADV as i32 {
-        hw_rx_adv_late(device);
+        hw_rx_adv_late(radio, device);
     } else if drv.state as i32 != HW_OFF as i32
         && core::ptr::read_volatile(
             &raw const bb_storage.0.block.cb.rxbufcntl[drv.rx_next as usize],
@@ -2150,10 +2163,10 @@ pub(super) unsafe fn hw_event_irq(device: &mut Device<impl Handler>) {
             & 1u32
             != 0
     {
-        hw_rx_service(device);
+        hw_rx_service(radio, device);
     }
-    hw_event_service(device);
-    fm1_ble_event_tail(0);
+    hw_event_service(radio, device);
+    fm1_ble_event_tail(radio, 0);
     hw_isr_end(t0);
 }
 
@@ -2162,7 +2175,7 @@ pub(super) unsafe fn ble_hw_wl82_attach() {
     fm1_ble_irqs_hold(1);
 }
 
-pub(super) unsafe fn ble_hw_wl82_start(t: *const ble_rf_trims) {
+pub(super) unsafe fn ble_hw_wl82_start(radio: &mut Radio, t: *const ble_rf_trims) {
     let p: *mut u8 = &raw mut bb_storage.0.block.sw as *mut u8;
     let mut i: u32 = 0;
     hwd.base = fm1_ticks();
@@ -2186,6 +2199,7 @@ pub(super) unsafe fn ble_hw_wl82_start(t: *const ble_rf_trims) {
         i = i.wrapping_add(1);
     }
     rfs_le_ble(
+        radio,
         &raw mut bb_storage.0.block as usize as u32,
         size_of::<ble_bb>() as u32,
     );

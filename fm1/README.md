@@ -49,7 +49,7 @@ queries return `None` on the host.
 | `board.headphones` | Read the raw PB5 jack switch with `is_inserted()` or `InputPin`. |
 | `board.take_power()` | Read the 5 V detector, charger and boot reset flags. Arm or feed the watchdog and reboot the instrument. For battery level, enable PB1 sampling on either panel scanner. |
 | `board.take_trs_midi()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
-| `board.take_bluetooth()` | With the `bluetooth` feature, claim the idle WL82 radio once per boot. |
+| `board.bluetooth` | With the `bluetooth` feature, start the WL82 radio once per boot. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
 | `board.take_usb()` | Acquire the idle port. Use `try_into_midi(identity)` when USB is optional or `into_midi(identity)` when startup failure should panic. |
 | `board.audio.start()` | With the `audio` feature, stream signed Q23 stereo samples to the DAC through ALNK0. Use `into_stream()` to move ownership into an interrupt task. Dropping the stream stops DMA. |
@@ -207,9 +207,12 @@ The BSP has no dependency on a Bluetooth protocol stack.
 
 For BLE MIDI, add [`fm1-bluetooth`][ble-stack] with its default `fm1`
 feature. This enables `fm1/bluetooth` and provides the `BluetoothExt`
-trait for the port returned by `board.take_bluetooth()`. Claim it before
-moving other board fields. Link XIP firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.
-Start the radio on CPU0 before launching CPU1 or streaming audio.
+trait for `board.bluetooth`. Link XIP firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.
+Call any `board.take_*` methods you need before moving `board.bluetooth`,
+since those methods borrow the whole board. Start the radio on CPU0 before
+launching CPU1 or streaming audio. Startup consumes the only Bluetooth port.
+The radio stays reserved until reset, even if startup fails or you drop
+the running handle.
 
 Run `cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth`
 on the host. Use the [Hercules monitor][ble-monitor] to check MIDI input,

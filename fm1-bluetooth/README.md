@@ -11,14 +11,14 @@ The crate enforces `#![forbid(unsafe_code)]`.
 
 The default `fm1` feature enables the [BSP's WL82 radio driver][bsp].
 This crate supplies MIDI queues and the `BluetoothExt` trait for the
-BSP's `BluetoothPort`. Claim the radio once during CPU0 startup
-to select a role and pairing policy. For example, start a central with
+BSP's `BluetoothPort`. Choose a role and pairing policy during CPU0
+startup, before launching CPU1. For example, start a central with
 proactive pairing.
 
 ```rust
 use fm1_bluetooth::{BluetoothExt, Pairing};
 
-let port = board.take_bluetooth().expect("radio already taken");
+let port = board.bluetooth;
 let mut central = port
     .start_midi_central(Pairing::Proactive)
     .expect("WL82 startup failed");
@@ -29,6 +29,8 @@ Drain `central.try_scan()` in the foreground, select a report, and call
 queues. To advertise as a peripheral, call
 `port.start_midi(Pairing::OnRequest)` at startup and use
 `try_send()` and `try_receive()` directly on the returned `BleMidi`.
+Both roles consume the port. If startup fails or you drop the endpoint,
+reset the board before starting the radio again.
 
 `Pairing::Disabled` allows only open links. `Pairing::OnRequest` allows
 LE Legacy Pairing on request or when discovery requires it.
@@ -63,8 +65,8 @@ controller for legacy LE scanning, advertising, and one connection in
 either role. It runs in process. Choose one owner for the radio at
 startup. Connections are open by default.
 
-With the default `fm1` feature, pass the board's Bluetooth port to
-`hci::Controller::start` on CPU0. With [TrouBLE 0.8](https://docs.rs/trouble-host/0.8.0/trouble_host/),
+With the default `fm1` feature, call `hci::Controller::start(board.bluetooth)`
+on CPU0. With [TrouBLE 0.8](https://docs.rs/trouble-host/0.8.0/trouble_host/),
 pass the controller's `address()` to `Address::random` before moving
 the controller into `trouble_host::new`. Call `set_random_address` on
 the builder. Keep the host runner alive across connections. The executor

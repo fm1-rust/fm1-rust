@@ -52,6 +52,9 @@ pub struct Board {
     /// ALNK0 stereo output. Acquiring the board leaves the codec idle.
     #[cfg(feature = "audio")]
     pub audio: audio::AudioPort,
+    /// Idle WL82 baseband and random source, reserved until reset.
+    #[cfg(feature = "bluetooth")]
+    pub bluetooth: bluetooth::BluetoothPort,
     /// Shared 74HC595 column selector, PLAY LED and button.
     pub panel: panel::Play,
     /// Free-running crystal timer and 100 Hz interrupt clock.
@@ -73,7 +76,10 @@ impl Board {
         #[cfg(fm1)]
         {
             if cpu0::on_cpu0() && !TAKEN.swap(true, Ordering::Relaxed) {
-                return Some(Self::init());
+                return Some(Self::init(
+                    #[cfg(feature = "bluetooth")]
+                    wl82_pac::take()?,
+                ));
             }
         }
         None
@@ -90,12 +96,15 @@ impl Board {
     pub unsafe fn from_reset() -> Self {
         #[cfg(fm1)]
         TAKEN.store(true, Ordering::Relaxed);
-        let board = Self::init();
+        let board = Self::init(
+            #[cfg(all(fm1, feature = "bluetooth"))]
+            wl82_pac::take().expect("WL82 already claimed before board startup"),
+        );
         time::install_tick_interrupt();
         board
     }
 
-    fn init() -> Self {
+    fn init(#[cfg(all(fm1, feature = "bluetooth"))] peripherals: wl82_pac::Peripherals) -> Self {
         #[cfg(fm1)]
         power::snapshot_reset_cause();
         let panel = panel::Play::init();
@@ -103,6 +112,12 @@ impl Board {
         Self {
             #[cfg(feature = "audio")]
             audio: audio::AudioPort(Token::new()),
+            #[cfg(feature = "bluetooth")]
+            bluetooth: bluetooth::BluetoothPort {
+                core: Token::new(),
+                #[cfg(fm1)]
+                peripherals,
+            },
             panel,
             timers,
             display: display::DisplayPort(Token::new()),

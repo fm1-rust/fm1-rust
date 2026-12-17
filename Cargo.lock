@@ -702,6 +702,7 @@ dependencies = [
  "mipidsi",
  "oxstack-gfx",
  "static_cell",
+ "wl82-pac",
 ]
 
 [[package]]

@@ -192,7 +192,6 @@ fn line(lcd: &mut MipidsiDisplay, y: i32, text: &str, color: Rgb565) {
 }
 
 fn run(mut board: Board) -> ! {
-    let port = board.take_bluetooth();
     let mut lcd = board
         .display
         .init_mipidsi(SpiClock::Div1, &mut board.timers)
@@ -209,9 +208,7 @@ fn run(mut board: Board) -> ! {
     } else {
         Pairing::Disabled
     };
-    let mut radio = port
-        .ok_or(StartError::Unavailable)
-        .and_then(|port| port.start_midi_central(pairing));
+    let mut radio = board.bluetooth.start_midi_central(pairing);
     if let Err(error) = &radio {
         let message = match error {
             StartError::Calibration => "CALIBRATION FAILED",

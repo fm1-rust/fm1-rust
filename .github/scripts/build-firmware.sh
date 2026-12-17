@@ -6,7 +6,13 @@ archive=${2:-}
 
 # RTICX path dependencies can be unpublished during pull requests.
 if [[ -n "$archive" || "$package" == fm1 ]]; then
-    cargo package --locked --package "${archive:-$package}" --all-features \
+    packages=(--package "${archive:-$package}")
+    # Verify the BSP archive against the matching local PAC before its
+    # first release. Cargo stages both packages in a temporary registry.
+    if [[ ${archive:-$package} == fm1 ]]; then
+        packages+=(--package wl82-pac)
+    fi
+    cargo package --locked "${packages[@]}" --all-features \
         --target "$PI32V2_TARGET" -Zjson-target-spec -Zbuild-std=core,compiler_builtins \
         -Zbuild-std-features=compiler-builtins-mem
 fi

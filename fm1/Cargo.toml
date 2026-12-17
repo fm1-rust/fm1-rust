@@ -22,6 +22,7 @@ heapless = { version = "0.9.4", optional = true }
 midly = { version = "0.5.3", default-features = false, optional = true }
 mipidsi = { version = "0.10", optional = true }
 oxstack-gfx = { version = "0.2.1", optional = true }
+wl82-pac = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 critical-section = { version = "1", features = ["std"] }
@@ -33,7 +34,7 @@ static_cell = "2.1.1"
 async-display = ["dep:critical-section", "dep:embedded-hal-async"]
 async-usb = ["dep:critical-section", "dep:embedded-hal-async"]
 audio = []
-bluetooth = []
+bluetooth = ["dep:wl82-pac"]
 cpu1-probe = []
 cpu1-stack-test = ["cpu1-probe", "embedded-graphics", "dep:heapless"]
 flash-storage = []
