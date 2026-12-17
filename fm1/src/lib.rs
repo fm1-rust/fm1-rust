@@ -42,7 +42,18 @@ impl Token {
 }
 
 /// Resources handed to the application once, after RAM and timers are ready.
+///
+/// Move individual peripherals into their drivers. Use `..` when matching
+/// the board so the same code works as more peripherals become available.
+///
+/// ```
+/// fn split(board: fm1::Board) -> (fm1::panel::Play, fm1::time::Timers) {
+///     let fm1::Board { panel, timers, .. } = board;
+///     (panel, timers)
+/// }
+/// ```
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Board {
     /// ALNK0 stereo output. Acquiring the board leaves the codec idle.
     #[cfg(feature = "audio")]

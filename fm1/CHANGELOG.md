@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- Move to the `wl82-pac` ownership model for the radio, timers, and display.
+  Use `Board::take()` or the board passed to the firmware entry point.
+  `Board` is now non-exhaustive. Use `..` in destructuring patterns so
+  applications can accept new peripherals and different feature sets.
+- With `bluetooth` enabled, move `board.bluetooth` into the radio driver.
+  This replaces `board.take_bluetooth()` in development builds.
+- The owned registers change the auto traits of timer handles. `Alarm`
+  no longer implements `Sync`. `Board`, `Timers`, and `Alarm` no longer
+  implement `RefUnwindSafe`.
+
 ### Fixed
 
 - Read C#5 through G5 on the sweeps where PA6 stays an input. A missed
