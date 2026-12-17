@@ -5,8 +5,9 @@ and the published [TrouBLE host](https://docs.rs/trouble-host/0.8.0/).
 The default build tests scanning. The `connect` feature also tests an
 open connection to the DJControl Mix Ultra, an ATT MTU exchange, and
 HCI transmit credits. The `midi` feature adds MIDI input over that
-connection. For pairing and encryption, use the
-[Hercules monitor](../ble-hercules/README.md).
+connection. The `encrypted` feature requires link encryption before
+TrouBLE can begin discovery. The [Hercules monitor](../ble-hercules/README.md)
+exercises the separate built-in MIDI host.
 
 ## Build
 
@@ -84,8 +85,8 @@ Bluetooth hosts. The display says `MIDI INPUT / OPEN LINK`.
 
 If discovery or subscription fails, note the status and any hexadecimal
 `ATT ERR` code. `AUTH NEEDED` indicates that the peer requested
-authentication, encryption, or a longer encryption key. This monitor
-does not pair. It retries after a failed attempt.
+authentication, encryption, or a longer encryption key. The open
+`midi` build does not pair. It retries after a failed attempt.
 
 The client caches up to eight primary services for peers that reject
 direct UUID lookup. The monitor uses four receive slots at both L2CAP
@@ -93,14 +94,89 @@ and the GATT notification listener to handle a full HCI receive batch.
 TrouBLE 0.8 does not report missed notifications through its listener.
 The counters describe received data and cannot prove lossless delivery.
 
+## Test encrypted MIDI input
+
+Run `./tools/ble-scan/build.sh --features encrypted` and install the
+resulting `ble-scan.fwsc` with M-Flasher. Disconnect the Hercules from
+USB and other Bluetooth hosts.
+
+1. Check for `MIDI INPUT / PAIRING`. Turn on the Hercules during
+   `SCANNING`. The monitor allows twelve seconds for connection setup,
+   including pairing or resuming a bond.
+2. Look for `MIDI INPUT / ENCRYPTED` and `MIDI READY`. Move the
+   controls and check that `NTF` and `EVENTS` increase while `BAD`
+   stays at zero.
+3. Tap PLAY on the FM-1. Verify that `ENCRYPTED` clears at `LOCAL STOP`.
+   Confirm encryption and fresh MIDI events after reconnection. Repeat
+   after power cycling the Hercules.
+
+The controller handles LE Legacy Pairing and AES-CCM in `fm1-bluetooth`.
+It reports a successful connection to TrouBLE only after encryption
+succeeds. A failed attempt never falls back to an open link.
+The monitor selects the device by advertised name. Just Works
+pairing does not authenticate that identity.
+
+### D3 diagnostic build
+
+The monitor answers an early ATT Exchange MTU Request with its receive
+limit of 247 and declines connection parameter changes during pairing.
+The requests can arrive before encryption. Attribute access and MIDI
+still require a successful encrypted connection.
+
+The display shows the operation about to run at each numbered boot
+checkpoint. Record the last visible line if scanning never starts.
+Holding PLAY for two seconds from startup requests USB download mode
+before starting the radio. To bypass the app entirely, hold REC while
+powering on the FM-1.
+
+The encrypted monitor pauses on errors until a short PLAY press.
+On a setup failure, photograph the screen before retrying. The first
+error and its protocol phase appear above the raw negotiation fields.
+`RSP` shows the six Pairing Response bytes after the opcode. `SEC`
+shows the Security Request flags when supplied. `HCI` shows the final
+connection status. All codes are hexadecimal. A local disconnect can
+produce HCI 16 after an earlier pairing failure. Use the first error
+to identify the reason. Ordinary loss of an established link still
+triggers automatic reconnect.
+
+The monitor services connection events during MTU negotiation. For an
+encrypted link it gives the host 100 ms to process a peer-initiated MTU
+exchange before starting the GATT client. The client still has four
+seconds to finish the exchange.
+
+If the MTU probe fails, photograph the display before tapping PLAY.
+The link has already closed by the time this screen appears.
+
+- `TX` and `RX` show the first ATT opcodes submitted by and delivered to
+  the host. `02` requests an MTU, `03` answers one, and `01` reports an
+  ATT error. A dash pair means no opcode was observed.
+- `ACK 1` means the link acknowledged the host packet containing that
+  first opcode. `TX DONE` counts completed host packets across channels.
+- `PRE` shows the first ATT and signalling opcodes seen during setup.
+  In `PRE ATT 02+ SIG 12+` the two plus signs mean the controller queued
+  an MTU response and a parameter update rejection. They do not confirm
+  delivery. `HELD` marks a buffered encrypted MTU request. `POST` shows
+  signalling and SMP opcodes delivered after handoff.
+- `RSP` on this screen is the Pairing Response. The normal scanning
+  screen counts advertisements and scan responses from all peers.
+- `MTU` is the host's value when the probe ended. It starts at 23.
+  `PEER` gives the receive limit in the early request when answered locally.
+
+A short PLAY press restarts scanning. If the controller stays silent,
+power cycle it while the FM-1 shows `WAITING FOR HERCULES`.
+
 ## Implementation
 
 The host uses a fresh random static address from the BSP. Legacy active
 scanning uses a 37.5 ms window every 40 ms without duplicate filtering.
-TrouBLE connects directly to a single peer, so neither mode needs a
+TrouBLE connects directly to a single peer without programming a
 controller accept list. The foreground loop polls the same host runner
 on CPU0 across rounds. It tracks up to eight MIDI source addresses per
 round to associate a service list with a later scan response.
+
+The display takes a snapshot every 100 ms. The loop transfers one row
+at a time and polls the host between rows so a full redraw does not
+block processing of encrypted notifications.
 
 The [application runtime](src/runtime.rs) extends the BSP's wrapping
 100 Hz TIMER5 count for Embassy time. Its single alarm wakes the shared

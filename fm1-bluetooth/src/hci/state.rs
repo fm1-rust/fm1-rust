@@ -48,6 +48,20 @@ impl State {
         self.reports.scanning()
     }
 
+    #[cfg(feature = "hci-pairing")]
+    pub(super) fn report(&mut self) -> super::SetupReport {
+        self.events.admission.report
+    }
+
+    #[cfg(feature = "hci-pairing")]
+    pub(super) fn require_encryption(&mut self, rx_mtu: Option<u16>) -> Result<(), Error> {
+        if !self.idle() {
+            return Err(Error::Busy);
+        }
+        self.events.admission.require_encryption(rx_mtu);
+        Ok(())
+    }
+
     pub(super) fn idle(&self) -> bool {
         !self.scanning() && self.events.idle()
     }

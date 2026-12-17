@@ -14,7 +14,7 @@ pub(super) enum Event {
     Midi([u8; 4], u16, u16),
 }
 
-pub(super) struct Radio {
+pub(crate) struct Radio {
     events: Vec<Event>,
     request: Option<[u8; 36]>,
     outgoing: Option<(u32, u32)>,
@@ -23,7 +23,7 @@ pub(super) struct Radio {
 }
 
 impl Radio {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             events: Vec::new(),
             request: None,
@@ -34,7 +34,7 @@ impl Radio {
     }
 }
 
-pub(super) struct Peer {
+pub(crate) struct Peer {
     pub(super) state: Stack,
     radio: Radio,
     plaintext: [u8; 251],
@@ -44,7 +44,7 @@ impl Peer {
     pub(super) const ADDR: [u8; 6] = [0xcd, 0xab, 3, 4, 5, 0xc0];
     pub(super) const REMOTE: [u8; 6] = [0x37, 0x37, 0x4b, 0x65, 0x79, 0xc4];
 
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: Stack::new(),
             radio: Radio::new(),
@@ -52,18 +52,28 @@ impl Peer {
         }
     }
 
-    pub(super) fn stack(&mut self) -> Session<'_, Radio> {
+    pub(crate) fn stack(&mut self) -> Session<'_, Radio> {
         self.state.bind(&mut self.radio)
     }
 
-    pub(super) fn rx(&mut self, packet: &[u8]) {
+    pub(crate) fn rx(&mut self, packet: &[u8]) {
         self.state
             .bind(&mut self.radio)
             .receive(packet, &mut self.plaintext);
     }
 
-    pub(super) fn enable_pairing(&mut self) {
+    pub(crate) fn enable_pairing(&mut self) {
         self.radio.pairing = true;
+    }
+
+    #[cfg(feature = "hci-pairing")]
+    pub(crate) fn request_during_encryption(&mut self) {
+        // Queue behind LL_START_ENC_RSP, but ahead of the responder's
+        // key distribution. The link layer encrypts both L2CAP requests.
+        let link = &mut self.state.controller.link;
+        assert!(link.tx_paused);
+        assert!(link.send(4, &[2, 185, 0]));
+        assert!(link.send(5, &[0x12, 0x45, 8, 0, 9, 0, 12, 0, 0, 0, 200, 0]));
     }
 
     /// CONNECT_IND queued by the central for the selected advertiser.
@@ -79,7 +89,7 @@ impl Peer {
         self.stack().ble_central_event();
     }
 
-    pub(super) fn tx(&mut self) -> Vec<u8> {
+    pub(crate) fn tx(&mut self) -> Vec<u8> {
         // Two link header octets plus at most 255 payload and MIC octets.
         let mut packet = [0; 257];
         let n = self.stack().transmit(&mut packet);
@@ -93,7 +103,7 @@ impl Peer {
         core::mem::take(&mut self.radio.events)
     }
 
-    pub(super) fn send(&mut self, message: [u8; 4], timestamp_ms: u32) {
+    pub(crate) fn send(&mut self, message: [u8; 4], timestamp_ms: u32) {
         let slot = &mut self.radio.outgoing;
         assert!(slot.is_none());
         *slot = Some((u32::from_le_bytes(message), timestamp_ms));

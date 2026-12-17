@@ -27,6 +27,16 @@ use core::task::{Context, Poll, Waker};
 
 const ADV: &[u8] = &[0x40, 6, 1, 2, 3, 4, 5, 6];
 
+#[cfg(feature = "hci-pairing")]
+fn tx(radio: &SimulatedRadio) -> alloc::vec::Vec<u8> {
+    let mut pdu = [0; 257];
+    let n = usize::from(radio.transmit(&mut pdu));
+    if n != 0 {
+        radio.tx_acked();
+    }
+    pdu[..n].to_vec()
+}
+
 fn ready<F: Future>(f: F) -> F::Output {
     let Poll::Ready(output) = pin!(f).poll(&mut Context::from_waker(Waker::noop())) else {
         unreachable!("expected immediate completion")
@@ -462,5 +472,388 @@ mod connected {
         assert!(!radio.tx_pending());
         radio.tx_acked();
         empty(&c);
+    }
+
+    #[cfg(feature = "hci-pairing")]
+    mod pairing {
+        use super::*;
+        use crate::stack::simulation::Peer;
+
+        const PAIRING_REQUEST: &[u8] = &[2, 11, 7, 0, 6, 0, 1, 3, 0, 1, 16, 0, 1];
+
+        fn controller(radio: &SimulatedRadio) -> Controller<'_> {
+            let c = Controller::simulated(radio)
+                .expect("radio")
+                .require_encryption()
+                .expect("idle controller");
+            // TrouBLE issues HCI Reset on startup. The policy must survive it.
+            ready(Reset::new().exec(&c)).expect("reset");
+            ready(LeSetRandomAddr::new(BdAddr::new(c.address())).exec(&c)).expect("address");
+            let mask = EventMask::new()
+                .enable_le_meta(true)
+                .enable_disconnection_complete(true);
+            ready(SetEventMask::new(mask).exec(&c)).expect("connection events");
+            c
+        }
+
+        fn negotiate(radio: &SimulatedRadio, c: &Controller<'_>, encryption: bool) {
+            ready(create(9, 9).exec(c)).expect("create");
+            radio.central_connected();
+            radio.receive(&[1, 0]);
+            empty(c);
+            radio.event_end(0, true, 11_250);
+            assert_eq!(tx(radio)[2], 0x0c); // LL_VERSION_IND
+            radio.receive(&[3, 6, 0x0c, 9, 0, 0, 0, 0]);
+            radio.event_end(1, true, 11_250);
+            let request = tx(radio);
+            assert_eq!(request[2], 8); // LL_FEATURE_REQ
+            assert_eq!(request[3] & 1, 1);
+            radio.receive(&[3, 9, 9, u8::from(encryption), 0, 0, 0, 0, 0, 0, 0]);
+            radio.event_end(2, true, 11_250);
+            if encryption {
+                assert_eq!(tx(radio), PAIRING_REQUEST);
+            }
+            empty(c);
+        }
+
+        fn failed(radio: &SimulatedRadio, c: &Controller<'_>) {
+            let mut pdu = [0; 257];
+            assert_eq!(radio.transmit(&mut pdu), 4);
+            assert_eq!(&pdu[..4], &[3, 2, 2, 5]); // LL_TERMINATE_IND, authentication failure
+            empty(c);
+            radio.tx_acked();
+            next(c, |data| {
+                assert_eq!(data[0], 1);
+                assert_ne!(data[1], 0);
+            });
+            empty(c);
+        }
+
+        #[test]
+        fn create_locks_the_encryption_policy() {
+            let radio = SimulatedRadio::new();
+            let c = idle(&radio);
+            ready(create(9, 9).exec(&c)).expect("create");
+            assert!(matches!(c.require_encryption(), Err(Error::Busy)));
+        }
+
+        #[test]
+        fn missing_feature_response_and_short_keys_fail_closed() {
+            let radio = SimulatedRadio::new();
+            let c = controller(&radio);
+            ready(create(9, 9).exec(&c)).expect("create");
+            radio.central_connected();
+            radio.receive(&[1, 0]);
+            radio.event_end(0, true, 2_000_000);
+            failed(&radio, &c);
+
+            negotiate(&radio, &c, true);
+            // A 15-byte key is valid for legacy SMP, but below our minimum.
+            radio.receive(&[2, 11, 7, 0, 6, 0, 2, 3, 0, 1, 15, 0, 1]);
+            failed(&radio, &c);
+        }
+
+        #[test]
+        fn setup_report_preserves_the_original_error_and_resets_between_attempts() {
+            use crate::PairingStage;
+            use crate::hci::{SetupError, SetupReport};
+
+            let radio = SimulatedRadio::new();
+            let report = core::cell::Cell::new(None);
+            let c = controller(&radio).with_setup_report(&report);
+            negotiate(&radio, &c, true);
+            radio.receive(&[2, 6, 2, 0, 6, 0, 11, 1]);
+            radio.receive(&[2, 11, 7, 0, 6, 0, 2, 3, 0, 1, 15, 0, 1]);
+            assert_eq!(report.get(), None);
+            failed(&radio, &c);
+            assert_eq!(
+                report.get(),
+                Some(SetupReport {
+                    stage: Some(PairingStage::Response),
+                    error: Some(SetupError::Policy),
+                    response: Some([3, 0, 1, 15, 0, 1]),
+                    security_request: Some(1),
+                    status: 0x16,
+                    ..SetupReport::default()
+                })
+            );
+
+            negotiate(&radio, &c, true);
+            radio.receive(&[2, 6, 2, 0, 6, 0, 5, 5]);
+            failed(&radio, &c);
+            assert_eq!(
+                report.get(),
+                Some(SetupReport {
+                    stage: Some(PairingStage::Response),
+                    error: Some(SetupError::Peer(5)),
+                    status: 0x16,
+                    ..SetupReport::default()
+                })
+            );
+        }
+
+        #[test]
+        fn just_works_does_not_satisfy_an_authenticated_pairing_request() {
+            let radio = SimulatedRadio::new();
+            let c = controller(&radio);
+            negotiate(&radio, &c, true);
+            // Reject MITM in both a Security Request and a Pairing Response.
+            radio.receive(&[2, 6, 2, 0, 6, 0, 11, 5]);
+            failed(&radio, &c);
+            negotiate(&radio, &c, true);
+            radio.receive(&[2, 11, 7, 0, 6, 0, 2, 2, 0, 5, 16, 0, 1]);
+            failed(&radio, &c);
+        }
+
+        #[test]
+        fn termination_with_reason_zero_cannot_report_a_successful_connection() {
+            let radio = SimulatedRadio::new();
+            let c = controller(&radio);
+            negotiate(&radio, &c, true);
+            radio.receive(&[3, 2, 2, 0]);
+            radio.event_end(3, true, 11_250);
+            next(&c, |data| assert_eq!(&data[..2], &[1, 0x3e]));
+            empty(&c);
+        }
+
+        #[test]
+        fn unsupported_encryption_and_fragmented_pairing_failure_never_open_acl() {
+            let radio = SimulatedRadio::new();
+            let c = controller(&radio);
+            negotiate(&radio, &c, false);
+            failed(&radio, &c);
+
+            negotiate(&radio, &c, true);
+            let data = acl(ConnHandle::new(2), &[0, 0, 4, 0]);
+            assert_eq!(ready(c.write_acl_data(&data)), Err(Error::Disconnected));
+            radio.receive(&[2, 7, 3, 0, 4, 0, 2, 247, 0]); // plaintext ATT
+            radio.receive(&[2, 5, 2, 0, 6, 0, 5]); // SMP Pairing Failed, missing reason
+            empty(&c);
+            assert!(!radio.tx_pending());
+            radio.receive(&[1, 1, 5]); // pairing not supported
+            radio.event_end(3, true, 11_250);
+            failed(&radio, &c);
+        }
+
+        #[test]
+        fn early_mtu_uses_the_local_limit_and_only_answers_setup_requests() {
+            let radio = SimulatedRadio::new();
+            assert!(matches!(
+                controller(&radio).require_encryption_with_att_mtu(22),
+                Err(Error::InvalidLength)
+            ));
+            let c = controller(&radio)
+                .require_encryption_with_att_mtu(185)
+                .expect("MTU");
+            negotiate(&radio, &c, true);
+            // Read, write, and notification PDUs must not reach a host
+            // that has been promised an encrypted connection.
+            for op in [0x0a, 0x12, 0x1b] {
+                radio.receive(&[2, 7, 3, 0, 4, 0, op, 14, 0]);
+            }
+            assert!(!radio.tx_pending());
+            empty(&c);
+
+            // The client advertises 64, the local server advertises 185.
+            // Only the effective ATT MTU is the smaller of the two.
+            radio.receive(&[2, 5, 3, 0, 4, 0, 2]);
+            assert!(!radio.tx_pending());
+            radio.receive(&[1, 2, 64, 0]);
+            assert_eq!(tx(&radio), [2, 7, 3, 0, 4, 0, 3, 185, 0]);
+            assert!(!radio.tx_pending());
+            empty(&c);
+
+            // A successful local exchange cannot substitute for pairing.
+            radio.receive(&[2, 6, 2, 0, 6, 0, 5, 5]);
+            failed(&radio, &c);
+        }
+
+        #[test]
+        fn malformed_requests_do_not_trigger_early_replies() {
+            let radio = SimulatedRadio::new();
+            let c = controller(&radio)
+                .require_encryption_with_att_mtu(247)
+                .expect("MTU");
+            negotiate(&radio, &c, true);
+            for bad in [
+                &[2, 7, 3, 0, 4, 0, 2, 22, 0][..], // below default
+                &[2, 6, 2, 0, 4, 0, 2, 23],        // missing high byte
+                &[2, 8, 3, 0, 4, 0, 2, 23, 0, 0],  // exceeds L2CAP length
+                &[2, 16, 12, 0, 5, 0, 0x12, 0, 8, 0, 9, 0, 12, 0, 0, 0, 200, 0],
+                &[2, 16, 12, 0, 5, 0, 0x12, 1, 7, 0, 9, 0, 12, 0, 0, 0, 200, 0],
+            ] {
+                radio.receive(bad);
+                assert!(!radio.tx_pending(), "unexpected reply to {bad:?}");
+                empty(&c);
+            }
+            // Recover after an overlong final fragment. A continuation
+            // cannot revive a rejected request.
+            radio.receive(&[2, 5, 3, 0, 4, 0, 2]);
+            radio.receive(&[1, 3, 23, 0, 0]);
+            radio.receive(&[1, 2, 23, 0]);
+            assert!(!radio.tx_pending());
+            radio.receive(&[2, 7, 3, 0, 4, 0, 2, 23, 0]);
+            assert_eq!(tx(&radio), [2, 7, 3, 0, 4, 0, 3, 247, 0]);
+            empty(&c);
+        }
+
+        #[test]
+        fn cancel_during_pairing_allows_retry_and_a_silent_peer_times_out() {
+            let radio = SimulatedRadio::new();
+            let c = controller(&radio);
+            negotiate(&radio, &c, true);
+            ready(LeCreateConnCancel::new().exec(&c)).expect("cancel pairing");
+            next(&c, |data| assert_eq!(&data[..2], &[1, 2]));
+            empty(&c);
+            negotiate(&radio, &c, true);
+            // Radio traffic keeps supervision alive, but SMP makes no progress.
+            radio.event_end(3, true, 8_000_001);
+            failed(&radio, &c);
+        }
+
+        fn exchange_mtu(radio: &SimulatedRadio, c: &Controller<'_>, peer: &mut Peer, handle: u8) {
+            ready(create(9, 9).exec(c)).expect("create");
+            let request = radio.connection_request().expect("CONNECT_IND");
+            assert!(peer.stack().connection_request(&request));
+            radio.central_connected();
+
+            // Run both link layers with one packet in each direction per event.
+            let mut paired = false;
+            for counter in 0..64 {
+                radio.event_end(counter, true, 11_250);
+                peer.stack().event_end(counter, true);
+                let pdu = tx(radio);
+                paired |= pdu == PAIRING_REQUEST;
+                peer.rx(&pdu);
+                radio.receive(&peer.tx());
+            }
+            assert_eq!(paired, handle == 1, "only pair on the first connection");
+            next(c, |data| assert_eq!(&data[..4], &[1, 0, handle, 0]));
+            empty(c);
+
+            let mtu = [3, 0, 4, 0, 2, 247, 0];
+            let h = ConnHandle::new(handle.into());
+            ready(c.write_acl_data(&acl(h, &mtu))).expect("exchange MTU");
+            let packet = tx(radio);
+            assert_eq!(packet.len(), 13); // two header bytes, seven encrypted bytes, four-byte MIC
+            assert_ne!(&packet[2..9], &mtu);
+            peer.rx(&packet);
+            event(
+                c,
+                EventKind::NumberOfCompletedPackets,
+                &[1, handle, 0, 1, 0],
+            );
+            radio.receive(&peer.tx());
+            let mut buf = c.alloc_buf().expect("buffer");
+            let ControllerToHostPacket::Acl(reply) = ready(c.read(&mut buf)).expect("read") else {
+                unreachable!("expected ATT response");
+            };
+            assert_eq!(reply.data(), &[3, 0, 4, 0, 3, 247, 0]);
+            empty(c);
+        }
+
+        #[test]
+        fn a_signalling_ack_is_not_an_att_ack() {
+            for ack_att in [false, true] {
+                let radio = SimulatedRadio::new();
+                let report = core::cell::Cell::new(None);
+                let c = idle(&radio).with_setup_report(&report);
+                let handle = connect(&radio, &c);
+                let signal = acl(handle, &[6, 0, 5, 0, 0x13, 1, 2, 0, 1, 0]);
+                let mtu = acl(handle, &[3, 0, 4, 0, 2, 247, 0]);
+                // Leave one completed packet unread and another ahead of
+                // the MTU request. Only the third ACK belongs to ATT.
+                ready(c.write_acl_data(&signal)).expect("first signal");
+                assert_eq!(tx(&radio).len(), 12);
+                ready(c.write_acl_data(&signal)).expect("second signal");
+                ready(c.write_acl_data(&mtu)).expect("MTU");
+                assert_eq!(tx(&radio).len(), 12);
+                if ack_att {
+                    assert_eq!(tx(&radio).len(), 9);
+                }
+                radio.receive(&[3, 2, 2, 0x13]);
+                radio.event_end(0, true, 11_250);
+                event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x13]);
+                let trace = report.get().expect("trace");
+                assert_eq!(trace.tx_att, Some(2));
+                assert_eq!(trace.acknowledged, ack_att);
+                assert_eq!(trace.rx_att, None);
+            }
+        }
+
+        #[test]
+        fn early_requests_are_isolated_until_the_encrypted_connection_is_visible() {
+            let radio = SimulatedRadio::new();
+            let report = core::cell::Cell::new(None);
+            let c = controller(&radio).with_setup_report(&report);
+            let mut peer = Peer::new();
+            peer.enable_pairing();
+            peer.stack().start(&[1, 2, 3, 4, 5, 0xc0], false);
+            ready(create(9, 9).exec(&c)).expect("create");
+            assert!(
+                peer.stack()
+                    .connection_request(&radio.connection_request().expect("CONNECT_IND"))
+            );
+            radio.central_connected();
+            // A plaintext request with a different MTU must not be
+            // replayed or occupy the slot for an encrypted request.
+            radio.receive(&[2, 7, 3, 0, 4, 0, 2, 99, 0]);
+            empty(&c);
+            for counter in 0..64 {
+                radio.event_end(counter, true, 11_250);
+                peer.stack().event_end(counter, true);
+                let pdu = tx(&radio);
+                peer.rx(&pdu);
+                if matches!(&pdu[..], [3, 23, 3, ..]) {
+                    // LL_ENC_REQ
+                    peer.request_during_encryption();
+                }
+                radio.receive(&peer.tx());
+            }
+            next(&c, |data| assert_eq!(&data[..4], &[1, 0, 1, 0]));
+            let mut buf = c.alloc_buf().expect("buffer");
+            let ControllerToHostPacket::Acl(request) = ready(c.read(&mut buf)).expect("read")
+            else {
+                unreachable!("expected the encrypted request");
+            };
+            assert_eq!(request.data(), &[3, 0, 4, 0, 2, 185, 0]);
+            empty(&c);
+            let h = ConnHandle::new(1);
+            ready(c.write_acl_data(&acl(h, &[3, 0, 4, 0, 3, 247, 0]))).expect("reply");
+            peer.rx(&tx(&radio));
+            event(&c, EventKind::NumberOfCompletedPackets, &[1, 1, 0, 1, 0]);
+            ready(Disconnect::new(h, DisconnectReason::RemoteUserTerminatedConn).exec(&c))
+                .expect("stop");
+            peer.rx(&tx(&radio));
+            event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x16]);
+            let trace = report.get().expect("handoff trace");
+            assert!(trace.deferred_mtu);
+            assert_eq!(trace.early_att, Some(2));
+            assert_eq!(trace.early_signal, Some(0x12));
+            assert_eq!(trace.rx_att, Some(2));
+            assert_eq!(trace.tx_att, Some(3));
+            assert!(trace.acknowledged);
+            assert_eq!(trace.rx_signal, None);
+        }
+
+        #[test]
+        fn pairing_and_bonded_reconnect_encrypt_att_and_only_credit_host_traffic() {
+            let radio = SimulatedRadio::new();
+            let c = controller(&radio);
+            let mut peer = Peer::new();
+            peer.enable_pairing();
+            peer.stack().start(&[1, 2, 3, 4, 5, 0xc0], false);
+            exchange_mtu(&radio, &c, &mut peer, 1);
+
+            let stop = Disconnect::new(
+                ConnHandle::new(1),
+                DisconnectReason::RemoteUserTerminatedConn,
+            );
+            ready(stop.exec(&c)).expect("disconnect");
+            peer.rx(&tx(&radio));
+            peer.stack().event_end(64, true);
+            event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x16]);
+            exchange_mtu(&radio, &c, &mut peer, 2);
+        }
     }
 }

@@ -218,7 +218,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         let Peer {
             ltk, rand, ediv, ..
         } = self.state.central.peer;
-        self.driver().start_encryption(&ltk, &rand, ediv);
+        self.controller.start_encryption(&ltk, &rand, ediv);
     }
 
     pub(super) fn ble_central_disconnected(&mut self, reason: u8) {

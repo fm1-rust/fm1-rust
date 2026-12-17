@@ -3,8 +3,9 @@
 //!
 //! Enable `hci` and use [`Controller`] with a `bt-hci` 0.10 host. Both the
 //! WL82 (feature `fm1`) and [`SimulatedRadio`] run the same link layer.
-//! The host owns L2CAP and ATT. This transport supports unencrypted links.
-//! Use the built-in MIDI central for pairing and encrypted MIDI.
+//! By default the host owns L2CAP and ATT on an open link. With the
+//! `hci-pairing` feature the controller can complete LE Legacy Pairing
+//! before making a connection available to the host.
 //!
 //! With TrouBLE 0.8, configure the random address from [`Controller::address`]
 //! and run the host alongside its scanner and central. Use a 40 ms scan
@@ -23,6 +24,8 @@ mod wl82;
 #[cfg(all(test, not(target_os = "none")))]
 mod tests;
 
+#[cfg(feature = "hci-pairing")]
+pub use crate::stack::{SetupError, SetupReport};
 use bt_hci::{ControllerToHostPacket, data, param::Error as Status};
 use core::cell::Cell;
 #[cfg(feature = "fm1")]
@@ -38,11 +41,11 @@ use state::{Action, State};
 pub enum Error {
     /// Unsupported transport, packet boundary, or broadcast mode.
     Unsupported,
-    /// Another task already has an outstanding HCI read.
+    /// A read is already pending, or configuration requires an idle radio.
     Busy,
     /// The ACL handle is unknown or the link is closing.
     Disconnected,
-    /// The ACL payload length is outside the controller's limits.
+    /// The ACL payload length or ATT receive MTU is outside the supported range.
     InvalidLength,
     /// All of the advertised ACL buffers are outstanding.
     NoCredits,
@@ -52,9 +55,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unsupported => "unsupported HCI data transport",
-            Self::Busy => "HCI read already pending",
+            Self::Busy => "HCI controller busy",
             Self::Disconnected => "no active link for this handle",
-            Self::InvalidLength => "invalid ACL payload length",
+            Self::InvalidLength => "invalid packet length",
             Self::NoCredits => "no ACL credits available",
         })
     }
@@ -124,6 +127,8 @@ struct Scan {
 /// remains reserved until reset. Its executor must accept IRQ wakeups on
 /// CPU0. No task is polled by the controller or the interrupt handler.
 pub struct Controller<'a> {
+    #[cfg(feature = "hci-pairing")]
+    report: Option<&'a Cell<Option<SetupReport>>>,
     radio: Radio<'a>,
     address: [u8; 6],
     random: Cell<Option<[u8; 6]>>,
@@ -138,6 +143,52 @@ impl fmt::Debug for Controller<'_> {
 }
 
 impl<'a> Controller<'a> {
+    /// Record setup failures in the foreground. Successful setup clears
+    /// the previous report and publishes the ACL trace on disconnection.
+    #[cfg(feature = "hci-pairing")]
+    #[must_use]
+    pub fn with_setup_report(mut self, report: &'a Cell<Option<SetupReport>>) -> Self {
+        self.report = Some(report);
+        self
+    }
+
+    /// Require encryption before reporting a successful LE connection.
+    ///
+    /// Use with a host that leaves pairing to this adapter. The adapter
+    /// handles SMP until the link is encrypted, then hands ACL to the host.
+    /// It uses LE Legacy Just Works with a 16-byte key. This does not
+    /// authenticate the peer. Failure terminates the link without exposing
+    /// plaintext data. HCI Reset forgets the RAM bond and retains the policy.
+    ///
+    /// # Errors
+    /// Returns [`Error::Busy`] if the controller is already scanning,
+    /// connecting, connected, or waiting for the host to drain events.
+    #[cfg(feature = "hci-pairing")]
+    pub fn require_encryption(self) -> Result<Self, Error> {
+        self.radio.poll(|state| state.require_encryption(None))?;
+        Ok(self)
+    }
+
+    /// Require encryption and answer early MTU requests on behalf of the host.
+    ///
+    /// Some peripherals initiate an ATT exchange before pairing. This variant
+    /// of [`Self::require_encryption`] lets the controller reply with the host's
+    /// receive limit even on the unencrypted link. No attribute access is
+    /// allowed. The host must use the same limit in its own encrypted exchange.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidLength`] for an MTU below 23 and [`Error::Busy`]
+    /// unless the controller is idle.
+    #[cfg(feature = "hci-pairing")]
+    pub fn require_encryption_with_att_mtu(self, rx_mtu: u16) -> Result<Self, Error> {
+        if rx_mtu < 23 {
+            return Err(Error::InvalidLength);
+        }
+        self.radio
+            .poll(|state| state.require_encryption(Some(rx_mtu)))?;
+        Ok(self)
+    }
+
     /// Claim a simulated radio until this controller is dropped.
     /// Returns `None` if it already has a host.
     #[must_use]
@@ -151,6 +202,8 @@ impl<'a> Controller<'a> {
 
     fn new(radio: Radio<'a>, address: [u8; 6]) -> Self {
         Self {
+            #[cfg(feature = "hci-pairing")]
+            report: None,
             radio,
             address,
             random: Cell::new(None),
@@ -217,6 +270,21 @@ impl bt_hci::controller::Controller for Controller<'_> {
             self.radio.poll(|rx| rx.poll_packet(buf, &mut waker))
         })
         .await;
+        #[cfg(feature = "hci-pairing")]
+        if let Some(report) = self.report {
+            match &packet {
+                events::Packet::Complete(_, status, _) => {
+                    report.set((*status != 0).then(|| SetupReport {
+                        status: *status,
+                        ..self.radio.poll(State::report)
+                    }))
+                }
+                events::Packet::Disconnected(..) => {
+                    report.set(Some(self.radio.poll(State::report)))
+                }
+                _ => {}
+            }
+        }
         Ok(packet.borrow(buf))
     }
 
