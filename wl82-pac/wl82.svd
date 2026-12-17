@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Community register map. See README.md for pinned sources and limitations.
+  Optimist BLE-HW-FACTS.md sections 1, 2.1, and 2.3 give addresses and
+  command semantics. Register names follow felucca-bsp/chip/fm1_ble.h.
+  Access describes operations used by the FM-1 driver. No reset values
+  are known. In particular, startup writes do not give reset values.
+-->
+<device schemaVersion="1.3">
+  <name>WL82</name>
+  <version>0.1</version>
+  <description>JieLi AC791N Bluetooth baseband and random number source</description>
+  <addressUnitBits>8</addressUnitBits>
+  <width>32</width>
+  <size>32</size>
+  <peripherals>
+    <peripheral>
+      <name>BASEBAND</name>
+      <description>Bluetooth LE baseband</description>
+      <baseAddress>0x28000</baseAddress>
+      <registers>
+        <register>
+          <name>CON</name>
+          <description>Baseband control</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>T08</name>
+          <description>Configuration word at offset 0x08</description>
+          <addressOffset>0x08</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>T0C</name>
+          <description>Configuration word at offset 0x0c</description>
+          <addressOffset>0x0c</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>T10</name>
+          <description>Configuration word at offset 0x10</description>
+          <addressOffset>0x10</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>T14</name>
+          <description>Configuration word at offset 0x14</description>
+          <addressOffset>0x14</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>T18</name>
+          <description>Configuration word at offset 0x18</description>
+          <addressOffset>0x18</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>COLCMD</name>
+          <description>Issue a command for one link table column (column index starts at bit 10)</description>
+          <addressOffset>0x1c</addressOffset>
+          <access>write-only</access>
+          <fields>
+            <field>
+              <name>OP</name>
+              <description>Operation (2 for read, 5 for write)</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>4</bitWidth>
+            </field>
+            <field>
+              <name>LINK</name>
+              <description>Link index below the column selector</description>
+              <bitOffset>4</bitOffset>
+              <bitWidth>6</bitWidth>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>COLDATA</name>
+          <description>Column write data</description>
+          <addressOffset>0x20</addressOffset>
+          <access>write-only</access>
+          <fields>
+            <field>
+              <name>DATA</name>
+              <description>Low halfword sent before a write command</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>COLRES</name>
+          <description>Column read result</description>
+          <addressOffset>0x24</addressOffset>
+          <access>read-only</access>
+          <fields>
+            <field>
+              <name>DATA</name>
+              <description>Low halfword returned after a read command</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>IEN</name>
+          <description>Enable event interrupts at bit n and receive interrupts at bit 8+n for link n</description>
+          <addressOffset>0x28</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>IACK</name>
+          <description>Write one to acknowledge an event at bit n or reception at bit 8+n for link n</description>
+          <addressOffset>0x2c</addressOffset>
+          <access>write-only</access>
+          <modifiedWriteValues>oneToClear</modifiedWriteValues>
+        </register>
+        <register>
+          <name>IPND</name>
+          <description>Pending interrupts in the same positions as IEN</description>
+          <addressOffset>0x30</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>T34</name>
+          <description>Configuration word at offset 0x34</description>
+          <addressOffset>0x34</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>STAT</name>
+          <description>Baseband status and event control</description>
+          <addressOffset>0x38</addressOffset>
+          <access>read-write</access>
+          <fields>
+            <field>
+              <name>BUSY</name>
+              <description>Polled until clear while stopping a link</description>
+              <bitOffset>1</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>FLAG</name>
+              <description>Global event flag acknowledged by writing bit 6</description>
+              <bitOffset>7</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>G2EN</name>
+          <description>Second interrupt group for link n. Bit n enables and bit 8+n acknowledges</description>
+          <addressOffset>0x4c</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>G2PND</name>
+          <description>Second pending interrupt mask</description>
+          <addressOffset>0x50</addressOffset>
+          <access>read-only</access>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>RNG</name>
+      <description>Random number source</description>
+      <baseAddress>0x13b00</baseAddress>
+      <registers>
+        <register>
+          <name>WORD0</name>
+          <description>First random word</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>WORD1</name>
+          <description>Second random word</description>
+          <addressOffset>0x04</addressOffset>
+          <access>read-only</access>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

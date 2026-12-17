@@ -129,9 +129,9 @@ jobs:
           cargo +"$RUSTUP_TOOLCHAIN" install --locked --git https://github.com/obi1kenobi/cargo-semver-checks \
             --rev "$SEMVER_CHECKS_REV" cargo-semver-checks
       - *install-alsa
-      # fm1-cli is binary-only. Remove the fm1-bluetooth exclusion after
-      # its first release provides a baseline on crates.io.
-      - run: cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth --all-features
+      # fm1-cli is binary-only. Remove each unreleased library exclusion
+      # once its first release provides a baseline on crates.io.
+      - run: cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth --exclude wl82-pac --all-features
 
   typos:
     runs-on: ubuntu-latest
