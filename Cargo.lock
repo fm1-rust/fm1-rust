@@ -730,6 +730,7 @@ dependencies = [
  "bt-hci",
  "ccm",
  "critical-section",
+ "embassy-sync",
  "embassy-time",
  "embassy-time-driver",
  "embedded-io",

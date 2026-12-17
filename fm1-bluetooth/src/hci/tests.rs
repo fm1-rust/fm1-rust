@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 
+mod advertising;
 mod trouble;
 
 use super::{Controller, Error, SimulatedRadio};
@@ -27,7 +28,11 @@ use core::task::{Context, Poll, Waker};
 
 const ADV: &[u8] = &[0x40, 6, 1, 2, 3, 4, 5, 6];
 
-#[cfg(feature = "hci-pairing")]
+#[cfg(any(
+    feature = "hci-pairing",
+    feature = "trouble",
+    feature = "trouble-peripheral"
+))]
 fn tx(radio: &SimulatedRadio) -> alloc::vec::Vec<u8> {
     let mut pdu = [0; 257];
     let n = usize::from(radio.transmit(&mut pdu));

@@ -336,6 +336,7 @@ dependencies = [
  "aes",
  "bt-hci",
  "ccm",
+ "embassy-sync",
  "embedded-io",
  "fm1",
  "heapless 0.9.4",

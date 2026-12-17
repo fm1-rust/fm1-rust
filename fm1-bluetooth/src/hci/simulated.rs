@@ -34,6 +34,7 @@ impl SimulatedRadio {
         Self {
             state: RefCell::new(State::new()),
             io: RefCell::new(Io {
+                advertising: None,
                 request: None,
                 now: 0,
             }),
@@ -48,6 +49,7 @@ impl SimulatedRadio {
     pub(super) fn release(&self) {
         let old = self.state.replace(State::new());
         self.io.replace(Io {
+            advertising: None,
             request: None,
             now: 0,
         });
@@ -81,6 +83,32 @@ impl SimulatedRadio {
     /// The signal strength is an uncalibrated WL82 reading.
     pub fn advertisement(&self, pdu: &[u8], rssi: u16) {
         self.with(|state, _| state.advertisement(pdu, rssi));
+    }
+
+    /// Whether the radio is sending connectable advertisements.
+    #[must_use]
+    pub fn advertising(&self) -> bool {
+        self.io.borrow().advertising.is_some()
+    }
+
+    /// Current ADV_IND, including the link header. The total length is
+    /// two header bytes plus the payload length in byte 1.
+    #[must_use]
+    pub fn advertising_data(&self) -> Option<[u8; 39]> {
+        self.io.borrow().advertising.map(|(adv, _)| adv)
+    }
+
+    /// Current SCAN_RSP, with the same framing as [`Self::advertising_data`].
+    #[must_use]
+    pub fn scan_response_data(&self) -> Option<[u8; 39]> {
+        self.io.borrow().advertising.map(|(_, response)| response)
+    }
+
+    /// Present CONNECT_IND to the advertiser. A valid request switches
+    /// the radio to data channels pending the central's first packet.
+    #[must_use]
+    pub fn accept_connection(&self, pdu: &[u8]) -> bool {
+        self.with(|state, io| state.accept_connection(io, pdu))
     }
 
     /// The CONNECT_IND waiting for the selected advertiser, if any.
@@ -131,6 +159,7 @@ impl SimulatedRadio {
 }
 
 struct Io {
+    advertising: Option<([u8; 39], [u8; 39])>,
     request: Option<[u8; 36]>,
     now: u32,
 }
@@ -157,8 +186,12 @@ impl crate::Radio for Io {
     }
 
     // The test supplies connection events explicitly.
-    fn adv_start(&mut self, _: &[u8; 39], _: u8, _: &[u8; 39], _: u8, _: u16, _: u8) {}
-    fn adv_stop(&mut self) {}
+    fn adv_start(&mut self, adv: &[u8; 39], _: u8, response: &[u8; 39], _: u8, _: u16, _: u8) {
+        self.advertising = Some((*adv, *response));
+    }
+    fn adv_stop(&mut self) {
+        self.advertising = None;
+    }
     fn scan_start(&mut self, _: u16, _: u16, _: u8, _: u8, _: &[u8; 6]) {}
     fn scan_stop(&mut self) {}
     fn init_start(&mut self, _: u16, _: u16, request: &[u8; 36], _: &Connection) {
@@ -167,7 +200,9 @@ impl crate::Radio for Io {
     fn init_stop(&mut self) {
         self.request = None;
     }
-    fn conn_start(&mut self, _: &Connection) {}
+    fn conn_start(&mut self, _: &Connection) {
+        self.advertising = None;
+    }
     fn conn_stop(&mut self) {}
     fn conn_update(&mut self, _: &ConnectionUpdate) {}
     fn chmap_update(&mut self, _: &[u8; 5], _: u16) {}

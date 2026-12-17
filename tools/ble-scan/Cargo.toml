@@ -8,7 +8,17 @@ publish = false
 
 [workspace]
 
+[[bin]]
+name = "ble-peripheral"
+path = "src/peripheral.rs"
+required-features = ["peripheral"]
+
 [features]
+peripheral = [
+    "dep:embassy-futures",
+    "fm1-bluetooth/trouble-peripheral",
+    "trouble-host/default-packet-pool-mtu-251",
+]
 encrypted = ["midi", "fm1-bluetooth/hci-pairing"]
 connect = ["dep:embassy-futures", "trouble-host/gatt", "trouble-host/default-packet-pool-mtu-251"]
 midi = [

@@ -7,20 +7,8 @@ use crate::midi::trouble::{SubscribeError, subscribe};
 use alloc::{vec, vec::Vec};
 use trouble_host::prelude::AttErrorCode;
 
-// All our ATT PDUs fit in a single 27-byte LL payload. Include the LL
-// header, L2CAP length, and ATT channel ID in both directions.
-fn att(body: &[u8]) -> Vec<u8> {
-    let len = u8::try_from(body.len()).expect("short ATT packet");
-    let mut packet = vec![2, len.checked_add(4).expect("LL length"), len, 0, 4, 0];
-    packet.extend_from_slice(body);
-    packet
-}
-
 fn expect_request(radio: &SimulatedRadio, request: &[u8]) {
-    let mut packet = [0; 257];
-    let len = usize::from(radio.transmit(&mut packet));
-    assert_eq!(&packet[..len], att(request));
-    radio.tx_acked();
+    assert_eq!(super::super::tx(radio), att(request));
 }
 
 #[test]

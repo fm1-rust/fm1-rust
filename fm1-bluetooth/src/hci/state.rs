@@ -4,6 +4,7 @@
 
 use super::{
     Error, Scan,
+    advertising::Advertising,
     events::{Buffer, Events, Packet, Parameters},
     reports::{Report, Reports},
 };
@@ -14,6 +15,7 @@ use core::task::{Poll, Waker};
 pub(super) enum Action {
     Reset,
     Scan(Option<Scan>),
+    Advertise(Option<[u8; 6]>),
     Create {
         own: [u8; 6],
         interval: u16,
@@ -31,6 +33,7 @@ pub(super) struct State {
     link: Controller,
     events: Events,
     reports: Reports,
+    pub(super) advertising: Advertising,
     pub(super) reader: Option<Waker>,
 }
 
@@ -40,6 +43,7 @@ impl State {
             link: Controller::new(),
             events: Events::new(),
             reports: Reports::new(),
+            advertising: Advertising::new(),
             reader: None,
         }
     }
@@ -85,6 +89,33 @@ impl State {
     pub(super) fn run(&mut self, io: &mut impl Radio, action: Action) -> Result<(), Status> {
         match action {
             Action::Reset => self.stop(io),
+            Action::Advertise(Some(address)) => {
+                if !self.idle() {
+                    return Err(Status::CMD_DISALLOWED);
+                }
+                // The optional pairing policy only supports the central
+                // role. Never fall back to an open peripheral link.
+                #[cfg(feature = "hci-pairing")]
+                if self.events.admission.enabled() {
+                    return Err(Status::UNSUPPORTED);
+                }
+                let interval = self.advertising.interval.ok_or(Status::CMD_DISALLOWED)?;
+                self.events.advertising = Some(interval);
+                let mut driver = self.link.bind(io, &mut self.events);
+                driver.initialize(&address, 1);
+                driver.set_advertising_data(
+                    self.advertising.data.as_slice(),
+                    self.advertising.response.as_slice(),
+                );
+                driver.advertise_with(interval);
+            }
+            Action::Advertise(None) => {
+                // A late disable after Connection Complete must leave the
+                // established connection alone.
+                if self.events.advertising.take().is_some() {
+                    self.link.bind(io, &mut self.events).stop();
+                }
+            }
             Action::Scan(scan) => {
                 if scan.is_some() && !self.idle() {
                     return Err(Status::CMD_DISALLOWED);
@@ -115,7 +146,7 @@ impl State {
                 self.events.begin(params);
             }
             Action::Cancel => {
-                if !self.events.initiating() {
+                if !self.events.initiating() || self.events.advertising.is_some() {
                     return Err(Status::CMD_DISALLOWED);
                 }
                 // The radio may have sent CONNECT_IND already. Stop the
@@ -150,6 +181,8 @@ impl State {
 
     pub(super) fn stop(&mut self, io: &mut impl Radio) {
         self.scan(io, None);
+        self.events.advertising = None;
+        self.advertising = Advertising::new();
         self.link.bind(io, &mut self.events).stop();
         self.events.reset();
         self.reports = Reports::new();
@@ -188,6 +221,10 @@ impl State {
 
     pub(super) fn central_connected(&mut self, io: &mut impl Radio) {
         self.link.bind(io, &mut self.events).central_connected();
+    }
+
+    pub(super) fn accept_connection(&mut self, io: &mut impl Radio, pdu: &[u8]) -> bool {
+        self.link.bind(io, &mut self.events).connection_request(pdu)
     }
 
     pub(super) fn receive(&mut self, io: &mut impl Radio, pdu: &[u8], plaintext: &mut [u8; 251]) {

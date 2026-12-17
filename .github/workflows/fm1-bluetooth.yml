@@ -41,6 +41,9 @@ jobs:
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features hci --locked
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features hci-pairing --locked
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features trouble --locked
+      # The host test dependencies also enable TrouBLE's central role.
+      - run: cargo +stable check -p fm1-bluetooth --no-default-features --features trouble-peripheral --locked
+      - run: cargo +stable test -p fm1-bluetooth --no-default-features --features trouble-peripheral --locked
       - run: cargo +stable test -p fm1-bluetooth --locked
       - run: cargo +stable test -p fm1-bluetooth --all-features --locked
       - run: cargo +stable test -p fm1 --features bluetooth --lib --locked -- bluetooth
@@ -48,12 +51,13 @@ jobs:
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features connect
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features midi
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features encrypted
-      - name: Keep P-256 out of the encrypted MIDI monitor
+      - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features peripheral --bin ble-peripheral
+      - name: Keep P-256 out of both MIDI monitors
         run: |
           cargo +stable tree --manifest-path tools/ble-scan/Cargo.toml --locked \
-            --features encrypted --edges normal --prefix none > "$RUNNER_TEMP/ble-deps.txt"
+            --features encrypted,peripheral --edges normal --prefix none > "$RUNNER_TEMP/ble-deps.txt"
           if grep '^p256 v' "$RUNNER_TEMP/ble-deps.txt"; then
-            echo "Use the controller's legacy pairing path for this monitor."
+            echo "The MIDI monitors do not use LE Secure Connections."
             exit 1
           fi
 
@@ -105,3 +109,11 @@ jobs:
         encrypted
       artifact-name: ble-midi-encrypted
       artifact-path: tools/ble-scan/target/firmware/ble-scan.fwsc
+
+  peripheral:
+    uses: ./.github/workflows/pi32v2-build.yml
+    with:
+      script: tools/ble-scan/build.sh
+      args: --peripheral
+      artifact-name: ble-midi-peripheral
+      artifact-path: tools/ble-scan/target/firmware/ble-peripheral.fwsc
