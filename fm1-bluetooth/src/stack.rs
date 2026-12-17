@@ -20,8 +20,12 @@ mod link;
 mod prim;
 pub(crate) mod scan;
 mod security;
+#[cfg(feature = "hci-pairing")]
+pub(crate) use security::admission::Admission;
+#[cfg(feature = "hci-pairing")]
+pub use security::admission::{SetupError, SetupReport};
 #[cfg(test)]
-mod simulation;
+pub(crate) mod simulation;
 
 /// What the central is waiting for during connection setup.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -200,17 +200,21 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
             self.state.initiator.pending_update = Some(request);
         }
     }
+}
 
+impl super::Controller {
     pub(super) fn start_encryption(&mut self, ltk: &[u8; 16], rand: &[u8; 8], ediv: u16) {
-        if !self.state.central() {
+        if !self.central() {
             return;
         }
-        self.state.initiator.ltk = *ltk;
-        self.state.initiator.rand = *rand;
-        self.state.initiator.ediv = ediv;
-        self.state.initiator.start_encryption = true;
+        self.initiator.ltk = *ltk;
+        self.initiator.rand = *rand;
+        self.initiator.ediv = ediv;
+        self.initiator.start_encryption = true;
     }
+}
 
+impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
     fn request_encryption(&mut self, now: u32) -> bool {
         // Send the key identifier and the central's halves of the session
         // key diversifier and initialization vector. Save both halves until

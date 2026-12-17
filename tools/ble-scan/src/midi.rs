@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Report what arrived through the MIDI I/O characteristic on this link.
 
-use super::{MipidsiDisplay, Reports, Round, Status, connect::Client, line};
+use super::{Reports, Round, Rows, Status, connect::Client};
 use core::{cell::Cell, fmt::Write};
 use embassy_time::{Duration, with_timeout};
 use fm1::display::graphics::embedded_graphics::{pixelcolor::Rgb565, prelude::RgbColor};
@@ -85,9 +85,9 @@ fn kind(cin: u8) -> &'static str {
     }
 }
 
-pub(super) fn draw(lcd: &mut MipidsiDisplay, round: &Round) {
+pub(super) fn draw(rows: &mut Rows, round: &Round) {
     let input = &round.input;
-    line(lcd, 84, "DJControl Mix Ultra", Rgb565::WHITE);
+    rows.push(84, "DJControl Mix Ultra", Rgb565::WHITE);
     let mut text = String::<48>::new();
     let _ = write!(text, "MTU {:<5}", round.mtu.unwrap_or(23));
     if let Some(code) = input.att_error {
@@ -95,17 +95,17 @@ pub(super) fn draw(lcd: &mut MipidsiDisplay, round: &Round) {
     } else if let Some(handle) = input.handle {
         let _ = write!(text, "MIDI IO {handle:04X}");
     }
-    line(lcd, 118, &text, Rgb565::WHITE);
+    rows.push(118, &text, Rgb565::WHITE);
     text.clear();
     let _ = write!(
         text,
         "NTF {:<8} BAD {}",
         input.notifications, input.bad_headers
     );
-    line(lcd, 140, &text, Rgb565::WHITE);
+    rows.push(140, &text, Rgb565::WHITE);
     text.clear();
     let _ = write!(text, "EVENTS {}", input.events);
-    line(lcd, 162, &text, Rgb565::GREEN);
+    rows.push(162, &text, Rgb565::GREEN);
     text.clear();
     if let Some(event) = input.last {
         let [cin, status, a, b] = event.packet;
@@ -113,7 +113,7 @@ pub(super) fn draw(lcd: &mut MipidsiDisplay, round: &Round) {
     } else if input.handle.is_some() {
         let _ = text.push_str("MOVE A CONTROL");
     }
-    line(lcd, 182, &text, Rgb565::CYAN);
+    rows.push(182, &text, Rgb565::CYAN);
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@
 
 #[cfg(feature = "trouble")]
 mod midi;
+#[cfg(feature = "hci-pairing")]
+mod pairing;
 
 use crate::hci::{Controller, SimulatedRadio};
 use crate::midi::MIDI_SERVICE;

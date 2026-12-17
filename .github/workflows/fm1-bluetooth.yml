@@ -39,6 +39,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --locked
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features hci --locked
+      - run: cargo +stable test -p fm1-bluetooth --no-default-features --features hci-pairing --locked
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features trouble --locked
       - run: cargo +stable test -p fm1-bluetooth --locked
       - run: cargo +stable test -p fm1-bluetooth --all-features --locked
@@ -46,6 +47,15 @@ jobs:
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features connect
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features midi
+      - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features encrypted
+      - name: Keep P-256 out of the encrypted MIDI monitor
+        run: |
+          cargo +stable tree --manifest-path tools/ble-scan/Cargo.toml --locked \
+            --features encrypted --edges normal --prefix none > "$RUNNER_TEMP/ble-deps.txt"
+          if grep '^p256 v' "$RUNNER_TEMP/ble-deps.txt"; then
+            echo "Use the controller's legacy pairing path for this monitor."
+            exit 1
+          fi
 
   # Link the BSP radio driver and interrupt entry points into the monitor.
   pi32v2:
@@ -84,4 +94,14 @@ jobs:
         --features
         midi
       artifact-name: ble-midi-input
+      artifact-path: tools/ble-scan/target/firmware/ble-scan.fwsc
+
+  encrypted:
+    uses: ./.github/workflows/pi32v2-build.yml
+    with:
+      script: tools/ble-scan/build.sh
+      args: |
+        --features
+        encrypted
+      artifact-name: ble-midi-encrypted
       artifact-path: tools/ble-scan/target/firmware/ble-scan.fwsc

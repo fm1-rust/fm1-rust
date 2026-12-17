@@ -9,10 +9,10 @@ publish = false
 [workspace]
 
 [features]
-connect = ["trouble-host/gatt", "trouble-host/default-packet-pool-mtu-251"]
+encrypted = ["midi", "fm1-bluetooth/hci-pairing"]
+connect = ["dep:embassy-futures", "trouble-host/gatt", "trouble-host/default-packet-pool-mtu-251"]
 midi = [
     "connect",
-    "dep:embassy-futures",
     "fm1-bluetooth/trouble",
     "trouble-host/gatt-client-notification-queue-size-4",
 ]

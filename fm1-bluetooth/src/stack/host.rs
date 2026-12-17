@@ -6,7 +6,7 @@ use super::{Idle, Session, att, central, gatt, security};
 use crate::midi::MIDI_SERVICE;
 
 pub(super) const L2CAP_CID_ATT: u16 = 4;
-const L2CAP_CID_SIG: u16 = 5;
+pub(super) const L2CAP_CID_SIG: u16 = 5;
 pub(super) const L2CAP_CID_SMP: u16 = 6;
 
 const NAME_LEN: u8 = 9;
@@ -282,16 +282,16 @@ fn frame_len(start: &[u8]) -> Option<usize> {
     (len <= FRAME_SIZE - 4).then(|| len + 4)
 }
 
-struct Reassembly {
-    buf: [u8; FRAME_SIZE],
+pub(super) struct Reassembly<const N: usize = FRAME_SIZE> {
+    pub(super) buf: [u8; N],
     have: usize,
     need: usize,
 }
 
-impl Reassembly {
-    const fn new() -> Self {
+impl<const N: usize> Reassembly<N> {
+    pub(super) const fn new() -> Self {
         Self {
-            buf: [0; FRAME_SIZE],
+            buf: [0; N],
             have: 0,
             need: 0,
         }
@@ -299,15 +299,21 @@ impl Reassembly {
 
     /// A fresh start supersedes an incomplete frame. Setting need to zero
     /// also discards all continuations of an oversized or malformed start.
-    fn push(&mut self, bytes: &[u8], start: bool) -> Option<usize> {
+    pub(super) fn push(&mut self, bytes: &[u8], start: bool) -> Option<usize> {
         if start {
             self.have = 0;
-            self.need = frame_len(bytes).unwrap_or(0);
+            self.need = frame_len(bytes).filter(|len| *len <= N).unwrap_or(0);
         }
         if self.need == 0 {
             return None;
         }
-        let end = self.have.saturating_add(bytes.len()).min(self.need);
+        let end = self.have.saturating_add(bytes.len());
+        if end > self.need {
+            // Do not interpret a prefix of an overlong fragment as a
+            // valid setup request or a key distribution packet.
+            self.need = 0;
+            return None;
+        }
         let dst = &mut self.buf[self.have..end];
         dst.copy_from_slice(&bytes[..dst.len()]);
         self.have = end;
@@ -348,7 +354,7 @@ mod tests {
 
     #[test]
     fn maximum_frame_can_split_inside_the_channel_identifier() {
-        let mut rx = Reassembly::new();
+        let mut rx = Reassembly::<FRAME_SIZE>::new();
         let mut frame = [0xa5; FRAME_SIZE];
         frame[..4].copy_from_slice(&[247, 0, 4, 0]);
         for split in 2..frame.len() {
@@ -361,7 +367,7 @@ mod tests {
 
     #[test]
     fn new_start_discards_partial_and_oversized_frames() {
-        let mut rx = Reassembly::new();
+        let mut rx = Reassembly::<FRAME_SIZE>::new();
         for start in [&[][..], &[1], &[248, 0], &[0xff, 0xff], &[0xfc, 0xff]] {
             assert_eq!(rx.push(&[2, 0, 4], true), None);
             assert_eq!(rx.push(start, true), None);

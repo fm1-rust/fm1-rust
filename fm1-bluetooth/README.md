@@ -59,9 +59,9 @@ shows a two-note packet that crosses the timestamp wrap.
 
 The optional `hci` feature exposes an experimental
 [`bt-hci` 0.10](https://docs.rs/bt-hci/0.10.1/bt_hci/controller/trait.Controller.html)
-controller for legacy LE scanning and one direct, unencrypted central
-connection. It runs in process. Choose one owner for the radio at
-startup. Use the built-in MIDI central for pairing and encrypted MIDI.
+controller for legacy LE scanning and one direct central connection.
+It runs in process. Choose one owner for the radio at startup.
+Connections are open by default.
 
 With the default `fm1` feature, pass the board's Bluetooth port to
 `hci::Controller::start` on CPU0. With [TrouBLE 0.8](https://docs.rs/trouble-host/0.8.0/trouble_host/),
@@ -87,7 +87,44 @@ filter list. Supply the same scan timing as above and zero latency.
 The controller chooses the shortest requested connection interval.
 The [connection monitor](../tools/ble-scan/src/connect.rs) uses 11.25 ms
 and a two-second supervision timeout. It waits for the first successful
-radio exchange before reporting connection success.
+radio exchange before reporting connection success on an open link.
+
+### Requiring encryption
+
+Enable `hci-pairing` and call `require_encryption()` on the idle controller
+before passing it to the host. For the TrouBLE MIDI client, enable both
+`trouble` and `hci-pairing` on `fm1-bluetooth`. Leave TrouBLE's own security
+manager disabled.
+
+During setup the adapter handles the Security Manager Protocol (SMP)
+on L2CAP channel 6.
+It shares the built-in central's LE Legacy Pairing implementation and
+RustCrypto AES and CCM primitives. It reports a successful LE Connection
+Complete only after encryption starts in both directions and key
+distribution finishes. The host can then use ACL normally. Pairing
+failure or timeout ends the connection without an open fallback.
+
+Some peers start negotiating the ATT maximum transmission unit (MTU)
+before pairing. The [monitor](../tools/ble-scan/src/main.rs) opts into
+`require_encryption_with_att_mtu(247)` so the controller can answer that
+one request locally. The host then performs its own exchange over the
+encrypted link. Both must advertise the same receive limit (Bluetooth
+Core, Vol 3, Part F, section 3.4.2.2). The monitor's 251-byte packet pool
+leaves 247 bytes after the four-byte L2CAP header.
+
+Both policies reject connection parameter changes during setup using
+the peer's signalling identifier. An MTU request received under the
+session key during key distribution is held for delivery immediately
+after Connection Complete. The controller never passes plaintext ATT
+to the host or exposes attribute values before encryption.
+
+This mode requires a 16-byte key and uses Just Works. It provides no
+peer authentication or protection against an active intermediary. It
+does not implement passkeys or LE Secure Connections. The controller
+can retain one peer encryption key in RAM for reconnects with the same
+addresses. HCI Reset clears that key and keeps the encryption requirement.
+
+### ACL flow control
 
 The host owns L2CAP framing. Each of the four transmit credits covers
 one HCI ACL packet of up to 251 octets, including any L2CAP header.
@@ -124,9 +161,9 @@ The return value indicates whether the BLE-MIDI header was valid. On
 disconnect, drop the listener and client and rediscover on the next link.
 
 The [MIDI input monitor](../tools/ble-scan/src/midi.rs) shows how to
-handle a silent controller, a lost link, and ATT errors. This path
-receives MIDI on an open connection. The built-in MIDI host still
-provides pairing, transmission, and peripheral operation.
+handle a silent controller, a lost link, and ATT errors on open or
+encrypted connections. Use the built-in MIDI host for transmission
+and peripheral operation.
 
 ## Protocol stack
 
@@ -158,6 +195,7 @@ Run the host tests with and without the BSP integration.
 cargo test -p fm1-bluetooth --all-features --locked
 cargo test -p fm1-bluetooth --no-default-features --locked
 cargo test -p fm1-bluetooth --no-default-features --features hci --locked
+cargo test -p fm1-bluetooth --no-default-features --features hci-pairing,trouble --locked
 ```
 
 Tests live beside the code they exercise in `src/stack/`, `src/midi/`,
@@ -167,6 +205,14 @@ pairs a central and a peripheral, subscribes to MIDI notifications, and
 exchanges encrypted MIDI in both directions. It then corrupts a message
 integrity check (MIC) and verifies that the central closes the link
 without delivering the damaged message.
+
+The [encrypted TrouBLE regression test](src/hci/tests/trouble/pairing.rs)
+starts with the peer's early MTU and connection parameter requests. It
+checks the response bytes before allowing pairing to proceed. TrouBLE
+must wait for the encrypted ATT response even after the radio acknowledges
+its request. With the `trouble` feature enabled, the test also discovers
+the MIDI service, subscribes, and receives a note. It repeats on a resumed
+bond with a different signalling identifier and the requests reversed.
 
 The host tests also exercise discovery and subscription with the ATT
 codec from [TrouBLE](https://crates.io/crates/trouble-host). The MIDI

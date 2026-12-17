@@ -5,6 +5,7 @@ use super::{Controller, DefaultPacketPool, Host, Reports, Scanner, Status, Timer
 use bt_hci::cmd::le::LeCreateConnCancel;
 use core::cell::Cell;
 use core::pin::pin;
+use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, with_timeout};
 use fm1::display::graphics::embedded_graphics::{pixelcolor::Rgb565, prelude::RgbColor};
 use static_cell::StaticCell;
@@ -14,6 +15,9 @@ use trouble_host::prelude::{
 
 // Allow room for other primary services when the peer needs enumeration.
 const SERVICES: usize = if cfg!(feature = "midi") { 8 } else { 0 };
+// In encrypted mode connect also waits for pairing or bond resumption.
+const CONNECT_TIMEOUT: Duration =
+    Duration::from_secs(if cfg!(feature = "encrypted") { 12 } else { 5 });
 pub(super) type Client = GattClient<'static, Controller<'static>, DefaultPacketPool, SERVICES>;
 
 pub(super) async fn monitor(
@@ -26,8 +30,19 @@ pub(super) async fn monitor(
     static CLIENT: StaticCell<Option<Client>> = StaticCell::new();
     let slot = CLIENT.init(None);
     loop {
-        status.set(attempt(slot, stack, reports, status).await);
+        let result = attempt(slot, stack, reports, status).await;
+        status.set(result);
         *slot = None;
+        // Keep a setup failure on the LCD, with the runner still active.
+        // Never put the peer in a rapid loop of rejected pairing requests.
+        #[cfg(feature = "encrypted")]
+        if result.1 == Rgb565::RED || result.0 == "AUTH NEEDED" {
+            reports.0.borrow_mut().disconnect = false;
+            while !reports.0.borrow().disconnect {
+                Timer::after_millis(50).await;
+            }
+            continue;
+        }
         // Keep polling the same host runner while it handles cancellation
         // or disconnect. Leave the result visible before rediscovery.
         Timer::after_secs(1).await;
@@ -70,7 +85,7 @@ async fn attempt(
     // future alive while cancelling so it can accept a late success instead
     // of abandoning a connected handle that would block the next scan.
     let mut attempt = pin!(central.connect(&config));
-    let connection = match with_timeout(Duration::from_secs(5), attempt.as_mut()).await {
+    let connection = match with_timeout(CONNECT_TIMEOUT, attempt.as_mut()).await {
         Ok(Ok(connection)) => connection,
         Ok(Err(_)) => return ("CONNECT FAIL", Rgb565::RED),
         Err(_) => {
@@ -83,7 +98,17 @@ async fn attempt(
     };
 
     status.set(("MTU WAIT", Rgb565::YELLOW));
-    let result = connected(slot, stack, &connection, reports, status).await;
+    reports.0.borrow_mut().disconnect = false;
+    // A peer may request an interval change before completing the MTU
+    // exchange. Service connection events throughout the GATT session.
+    let result = match select(
+        wait_for_stop(stack, &connection, reports),
+        connected(slot, stack, &connection, reports, status),
+    )
+    .await
+    {
+        Either::First(result) | Either::Second(result) => result,
+    };
     if !connection.is_connected() {
         return ("LINK LOST", Rgb565::YELLOW);
     }
@@ -126,6 +151,12 @@ async fn connected(
     reports: &Reports,
     status: &Cell<Status>,
 ) -> Status {
+    // The peer can initiate its own MTU exchange during key distribution.
+    // Give the runner a chance to answer a pending request before
+    // Client::new decides whether to start another exchange.
+    #[cfg(feature = "encrypted")]
+    Timer::after_millis(100).await;
+
     // Pass only a reference through the timeout. Moving the whole GATT
     // client through this future can exhaust the 8 KiB foreground stack.
     let probe = with_timeout(Duration::from_secs(4), async {
@@ -141,23 +172,25 @@ async fn connected(
         Ok(Ok(client)) => client,
         Ok(Err(_)) => return ("MTU FAILED", Rgb565::RED),
         Err(_) if reports.0.borrow().mtu.is_some() => return ("NO TX CREDIT", Rgb565::RED),
-        Err(_) => return ("MTU TIMEOUT", Rgb565::RED),
+        Err(_) => {
+            #[cfg(feature = "encrypted")]
+            {
+                reports.0.borrow_mut().mtu = Some(connection.att_mtu());
+            }
+            return ("MTU TIMEOUT", Rgb565::RED);
+        }
     };
-    reports.0.borrow_mut().disconnect = false;
-    let stop = wait_for_stop(stack, connection, reports);
     #[cfg(feature = "midi")]
     {
-        use embassy_futures::select::{Either3, select3};
         status.set(("DISCOVERING", Rgb565::YELLOW));
-        match select3(
+        match select(
             _client.task(),
-            stop,
             super::midi::receive(_client, reports, status),
         )
         .await
         {
-            Either3::First(_) => ("GATT STOPPED", Rgb565::RED),
-            Either3::Second(result) | Either3::Third(result) => result,
+            Either::First(_) => ("GATT STOPPED", Rgb565::RED),
+            Either::Second(result) => result,
         }
     }
     #[cfg(not(feature = "midi"))]
@@ -169,6 +202,6 @@ async fn connected(
         } else {
             ("MTU DEFAULT", Rgb565::YELLOW)
         });
-        stop.await
+        core::future::pending().await
     }
 }

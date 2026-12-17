@@ -6,6 +6,9 @@
 //! derive the short-term key (STK). Only after encryption starts may either
 //! side distribute keys for later connections (Core, Vol 3, Part H, 2.3).
 
+#[cfg(feature = "hci-pairing")]
+pub(crate) mod admission;
+
 use super::PairingStage;
 use super::crypto::{ble_aes128, ble_smp_c1, ble_smp_passkey_tk, ble_smp_s1};
 use super::host::L2CAP_CID_SMP;
@@ -46,6 +49,7 @@ pub(super) struct PairingState {
     tk: [u8; 16],
     require_mitm: bool,
     last_sent_us: u32,
+    received_ltk: bool,
     keys: Keys,
 }
 
@@ -114,6 +118,7 @@ pub(super) const INITIAL: PairingState = PairingState {
     tk: [0; 16],
     require_mitm: false,
     last_sent_us: 0,
+    received_ltk: false,
     keys: Keys {
         has_ltk: false,
         authenticated: false,
@@ -206,9 +211,18 @@ fn command16(op: u8, value: &[u8; 16]) -> [u8; 17] {
     packet
 }
 
-impl super::MidiHost {
-    pub(super) fn pairing_stage(&self) -> Option<PairingStage> {
-        match self.security.phase {
+// The built-in central and the HCI adapter share the same confirm/random
+// exchange. The caller owns the transport, timeout, and bonding policy.
+enum Action {
+    Send([u8; 17]),
+    Encrypt([u8; 16]),
+    KeysReady,
+    Wait,
+}
+
+impl PairingState {
+    fn stage(&self) -> Option<PairingStage> {
+        match self.phase {
             Phase::Response => Some(PairingStage::Response),
             Phase::Confirm(Initiator) => Some(PairingStage::Confirm),
             Phase::Random(Initiator) => Some(PairingStage::Random),
@@ -216,6 +230,134 @@ impl super::MidiHost {
             Phase::Keys(Initiator) => Some(PairingStage::Keys),
             _ => None,
         }
+    }
+
+    fn confirm(&self, link: &super::link::LinkState, random: &[u8; 16]) -> [u8; 16] {
+        // c1 orders the addresses by role, independent of which side is
+        // checking the commitment. The responder uses Just Works (TK = 0).
+        let local = (link.addr_rand, &link.addr);
+        let remote = (link.peer_rand, &link.peer);
+        let (key, initiator, responder) = if self.stage().is_some() {
+            (&self.tk, local, remote)
+        } else {
+            (&[0; 16], remote, local)
+        };
+        ble_smp_c1(key, random, &self.preq, &self.pres, initiator, responder)
+    }
+
+    fn initiate(&mut self, request: [u8; 7], require_mitm: bool) {
+        *self = Self {
+            phase: Phase::Response,
+            preq: request,
+            require_mitm,
+            ..INITIAL
+        };
+    }
+
+    fn advance(
+        &mut self,
+        command: Command<'_>,
+        controller: &super::Controller,
+        radio: &impl crate::Radio,
+    ) -> Result<Action, u8> {
+        let link = &controller.link;
+        match (self.phase, command) {
+            (Phase::Response, Command::Response(response)) => {
+                let [_, io, _, auth, key_size, ours, theirs] = *response;
+                if !(7..=16).contains(&key_size) {
+                    return Err(SMP_E_KEY_SIZE);
+                }
+                let passkey = self.preq[1] == IO_DISPLAY_ONLY
+                    && matches!(io, IO_KEYBOARD_ONLY | IO_KEYBOARD_DISPLAY);
+                if self.require_mitm && !passkey {
+                    return Err(SMP_E_AUTH_REQ);
+                }
+                // c1 covers the complete on-air response. Intersect the
+                // proposed key masks separately without changing its bytes.
+                self.pres = *response;
+                self.key_size = key_size;
+                self.bond = auth & BONDING_FLAGS == AUTH_BONDING;
+                self.ours = ours & self.preq[5];
+                self.theirs = theirs & self.preq[6];
+                if passkey {
+                    let mut bytes = [0; 4];
+                    radio.rand(&mut bytes);
+                    let code = u32::from_le_bytes(bytes) % 1_000_000;
+                    self.passkey = Some(code);
+                    self.tk = ble_smp_passkey_tk(code);
+                    self.keys.authenticated = true;
+                }
+
+                radio.rand(&mut self.local_random);
+                let confirm = self.confirm(link, &self.local_random);
+                self.phase = Phase::Confirm(Initiator);
+                Ok(Action::Send(command16(SMP_CONFIRM, &confirm)))
+            }
+            (Phase::Confirm(Initiator), Command::Confirm(confirm)) => {
+                self.peer_confirm = *confirm;
+                self.phase = Phase::Random(Initiator);
+                Ok(Action::Send(command16(SMP_RANDOM, &self.local_random)))
+            }
+            (Phase::Random(Initiator), Command::Random(random)) => {
+                if self.confirm(link, random) != self.peer_confirm {
+                    return Err(SMP_E_CONFIRM);
+                }
+                // Only derive the STK after checking the peer's commitment.
+                // s1 takes the responder's random value first.
+                self.passkey = None;
+                let stk = ble_smp_s1(&self.tk, random, &self.local_random);
+                self.phase = Phase::Encryption(Initiator);
+                Ok(Action::Encrypt(smp_cut(stk, self.key_size)))
+            }
+            (Phase::Idle, _) => Ok(Action::Wait),
+            (_, Command::Response(_) | Command::Confirm(_) | Command::Random(_)) => {
+                Err(SMP_E_UNSPEC)
+            }
+            (Phase::Keys(Initiator), key) if controller.encrypted() => {
+                self.receive_key(key)?;
+                Ok(if self.theirs == 0 {
+                    Action::KeysReady
+                } else {
+                    Action::Wait
+                })
+            }
+            _ => Ok(Action::Wait),
+        }
+    }
+
+    fn receive_key(&mut self, key: Command<'_>) -> Result<(), u8> {
+        match key {
+            // A bond needs both Encryption Information and its following
+            // Master Identification. Never save a key identifier alone.
+            Command::EncryptionInfo(ltk) if self.theirs & ENC_KEY != 0 => {
+                self.keys.ltk = *ltk;
+                self.received_ltk = true;
+            }
+            Command::MasterId(ediv, rand) if self.theirs & ENC_KEY != 0 => {
+                if !self.received_ltk {
+                    return Err(SMP_E_INVALID);
+                }
+                self.keys.ediv = ediv;
+                self.keys.rand = *rand;
+                self.keys.has_ltk = true;
+                self.theirs &= !ENC_KEY;
+            }
+            // Reconnect by address. Wait for the second identity packet
+            // without storing an IRK we do not use for address resolution.
+            Command::IdentityAddress(_kind, _addr) => {
+                self.keys.has_identity = true;
+                self.theirs &= !ID_KEY;
+            }
+            Command::SigningInfo => self.theirs &= !SIGN_KEY,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl super::MidiHost {
+    pub(super) fn pairing_stage(&self) -> Option<PairingStage> {
+        self.security.stage()
     }
 
     pub(super) fn short_term_key(&self, rand: &[u8; 8], ediv: u16) -> Option<[u8; 16]> {
@@ -247,28 +389,6 @@ impl<R: crate::Radio> super::Session<'_, R> {
         self.state.security = INITIAL;
     }
 
-    fn smp_c1(&self, random: &[u8; 16]) -> [u8; 16] {
-        let link = &self.controller.link;
-        let local = (link.addr_rand, &link.addr);
-        let remote = (link.peer_rand, &link.peer);
-
-        // The initiator's address always goes first. The responder only
-        // supports Just Works and therefore uses an all-zero temporary key.
-        let (key, initiator, responder) = if self.state.pairing_stage().is_some() {
-            (&self.state.security.tk, local, remote)
-        } else {
-            (&[0; 16], remote, local)
-        };
-        ble_smp_c1(
-            key,
-            random,
-            &self.state.security.preq,
-            &self.state.security.pres,
-            initiator,
-            responder,
-        )
-    }
-
     fn smp_init_send(&mut self, packet: &[u8]) {
         self.smp_send(packet);
         self.state.security.last_sent_us = self.radio.time_us();
@@ -287,8 +407,6 @@ impl<R: crate::Radio> super::Session<'_, R> {
         if self.state.pairing_stage().is_some() {
             return;
         }
-        self.ble_smp_reset();
-        self.state.security.require_mitm = require_mitm;
         // Request bonding and MITM protection. Both ends can distribute
         // encryption and identity keys, with a maximum key size of 16 bytes.
         let request = [
@@ -300,65 +418,8 @@ impl<R: crate::Radio> super::Session<'_, R> {
             LOCAL_KEYS,
             LOCAL_KEYS,
         ];
-        self.state.security.preq = request;
+        self.state.security.initiate(request, require_mitm);
         self.smp_init_send(&request);
-        self.state.security.phase = Phase::Response;
-    }
-
-    fn smp_init_rsp(&mut self, response: &[u8; 7]) {
-        let [_, io, _, auth, key_size, ours, theirs] = *response;
-        let can_enter_passkey = matches!(io, IO_KEYBOARD_ONLY | IO_KEYBOARD_DISPLAY);
-        if !(7..=16).contains(&key_size) {
-            self.smp_init_fail(SMP_E_KEY_SIZE, true);
-            return;
-        }
-        if self.state.security.require_mitm && !can_enter_passkey {
-            self.smp_init_fail(SMP_E_AUTH_REQ, true);
-            return;
-        }
-        // Keep the complete response for c1, then intersect each side's
-        // distribution mask with the corresponding byte of our request.
-        let pairing = &mut self.state.security;
-        pairing.pres = *response;
-        pairing.key_size = key_size;
-        pairing.bond = auth & BONDING_FLAGS == AUTH_BONDING;
-        pairing.ours = ours & pairing.preq[5];
-        pairing.theirs = theirs & pairing.preq[6];
-        if can_enter_passkey {
-            let mut bytes = [0; 4];
-            self.radio.rand(&mut bytes);
-            let passkey = u32::from_le_bytes(bytes) % 1_000_000;
-            pairing.passkey = Some(passkey);
-            pairing.tk = ble_smp_passkey_tk(passkey);
-            pairing.keys.authenticated = true;
-        }
-
-        self.radio.rand(&mut pairing.local_random);
-        let confirm = self.smp_c1(&self.state.security.local_random);
-        self.smp_init_send(&command16(SMP_CONFIRM, &confirm));
-        self.state.security.phase = Phase::Confirm(Initiator);
-    }
-
-    fn smp_init_confirm(&mut self, confirm: &[u8; 16]) {
-        self.state.security.peer_confirm = *confirm;
-        self.smp_init_send(&command16(SMP_RANDOM, &self.state.security.local_random));
-        self.state.security.phase = Phase::Random(Initiator);
-    }
-
-    fn smp_init_random(&mut self, random: &[u8; 16]) {
-        if self.smp_c1(random) != self.state.security.peer_confirm {
-            self.smp_init_fail(SMP_E_CONFIRM, true);
-            return;
-        }
-        self.state.security.passkey = None;
-        let stk = ble_smp_s1(
-            &self.state.security.tk,
-            random,
-            &self.state.security.local_random,
-        );
-        let stk = smp_cut(stk, self.state.security.key_size);
-        self.state.security.phase = Phase::Encryption(Initiator);
-        self.driver().start_encryption(&stk, &[0; 8], 0);
     }
 
     // Send both halves of each negotiated key before clearing our mask.
@@ -404,31 +465,6 @@ impl<R: crate::Radio> super::Session<'_, R> {
         self.ble_central_paired(true, 0, keys.authenticated);
     }
 
-    fn smp_init_their_key(&mut self, command: Command<'_>) {
-        match command {
-            Command::EncryptionInfo(ltk) => {
-                self.state.security.keys.ltk = *ltk;
-                return;
-            }
-            Command::MasterId(ediv, rand) => {
-                self.state.security.keys.ediv = ediv;
-                self.state.security.keys.rand = *rand;
-                self.state.security.keys.has_ltk = true;
-                self.state.security.theirs &= !ENC_KEY;
-            }
-            // The stack reconnects by address and does not resolve private
-            // addresses. Wait for the second half of the identity exchange
-            // without storing the peer's unused IRK or identity address.
-            Command::IdentityAddress(_kind, _addr) => {
-                self.state.security.keys.has_identity = true;
-                self.state.security.theirs &= !ID_KEY;
-            }
-            Command::SigningInfo => self.state.security.theirs &= !SIGN_KEY,
-            _ => return,
-        }
-        self.smp_init_keys_if_done();
-    }
-
     fn smp_init_rx(&mut self, command: Command<'_>) {
         let stage = self.state.pairing_stage();
         match (stage, command) {
@@ -438,20 +474,17 @@ impl<R: crate::Radio> super::Session<'_, R> {
                     self.smp_init_fail(reason, false);
                 }
             }
-            (Some(PairingStage::Response), Command::Response(response)) => {
-                self.smp_init_rsp(response)
-            }
-            (Some(PairingStage::Confirm), Command::Confirm(confirm)) => {
-                self.smp_init_confirm(confirm)
-            }
-            (Some(PairingStage::Random), Command::Random(random)) => self.smp_init_random(random),
-            (Some(_), Command::Response(_) | Command::Confirm(_) | Command::Random(_)) => {
-                self.smp_init_fail(SMP_E_UNSPEC, true);
-            }
-            (Some(PairingStage::Keys), command) if self.controller.encrypted() => {
-                self.smp_init_their_key(command)
-            }
-            _ => {}
+            (_, command) => match self
+                .state
+                .security
+                .advance(command, self.controller, self.radio)
+            {
+                Ok(Action::Send(packet)) => self.smp_init_send(&packet),
+                Ok(Action::Encrypt(stk)) => self.controller.start_encryption(&stk, &[0; 8], 0),
+                Ok(Action::KeysReady) => self.smp_init_keys_if_done(),
+                Ok(Action::Wait) => {}
+                Err(reason) => self.smp_init_fail(reason, true),
+            },
         }
     }
 
@@ -511,13 +544,18 @@ impl<R: crate::Radio> super::Session<'_, R> {
     fn smp_confirm(&mut self, confirm: &[u8; 16]) {
         self.state.security.peer_confirm = *confirm;
         self.radio.rand(&mut self.state.security.local_random);
-        let confirm = self.smp_c1(&self.state.security.local_random);
+        let confirm = self
+            .state
+            .security
+            .confirm(&self.controller.link, &self.state.security.local_random);
         self.smp_send(&command16(SMP_CONFIRM, &confirm));
         self.state.security.phase = Phase::Random(Responder);
     }
 
     fn smp_random(&mut self, random: &[u8; 16]) {
-        if self.smp_c1(random) != self.state.security.peer_confirm {
+        if self.state.security.confirm(&self.controller.link, random)
+            != self.state.security.peer_confirm
+        {
             self.state.security.phase = Phase::Idle;
             self.smp_fail(SMP_E_CONFIRM);
             return;
@@ -628,7 +666,7 @@ mod tests {
         let request = [SMP_PAIR_REQ, IO_NO_INPUT_OUTPUT, 0, 0, 16, 0, 0];
         let random = [0x37; 16];
         link.ble_smp_rx(&request);
-        let confirm = link.smp_c1(&random);
+        let confirm = link.state.security.confirm(&link.controller.link, &random);
         link.ble_smp_rx(&command16(SMP_CONFIRM, &confirm));
         assert_eq!(link.state.pairing_stage(), None);
         assert_eq!(link.state.short_term_key(&[0; 8], 0), None);
@@ -735,6 +773,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_key_identifier_alone_cannot_create_a_bond() {
+        let mut pairing = PairingState {
+            theirs: ENC_KEY,
+            ..INITIAL
+        };
+        let id = || Command::MasterId(0x1234, &[7; 8]);
+        assert_eq!(pairing.receive_key(id()), Err(SMP_E_INVALID));
+        assert!(!pairing.keys.has_ltk);
+        assert_eq!(pairing.theirs, ENC_KEY);
+
+        pairing
+            .receive_key(Command::EncryptionInfo(&[3; 16]))
+            .expect("key");
+        assert!(!pairing.keys.has_ltk);
+        pairing.receive_key(id()).expect("key identifier");
+        assert!(pairing.keys.has_ltk);
+        assert_eq!(pairing.keys.ltk, [3; 16]);
+        assert_eq!(pairing.theirs, 0);
     }
 
     #[test]

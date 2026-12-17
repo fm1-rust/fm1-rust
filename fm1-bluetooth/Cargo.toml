@@ -13,6 +13,7 @@ categories = ["embedded", "no-std"]
 default = ["fm1"]
 fm1 = ["dep:fm1", "dep:heapless"]
 hci = ["dep:bt-hci", "dep:embedded-io"]
+hci-pairing = ["hci"]
 trouble = ["hci", "dep:trouble-host"]
 
 [dependencies]

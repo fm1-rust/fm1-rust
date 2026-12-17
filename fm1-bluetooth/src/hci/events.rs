@@ -113,6 +113,10 @@ struct Fragment {
 const RX_DEPTH: usize = 4;
 
 pub(super) struct Events {
+    #[cfg(feature = "hci-pairing")]
+    pub(super) admission: crate::stack::Admission,
+    #[cfg(feature = "hci-pairing")]
+    att_pending: u8,
     phase: Phase,
     handle: u16,
     params: Parameters,
@@ -135,6 +139,10 @@ pub(super) struct Events {
 impl Events {
     pub(super) const fn new() -> Self {
         Self {
+            #[cfg(feature = "hci-pairing")]
+            admission: crate::stack::Admission::new(),
+            #[cfg(feature = "hci-pairing")]
+            att_pending: 0,
             phase: Phase::Idle,
             handle: 0,
             params: Parameters {
@@ -196,6 +204,11 @@ impl Events {
     }
 
     pub(super) fn begin(&mut self, params: Parameters) {
+        #[cfg(feature = "hci-pairing")]
+        {
+            self.admission.report = Default::default();
+            self.att_pending = 0;
+        }
         self.params = params;
         self.phase = Phase::Initiating;
         // Do not immediately reuse the previous handle. 0x0eff is the
@@ -228,10 +241,28 @@ impl Events {
     // CONNECT_IND alone cannot establish that a peripheral heard us.
     // Publish the handle on the first successful event, before any data.
     pub(super) fn establish(&mut self, link: &Controller) {
+        #[cfg(feature = "hci-pairing")]
+        if !self.admission.ready() {
+            return;
+        }
         if self.initiating() && link.established() {
             self.phase = Phase::Connected;
             self.complete = (self.meta && !self.mask_complete).then_some((0, self.params));
+            // take() always delivers Connection Complete before ACL.
+            // There is no queued host data while admission is pending.
+            #[cfg(feature = "hci-pairing")]
+            if let Some(request) = self.admission.mtu_request.take() {
+                self.queue(true, &request);
+            }
         }
+    }
+
+    fn queue(&mut self, start: bool, payload: &[u8]) {
+        let fragment = &mut self.rx[self.write % RX_DEPTH];
+        fragment.start = start;
+        fragment.data[..payload.len()].copy_from_slice(payload);
+        fragment.len = payload.len();
+        self.write = self.write.wrapping_add(1);
     }
 
     fn clear_data(&mut self) {
@@ -242,6 +273,8 @@ impl Events {
     }
 
     pub(super) fn reset(&mut self) {
+        #[cfg(feature = "hci-pairing")]
+        self.admission.reset();
         self.clear_data();
         self.phase = Phase::Idle;
         self.complete = None;
@@ -273,6 +306,16 @@ impl Events {
             return Err(Error::NoCredits);
         }
         self.outstanding = self.outstanding.saturating_add(1);
+        // ACKs arrive in order. A completed packet can still be waiting
+        // in the HCI event queue, so exclude those from the distance.
+        #[cfg(feature = "hci-pairing")]
+        if start
+            && self.admission.report.tx_att.is_none()
+            && let &[_, _, 4, 0, op, ..] = acl.data()
+        {
+            self.admission.report.tx_att = Some(op);
+            self.att_pending = self.outstanding.saturating_sub(self.completed);
+        }
         Ok(())
     }
 
@@ -305,6 +348,24 @@ impl Events {
         }
         let fragment = &self.rx[self.read % RX_DEPTH];
         buf[..fragment.len].copy_from_slice(&fragment.data[..fragment.len]);
+        #[cfg(feature = "hci-pairing")]
+        if fragment.start
+            && let [_, _, cid, 0, op, ..] = buf[..fragment.len]
+        {
+            let report = &mut self.admission.report;
+            match cid {
+                4 => {
+                    report.rx_att.get_or_insert(op);
+                }
+                5 => {
+                    report.rx_signal.get_or_insert(op);
+                }
+                6 => {
+                    report.rx_smp.get_or_insert(op);
+                }
+                _ => {}
+            }
+        }
         self.read = self.read.wrapping_add(1);
         Some(Packet::Acl(handle, fragment.start, fragment.len))
     }
@@ -312,6 +373,11 @@ impl Events {
 
 impl<R: crate::Radio> Host<R> for Events {
     fn event(&mut self, link: &mut Controller, radio: &mut R, event: Event<'_>) {
+        #[cfg(feature = "hci-pairing")]
+        if self.admission.event(link, radio, &event).is_err() {
+            link.bind(radio, self).disconnect(0x05); // Authentication failure
+            return;
+        }
         match event {
             Event::Connected => {}
             Event::ConnectionEventEnd => {
@@ -330,6 +396,9 @@ impl<R: crate::Radio> Host<R> for Events {
                 // Number Of Completed Packets would credit the wrong link.
                 self.clear_data();
                 if self.initiating() {
+                    // Zero denotes a successful Connection Complete. A
+                    // termination before handoff must never supply that status.
+                    let reason = if reason == 0 { 0x3e } else { reason };
                     self.complete =
                         (self.meta && !self.mask_complete).then_some((reason, self.params));
                 } else if !self.mask_disconnect {
@@ -348,13 +417,16 @@ impl<R: crate::Radio> Host<R> for Events {
                     link.bind(radio, self).disconnect(0x13);
                     return;
                 }
-                let fragment = &mut self.rx[self.write % RX_DEPTH];
-                fragment.start = start;
-                fragment.data[..payload.len()].copy_from_slice(payload);
-                fragment.len = payload.len();
-                self.write = self.write.wrapping_add(1);
+                self.queue(start, payload);
             }
-            Event::AclCompleted => self.completed = self.completed.saturating_add(1),
+            Event::AclCompleted => {
+                #[cfg(feature = "hci-pairing")]
+                if self.att_pending != 0 {
+                    self.att_pending = self.att_pending.saturating_sub(1);
+                    self.admission.report.acknowledged = self.att_pending == 0;
+                }
+                self.completed = self.completed.saturating_add(1);
+            }
             Event::Encryption(_) => {}
         }
     }
@@ -363,6 +435,13 @@ impl<R: crate::Radio> Host<R> for Events {
         None
     }
     fn encryption_allowed(&self, _: &R) -> bool {
-        false
+        #[cfg(feature = "hci-pairing")]
+        {
+            self.admission.enabled()
+        }
+        #[cfg(not(feature = "hci-pairing"))]
+        {
+            false
+        }
     }
 }
