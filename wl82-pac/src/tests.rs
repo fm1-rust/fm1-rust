@@ -1,4 +1,4 @@
-use super::{Baseband, Rng, baseband, claim, rng, take};
+use super::{Baseband, Clock, Iomap, Rng, baseband, claim, clock, iomap, rng, take};
 use core::{mem, ptr};
 
 #[test]
@@ -195,6 +195,50 @@ fn check_at<T>(base: usize, offset: usize, register: *mut T) {
 }
 
 #[test]
+fn clock_and_input_routing() {
+    assert_eq!(Clock::ptr().addr(), 0x10000);
+    assert_eq!(Iomap::ptr().addr(), 0x5101c);
+    assert_eq!(size_of::<clock::RegisterBlock>(), 0x1c);
+    assert_eq!(size_of::<iomap::RegisterBlock>(), 0x24);
+    // SAFETY: Both fixtures contain only integer cells and reserved bytes.
+    let (clk, map): (clock::RegisterBlock, iomap::RegisterBlock) = unsafe { mem::zeroed() };
+    let base = ptr::addr_of!(clk).addr();
+    check_at::<u32>(base, 0x00, clk.pwr_con().as_ptr());
+    check_at::<u32>(base, 0x08, clk.sys_div().as_ptr());
+    check_at::<u32>(base, 0x0c, clk.clk_con0().as_ptr());
+    check_at::<u32>(base, 0x10, clk.clk_con1().as_ptr());
+    check_at::<u32>(base, 0x14, clk.clk_con2().as_ptr());
+    check_at::<u32>(base, 0x18, clk.clk_con3().as_ptr());
+    let base = ptr::addr_of!(map).addr();
+    check_at::<u32>(base, 0x00, map.con0().as_ptr());
+    check_at::<u32>(base, 0x04, map.con1().as_ptr());
+    check_at::<u32>(base, 0x08, map.con2().as_ptr());
+    check_at::<u32>(base, 0x0c, map.con3().as_ptr());
+    check_at::<u32>(base, 0x10, map.con4().as_ptr());
+    check_at::<u32>(base, 0x14, map.con5().as_ptr());
+    check_at::<u32>(base, 0x18, map.con6().as_ptr());
+    check_at::<u32>(base, 0x1c, map.con7().as_ptr());
+    check_at::<u32>(base, 0x20, map.con8().as_ptr());
+
+    // SAFETY: Exercise the full field masks in RAM. The SDK clears the
+    // full UART1 nibble on remap, but only bits 6:4 select RX.
+    unsafe {
+        assert_eq!(
+            clk.clk_con1().write_with_zero(|w| w.uart_clk().bits(3)),
+            0xc00
+        );
+        assert_eq!(map.con2().write_with_zero(|w| w.input1().bits(63)), 0x3f00);
+        assert_eq!(map.con3().write_with_zero(|w| w.uart1_rx().bits(7)), 0x70);
+        assert_eq!(
+            clk.clk_con1().write_with_zero(|w| w.uart_clk().bits(1)),
+            0x400
+        );
+        assert_eq!(map.con2().write_with_zero(|w| w.input1().bits(49)), 0x3100);
+        assert_eq!(map.con3().write_with_zero(|w| w.uart1_rx().bits(5)), 0x50);
+    }
+}
+
+#[test]
 fn spi_layout() {
     assert_eq!(Spi0::ptr().addr(), 0x11c00);
     assert_eq!(Spi1::ptr().addr(), 0x11d00);
@@ -231,6 +275,33 @@ fn uart_layout() {
     check_at::<u32>(base, 0x20, uart.rxeadr().as_ptr());
     check_at::<u32>(base, 0x24, uart.rxcnt().as_ptr());
     check_at::<u16>(base, 0x28, uart.hrxcnt().as_ptr());
+}
+
+#[test]
+fn uart_control_commands_and_status_use_distinct_bits() {
+    // SAFETY: This local block contains only integer cells and padding.
+    let uart: uart0::RegisterBlock = unsafe { mem::zeroed() };
+    let con = uart.con0();
+    // SAFETY: The local fixture allows us to inject pending flags and
+    // inspect each command independently without touching a live UART.
+    unsafe {
+        assert_eq!(con.write_with_zero(|w| w.enable().set_bit()), 1);
+        assert_eq!(con.write_with_zero(|w| w.tx_ie().set_bit()), 4);
+        assert_eq!(con.write_with_zero(|w| w.rx_ie().set_bit()), 8);
+        assert_eq!(con.write_with_zero(|w| w.timeout_ie().set_bit()), 0x20);
+        assert_eq!(con.write_with_zero(|w| w.rx_dma().set_bit()), 0x40);
+        assert_eq!(con.write_with_zero(|w| w.rdc().set_bit()), 0x80);
+        assert_eq!(con.write_with_zero(|w| w.clear_timeout().set_bit()), 0x400);
+        assert_eq!(con.write_with_zero(|w| w.clear_rx().set_bit()), 0x1000);
+        assert_eq!(con.write_with_zero(|w| w.clear_tx().set_bit()), 0x2000);
+        for mask in [0, 0x800, 0x4000, 0x8000, 0x3400] {
+            con.write_with_zero(|w| w.bits(mask));
+            let value = con.read();
+            assert_eq!(value.timeout_pending().bit_is_set(), mask == 0x800);
+            assert_eq!(value.rx_pending().bit_is_set(), mask == 0x4000);
+            assert_eq!(value.tx_pending().bit_is_set(), mask == 0x8000);
+        }
+    }
 }
 
 #[test]

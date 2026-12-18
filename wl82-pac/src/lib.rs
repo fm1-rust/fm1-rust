@@ -23,6 +23,12 @@
 //!     rng.word0().modify(|_, w| w);
 //! }
 //! ```
+//!
+//! ```compile_fail,E0599
+//! fn write_receive_count(uart: &wl82_pac::Uart1) {
+//!     unsafe { uart.hrxcnt().write_with_zero(|w| w.bits(0)) };
+//! }
+//! ```
 
 #![no_std]
 
@@ -41,6 +47,7 @@
 mod generated;
 pub use generated::generic::*;
 pub use generated::{Baseband, Peripherals, Rng, baseband, generic, rng};
+pub use generated::{Clock, Iomap, clock, iomap};
 
 pub use generated::{
     Alnk0, Dcp, Dma, Spi0, Spi1, Spi2, Spi3, Uart0, Uart1, Uart2, alnk0, dcp, dma, spi0, spi1,
