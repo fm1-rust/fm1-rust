@@ -3,23 +3,29 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
+mod central;
+#[cfg(target_os = "none")]
+mod clock;
 #[cfg(feature = "connect")]
 mod connect;
 #[cfg(feature = "encrypted")]
 mod diagnostic;
 #[cfg(feature = "midi")]
 mod midi;
+#[cfg(feature = "midi")]
+mod midi_display;
 mod reports;
 #[cfg(target_os = "none")]
 mod runtime;
 
+use central::{Status, scan_config};
 use core::{
     cell::Cell,
     fmt::Write,
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use embassy_time::{Duration, Timer};
+use embassy_time::Timer;
 use fm1::display::graphics::embedded_graphics::{
     mono_font::{MonoTextStyleBuilder, ascii::FONT_9X18_BOLD},
     pixelcolor::Rgb565,
@@ -37,31 +43,9 @@ use fm1_bluetooth::{StartError, hci::Controller};
 use heapless::String;
 use reports::{Reports, Round};
 use static_cell::StaticCell;
-use trouble_host::prelude::{
-    AddrKind, Address, DefaultPacketPool, HostResources, ScanConfig, Scanner,
-};
+use trouble_host::prelude::{AddrKind, Scanner};
 
 entry!(run);
-
-// Keep the host's connection and channel storage off the 8 KiB user stack.
-type Resources = HostResources<DefaultPacketPool, 1, 1, 0, 0>;
-type Host = trouble_host::Stack<'static, Controller<'static>, DefaultPacketPool>;
-static RESOURCES: StaticCell<Resources> = StaticCell::new();
-static STACK: StaticCell<Host> = StaticCell::new();
-
-type Status = (&'static str, Rgb565);
-
-// The same 60 of every 64 radio slots used by the MIDI central.
-// One legacy LE scan slot lasts 625 microseconds.
-fn scan_config(peers: &[Address]) -> ScanConfig<'_> {
-    ScanConfig {
-        active: true,
-        interval: Duration::from_millis(40),
-        window: Duration::from_micros(37_500),
-        filter_accept_list: peers,
-        ..ScanConfig::default()
-    }
-}
 
 fn run(mut board: Board) -> ! {
     let mut lcd = board
@@ -124,24 +108,13 @@ fn run(mut board: Board) -> ! {
     #[cfg(feature = "encrypted")]
     let controller = {
         line(&mut lcd, 62, "03 PAIR POLICY", Rgb565::CYAN);
-        // Match TrouBLE's own ATT request. Each packet pool buffer also
-        // holds a four-byte L2CAP Basic header.
-        const ATT_RX_MTU: u16 = 247;
-        const _: () = assert!(
-            <DefaultPacketPool as trouble_host::PacketPool>::MTU == ATT_RX_MTU as usize + 4
-        );
-        let Ok(controller) = controller.require_encryption_with_att_mtu(ATT_RX_MTU) else {
+        let Ok(controller) = central::encrypted(controller) else {
             exit.error(&mut board.panel, &mut lcd, "RADIO BUSY");
         };
         controller.with_setup_report(setup)
     };
     line(&mut lcd, 62, "04 BUILD HOST", Rgb565::CYAN);
-    let address = Address::random(controller.address());
-    let stack = STACK.init_with(|| {
-        trouble_host::new(controller, RESOURCES.init_with(Resources::new))
-            .set_random_address(address)
-            .build()
-    });
+    let stack = central::build(controller);
     let mut runner = stack.runner();
     let reports = Reports::default();
     let status = Cell::new(("STARTING HOST", Rgb565::CYAN));
@@ -193,7 +166,7 @@ fn run(mut board: Board) -> ! {
             line(&mut lcd, 62, "05 START CLOCK", Rgb565::CYAN);
         }
         #[cfg(target_os = "none")]
-        runtime::advance();
+        clock::advance();
         if first {
             line(&mut lcd, 62, "06 POLL HOST", Rgb565::CYAN);
         }
@@ -359,7 +332,7 @@ fn draw(rows: &mut Rows, round: &Round, (status, color): Status) {
     rows.push(62, &text, color);
     #[cfg(feature = "midi")]
     if round.mtu.is_some() {
-        midi::draw(rows, round);
+        midi_display::draw(rows, round);
         return;
     }
     text.clear();

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Report what arrived through the MIDI I/O characteristic on this link.
 
-use super::{Reports, Round, Rows, Status, connect::Client};
-use core::{cell::Cell, fmt::Write};
+use super::{Reports, Status, connect::Client};
+use core::cell::Cell;
 use embassy_time::{Duration, with_timeout};
 use fm1::display::graphics::embedded_graphics::{pixelcolor::Rgb565, prelude::RgbColor};
 use fm1_bluetooth::{
@@ -10,17 +10,16 @@ use fm1_bluetooth::{
     hci::Error as RadioError,
     midi::trouble::{SubscribeError, subscribe},
 };
-use heapless::String;
 use trouble_host::prelude::{AttErrorCode, BleHostError, Error};
 
 #[derive(Default)]
 pub(super) struct Input {
-    handle: Option<u16>,
-    notifications: u32,
-    bad_headers: u32,
-    events: u32,
-    last: Option<Received>,
-    att_error: Option<u8>,
+    pub(super) handle: Option<u16>,
+    pub(super) notifications: u32,
+    pub(super) bad_headers: u32,
+    pub(super) events: u32,
+    pub(super) last: Option<Received>,
+    pub(super) att_error: Option<u8>,
 }
 
 impl Input {
@@ -70,52 +69,6 @@ pub(super) async fn receive(client: &Client, reports: &Reports, status: &Cell<St
             input.bad_headers = input.bad_headers.saturating_add(1);
         }
     }
-}
-
-fn kind(cin: u8) -> &'static str {
-    match cin {
-        8 => "NOTE OFF",
-        9 => "NOTE ON",
-        10 => "POLY AT",
-        11 => "CC",
-        12 => "PROGRAM",
-        13 => "PRESSURE",
-        14 => "BEND",
-        _ => "SYSTEM",
-    }
-}
-
-pub(super) fn draw(rows: &mut Rows, round: &Round) {
-    let input = &round.input;
-    rows.push(84, "DJControl Mix Ultra", Rgb565::WHITE);
-    let mut text = String::<48>::new();
-    let _ = write!(text, "MTU {:<5}", round.mtu.unwrap_or(23));
-    if let Some(code) = input.att_error {
-        let _ = write!(text, "ATT ERR {code:02X}");
-    } else if let Some(handle) = input.handle {
-        let _ = write!(text, "MIDI IO {handle:04X}");
-    }
-    rows.push(118, &text, Rgb565::WHITE);
-    text.clear();
-    let _ = write!(
-        text,
-        "NTF {:<8} BAD {}",
-        input.notifications, input.bad_headers
-    );
-    rows.push(140, &text, Rgb565::WHITE);
-    text.clear();
-    let _ = write!(text, "EVENTS {}", input.events);
-    #[cfg(feature = "encrypted")]
-    let _ = write!(text, " MISS {}", round.retries.misses);
-    rows.push(162, &text, Rgb565::GREEN);
-    text.clear();
-    if let Some(event) = input.last {
-        let [cin, status, a, b] = event.packet;
-        let _ = write!(text, "{:<9} {status:02X} {a:02X} {b:02X}", kind(cin));
-    } else if input.handle.is_some() {
-        let _ = text.push_str("MOVE A CONTROL");
-    }
-    rows.push(182, &text, Rgb565::CYAN);
 }
 
 #[cfg(test)]

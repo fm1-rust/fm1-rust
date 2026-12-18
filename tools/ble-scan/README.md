@@ -10,9 +10,10 @@ TrouBLE can begin discovery. The [Hercules monitor](../ble-hercules/README.md)
 exercises the separate built-in MIDI host. The `--peripheral` build turns
 the FM-1 into a [wireless MIDI keyboard](#wireless-midi-keyboard).
 
-Both apps call `Controller::start(board.bluetooth)` once on CPU0 and
-keep the controller alive across connections. Starting a new controller
-requires a board reset.
+The `--rticx` build runs the encrypted monitor while playing a tone,
+scanning the panel, and drawing the audio waveform. Each app starts
+one controller on CPU0 and keeps it alive across connections. Starting
+a new controller requires a board reset.
 
 ## Build
 
@@ -21,6 +22,88 @@ bin directory. From the repository root run `./tools/ble-scan/build.sh`.
 The app-only image is `tools/ble-scan/target/firmware/ble-scan.fwsc`.
 For the report parser tests, use a regular host toolchain and run
 `cargo test --locked --manifest-path tools/ble-scan/Cargo.toml`.
+
+## RTICX audio and Bluetooth
+
+Run `./tools/ble-scan/build.sh --rticx` and flash
+`tools/ble-scan/target/firmware/rticx-ble-waveform.fwsc` with M-Flasher.
+This firmware plays a continuous tone, including during scans and pairing.
+
+1. Start with MASTER down. Raise it slowly and listen for a steady 220 Hz
+   tone. The trace shows the left channel after MASTER gain. Hold FX for
+   440 Hz and release it to return to 220 Hz.
+2. Turn on the Hercules. Look for `RTICX C / ENCRYPTED` and `MIDI READY`.
+   Spin both platters and move the faders. Check that `EVENTS` and
+   `BLOCKS` advance, `BAD` and `XR` stay at zero, and the tone stays clean.
+3. Tap PLAY to disconnect and reconnect. Power cycle the Hercules, then
+   try booting with it already on. A short PLAY press also retries a
+   failed setup. Let a pending connect attempt finish first. A stopped
+   host or failed radio startup needs a reboot.
+4. Photograph the counters after the test. Hold PLAY for two seconds to
+   return to M-Flasher. Holding PLAY at boot also enters download mode.
+
+`BAD` counts invalid MIDI headers on the current attempt. `MISS` counts
+link establishment timeouts since boot. The other diagnostics also span
+reconnections.
+
+- `XR` counts audio overruns. `GAP` is the longest interval between
+  serviced audio interrupts, in microseconds. Each block spans 128 frames
+  at 544 crystal ticks per frame, about 2901 microseconds at 24 MHz.
+- `PANEL` is the longest interval between TIMER5 entries in microseconds.
+  A column scan is due every 100 microseconds. Both gap measurements
+  include delays from other interrupts.
+- `U` and `S` show the remaining bytes of untouched stack paint for the
+  user and supervisor stacks. The linker reserves 24 KiB each. These
+  estimates can overstate the remaining space if a frame skips writes.
+
+The [RTICX app](src/rticx.rs) calibrates the radio before starting ALNK0.
+Audio runs at priority 4 and panel scanning at 3. The Bluetooth host
+runs on SOFT1 at priority 2 and can preempt both the display task on
+SOFT0 and SPI1 completion at priority 1. The BSP owns the radio interrupts.
+The host task polls both the TrouBLE runner and the client with one waker.
+Its [Embassy clock](src/clock.rs) uses the 100 Hz BSP tick and one
+alarm for the earliest deadline. Keep every Embassy timer in that task.
+The display uses the independent RTICX delay queue.
+
+### Diagnosing startup
+
+The test C image prints the radio startup result before enabling RTICX.
+Only the display task starts immediately. It paints text and a waveform,
+waits for the RTICX clock, then queues the host and yields.
+
+`POLL` counts completed passes through the host and client, modulo 2^30.
+`WAIT` means the last pass returned pending. The counter is independent
+of how often the MIDI status changes. While the first host frame is
+pending, REC blinks if passes keep completing.
+
+With the Hercules off, compare two `POLL` readings ten seconds apart.
+The 10 ms scan timer accounts for about 1,000 polls in a quiet scan.
+Nearby advertisements can add more. Check that the waveform keeps
+moving both during scanning and while receiving MIDI.
+
+If the display stops updating, note the last line and the lit button
+besides PLAY and whether REC blinks. The panel task reports progress even
+when the display cannot run. The light goes out after the first host
+snapshot reaches the LCD.
+
+| Button | Last checkpoint |
+| --- | --- |
+| HOME | Waiting for the display task |
+| EDIT | Display task entered or reading the first host snapshot |
+| SEQ | Starting asynchronous text update |
+| ARP | Text complete, starting waveform |
+| GLO | Waiting for the RTICX timer |
+| SAVE | Requesting the Bluetooth task |
+| ENV | Taking the prepared controller |
+| LFO | Building the TrouBLE host |
+| FX | Polling the runner |
+| SEL | Polling the client |
+| OCT- | Capturing a host snapshot |
+| OCT+ | Host status or error published, waiting for the screen |
+
+Run `cargo test --locked --manifest-path tools/ble-scan/Cargo.toml --features rticx --bin rticx-ble-waveform`
+to check wakeups, simulated scanning, connection timeout, retry, and
+display updates on the host. Radio timing and audio continuity need a board.
 
 ## Wireless MIDI keyboard
 
@@ -206,7 +289,7 @@ The link has already closed by the time this screen appears.
 A short PLAY press restarts scanning. If the controller stays silent,
 power cycle it while the FM-1 shows `WAITING FOR HERCULES`.
 
-## Implementation
+## Foreground monitors
 
 The host uses a fresh random static address from the BSP. Legacy active
 scanning uses a 37.5 ms window every 40 ms without duplicate filtering.
@@ -220,9 +303,9 @@ one row at a time and poll the host between rows. The keyboard also
 scans the LED matrix in the foreground. It paints at most one changed
 character per column scan to keep the PLAY LED steady.
 
-The [application runtime](src/runtime.rs) extends the BSP's wrapping
+The [shared clock](src/clock.rs) extends the BSP's wrapping
 100 Hz TIMER5 count for Embassy time. Its single alarm wakes the shared
-foreground task. The critical-section implementation uses the BSP's
+foreground task. The [critical-section implementation](src/runtime.rs) uses the BSP's
 interrupt save and restore routines for TrouBLE's packet pool. This is
 valid only because CPU0 is the sole core running this app. The scanner
 leaves CPU1, USB, and audio idle. It needs neither a heap nor a separate

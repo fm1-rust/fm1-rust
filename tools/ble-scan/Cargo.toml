@@ -13,7 +13,19 @@ name = "ble-peripheral"
 path = "src/peripheral.rs"
 required-features = ["peripheral"]
 
+[[bin]]
+name = "rticx-ble-waveform"
+path = "src/rticx.rs"
+required-features = ["rticx"]
+
 [features]
+rticx = [
+    "encrypted",
+    "dep:fm1-rticx",
+    "dep:fm1-audio",
+    "dep:fm1-controls",
+    "dep:fm1-graphics",
+]
 peripheral = [
     "dep:embassy-futures",
     "fm1-bluetooth/trouble-peripheral",
@@ -32,6 +44,8 @@ bt-hci = { version = "0.10.1", default-features = false }
 embassy-futures = { version = "0.1.2", optional = true }
 embassy-time = { version = "0.5.2", default-features = false }
 fm1 = { path = "../../fm1", features = ["embedded-graphics"] }
+fm1-audio = { path = "../../fm1-audio", default-features = false, optional = true }
+fm1-graphics = { path = "../../fm1-graphics", features = ["async-display"], optional = true }
 fm1-bluetooth = { path = "../../fm1-bluetooth", features = ["hci"] }
 heapless = { version = "0.9.4", default-features = false }
 static_cell = "2.1.1"
@@ -45,7 +59,13 @@ trouble-host = { version = "0.8.0", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "none")'.dependencies]
+fm1-controls = { path = "../../fm1-controls", optional = true }
+fm1-rticx = { path = "../../fm1-rticx", optional = true, features = ["audio", "async-display"] }
 critical-section = { version = "1.2", features = ["restore-state-u32"] }
+embassy-time-driver = "0.2.3"
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
 embassy-time-driver = "0.2.3"
 
 [profile.firmware]

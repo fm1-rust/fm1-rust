@@ -65,6 +65,9 @@ impl Peripheral for crate::storage::StoragePort {}
 impl Peripheral for crate::trs_midi::MidlyRx {}
 #[cfg(feature = "audio")]
 impl Peripheral for crate::audio::AudioPort {}
+// Handler state is Send and both radio vectors stay bound to CPU0.
+#[cfg(feature = "bluetooth")]
+impl<C: crate::bluetooth::Handler> Peripheral for crate::bluetooth::Foreground<C> {}
 #[cfg(feature = "audio")]
 impl<const N: usize> Peripheral for crate::audio::Stream<'_, N> {}
 

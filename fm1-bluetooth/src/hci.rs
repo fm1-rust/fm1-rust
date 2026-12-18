@@ -23,6 +23,8 @@ mod simulated;
 mod state;
 #[cfg(feature = "fm1")]
 mod wl82;
+#[cfg(feature = "fm1")]
+pub use wl82::PreparedController;
 
 #[cfg(all(test, not(target_os = "none")))]
 mod tests;
