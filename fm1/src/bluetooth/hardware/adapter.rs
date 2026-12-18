@@ -6,26 +6,30 @@
 //! before unmasking. Only a scoped radio borrow can reach the driver.
 
 use super::baseband::ble_hw_adv;
-use super::calibration::{
-    fm1_rf_cal_on, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trim_rc, fm1_rfc_trimmed,
-};
 use super::driver;
-use super::registers::{FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX, fm1_ble_irqs_hold};
-use super::rf::{ble_rf_trims, fm1_ble_rf_stat};
-use super::{cpu1_active, fm1_ble_compiler_barrier, restore_interrupts, save_interrupts};
+use super::registers::fm1_ble_irqs_hold;
+use super::{fm1_ble_compiler_barrier, restore_interrupts, save_interrupts};
 use crate::Token;
-use crate::bluetooth::{Connection, ConnectionUpdate, Handler, StartError};
+#[cfg(fm1)]
+use crate::bluetooth::StartError;
+use crate::bluetooth::{Connection, ConnectionUpdate, Handler};
 use core::{cell::RefCell, fmt};
 
-/// A scoped borrow of the WL82. Only the driver constructs this token,
-/// during startup, an interrupt callback, or [`Foreground::with`].
-#[derive(Debug)]
-pub struct Radio(Token);
+/// The CPU0 radio. Startup, interrupt callbacks, and [`Foreground::with`]
+/// borrow the same peripheral handles for the life of the driver.
+pub struct Radio {
+    _core: Token,
+    pub(super) baseband: wl82_pac::Baseband,
+    pub(super) rng: wl82_pac::Rng,
+}
+
+impl fmt::Debug for Radio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Radio").finish_non_exhaustive()
+    }
+}
 
 impl Radio {
-    pub(super) fn new() -> Self {
-        Self(Token::new())
-    }
     /// Read a monotonic microsecond counter that wraps at 2^32.
     #[must_use]
     pub fn time_us(&self) -> u32 {
@@ -35,8 +39,7 @@ impl Radio {
 
     /// Fill all of `out` with fresh random bytes suitable for pairing.
     pub fn rand(&self, out: &mut [u8]) {
-        // SAFETY: The FM-1 RNG is available and the driver only fills out.
-        unsafe { driver::ble_hw_rand(out) }
+        driver::ble_hw_rand(self, out)
     }
 
     /// Start or refresh legacy advertising at an interval in units of 625 us.
@@ -67,13 +70,13 @@ impl Radio {
             channels,
         };
         // SAFETY: The driver owns copies for later advertising events.
-        unsafe { driver::ble_hw_adv_start(&config) }
+        unsafe { driver::ble_hw_adv_start(self, &config) }
     }
 
     /// Stop advertising and responding to scan requests.
     pub fn adv_stop(&mut self) {
         // SAFETY: Exclusive radio access during the state transition.
-        unsafe { driver::ble_hw_adv_stop() }
+        unsafe { driver::ble_hw_adv_stop(self) }
     }
 
     /// Scan for `window` out of every `interval`, both in units of 625 us.
@@ -89,13 +92,13 @@ impl Radio {
         own: &[u8; 6],
     ) {
         // SAFETY: The radio copies all six address bytes during setup.
-        unsafe { driver::ble_hw_scan_start(interval, window, active, own_rand, own) }
+        unsafe { driver::ble_hw_scan_start(self, interval, window, active, own_rand, own) }
     }
 
     /// Stop scanning for advertisements.
     pub fn scan_stop(&mut self) {
         // SAFETY: Exclusive radio access during the state transition.
-        unsafe { driver::ble_hw_scan_stop() }
+        unsafe { driver::ble_hw_scan_stop(self) }
     }
 
     /// Scan for the peer addressed by the complete `CONNECT_IND` PDU in
@@ -103,37 +106,37 @@ impl Radio {
     /// The scan interval and window are in units of 625 us.
     pub fn init_start(&mut self, interval: u16, window: u16, cind: &[u8; 36], conn: &Connection) {
         // SAFETY: The driver copies the full CONNECT_IND and parameters.
-        unsafe { driver::ble_hw_init_start(interval, window, cind, conn) }
+        unsafe { driver::ble_hw_init_start(self, interval, window, cind, conn) }
     }
 
     /// Cancel an outstanding connection attempt.
     pub fn init_stop(&mut self) {
         // SAFETY: Exclusive radio access during the state transition.
-        unsafe { driver::ble_hw_init_stop() }
+        unsafe { driver::ble_hw_init_stop(self) }
     }
 
     /// Schedule peripheral connection events after accepting a connection.
     pub fn conn_start(&mut self, conn: &Connection) {
         // SAFETY: The radio consumes the parameters synchronously.
-        unsafe { driver::ble_hw_conn_start(conn) }
+        unsafe { driver::ble_hw_conn_start(self, conn) }
     }
 
     /// Stop scheduling events for the current connection.
     pub fn conn_stop(&mut self) {
         // SAFETY: Exclusive radio access during the state transition.
-        unsafe { driver::ble_hw_conn_stop() }
+        unsafe { driver::ble_hw_conn_stop(self) }
     }
 
     /// Schedule a timing change for the event specified by `update.instant`.
     pub fn conn_update(&mut self, update: &ConnectionUpdate) {
         // SAFETY: The radio saves its own copy until the update instant.
-        unsafe { driver::ble_hw_conn_update(update) }
+        unsafe { driver::ble_hw_conn_update(self, update) }
     }
 
     /// Apply a new [`Connection::chm`] when the event counter reaches `instant`.
     pub fn chmap_update(&mut self, map: &[u8; 5], instant: u16) {
         // SAFETY: The radio copies all five bytes into its pending map.
-        unsafe { driver::ble_hw_chmap_update(map, instant) }
+        unsafe { driver::ble_hw_chmap_update(self, map, instant) }
     }
 }
 
@@ -148,7 +151,24 @@ pub(super) struct Device<C> {
 /// Static storage for one handler, its packet snapshot, and decryption scratch.
 /// Construct this in a static to keep large buffers off the interrupt stack.
 /// Access is only possible through the one CPU0 port and its two interrupts.
-pub struct Storage<C>(RefCell<Device<C>>);
+pub struct Storage<C>(RefCell<Slot<C>>);
+
+// Storage can be reserved before the board exists. Install the unique
+// radio at startup, before making either interrupt reachable.
+struct Slot<C> {
+    device: Device<C>,
+    radio: Option<Radio>,
+}
+
+impl<C> Slot<C> {
+    fn parts(&mut self) -> (&mut Device<C>, &mut Radio) {
+        let radio = self
+            .radio
+            .as_mut()
+            .expect("radio installed before dispatch");
+        (&mut self.device, radio)
+    }
+}
 
 // SAFETY: The cell is private. Only the unique CPU0 port can register it.
 // Foreground operations mask the radio interrupts before borrowing the cell.
@@ -158,10 +178,13 @@ unsafe impl<C: Send> Sync for Storage<C> {}
 impl<C> Storage<C> {
     /// Reserve handler state and packet buffers at compile time.
     pub const fn new(handler: C) -> Self {
-        Self(RefCell::new(Device {
-            stack: handler,
-            packet: [0; 257],
-            plaintext: [0; 251],
+        Self(RefCell::new(Slot {
+            device: Device {
+                stack: handler,
+                packet: [0; 257],
+                plaintext: [0; 251],
+            },
+            radio: None,
         }))
     }
 }
@@ -180,19 +203,20 @@ trait Dispatch: Sync {
 
 impl<C: Handler> Dispatch for Storage<C> {
     unsafe fn interrupt(&self, rx: bool) {
-        let mut device = self.0.borrow_mut();
+        let mut slot = self.0.borrow_mut();
+        let (device, radio) = slot.parts();
         // SAFETY: Called from the matching vector with exclusive CPU0 access.
         unsafe {
             if rx {
-                driver::hw_rx_irq(&mut *device);
+                driver::hw_rx_irq(radio, device);
             } else {
-                driver::hw_event_irq(&mut *device);
+                driver::hw_event_irq(radio, device);
             }
         }
         // A waker belongs to the executor. Do not call it with the
         // device borrowed or while the driver is handling a packet.
         let wake = device.stack.take_waker();
-        drop(device);
+        drop(slot);
         if let Some(waker) = wake {
             waker.wake();
         }
@@ -228,11 +252,24 @@ unsafe fn assigned(irq: u32) -> bool {
 
 /// # Safety
 /// The port must be the sole CPU0 token issued by Board after timer setup.
+#[cfg(fm1)]
 pub(in crate::bluetooth) unsafe fn start<C: Handler>(
-    token: Token,
+    port: crate::bluetooth::BluetoothPort,
     storage: &'static Storage<C>,
     init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
 ) -> Result<Foreground<C>, StartError> {
+    use super::calibration::{
+        fm1_rf_cal_on, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trim_rc, fm1_rfc_trimmed,
+    };
+    use super::cpu1_active;
+    use super::registers::{FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX};
+    use super::rf::{ble_rf_trims, fm1_ble_rf_stat};
+
+    let mut radio = Radio {
+        _core: port.core,
+        baseband: port.baseband,
+        rng: port.rng,
+    };
     let addr = &mut [0; 6];
     static TRIMS: ble_rf_trims = ble_rf_trims {
         x106: [11, 11],
@@ -256,7 +293,7 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
         driver::ble_hw_wl82_attach();
         restore_interrupts(saved);
         fm1_rf_cal_on = 1;
-        driver::ble_hw_wl82_start(&TRIMS);
+        driver::ble_hw_wl82_start(&mut radio, &TRIMS);
         if fm1_ble_rf_stat.ran == 0
             || fm1_ble_rf_stat.burst == 0
             || fm1_ble_rf_stat.bad_op != 0
@@ -274,13 +311,16 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
     // A static random address has both high bits set. The remaining
     // 46 bits must include both a set bit and a clear bit.
     for _ in 0..8 {
-        // SAFETY: Both BLE vectors remain masked throughout startup.
-        unsafe { driver::ble_hw_rand(addr) };
+        radio.rand(addr);
         addr[5] |= 0xc0;
         if *addr == [0, 0, 0, 0, 0, 0xc0] || *addr == [0xff; 6] {
             continue;
         }
-        init(&mut storage.0.borrow_mut().stack, &mut Radio::new(), *addr);
+        {
+            let mut slot = storage.0.borrow_mut();
+            init(&mut slot.device.stack, &mut radio, *addr);
+            slot.radio = Some(radio);
+        }
         // SAFETY: Both vectors are still masked and init's borrow has ended.
         // Publish the permanent storage before enabling either interrupt.
         unsafe {
@@ -290,7 +330,7 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
         }
         return Ok(Foreground {
             storage,
-            _core: token,
+            _core: Token::new(),
         });
     }
     Err(StartError::Address)
@@ -319,7 +359,9 @@ impl<C: Handler> Drop for Foreground<C> {
             fm1_ble_compiler_barrier();
             ACTIVE = None;
         }
-        self.storage.0.borrow_mut().stack.stop(&mut Radio::new());
+        let mut slot = self.storage.0.borrow_mut();
+        let (device, radio) = slot.parts();
+        device.stack.stop(radio);
     }
 }
 
@@ -336,7 +378,11 @@ impl<C: Handler> Foreground<C> {
             hold_radio(1)
         };
         fm1_ble_compiler_barrier();
-        let result = f(&mut self.storage.0.borrow_mut().stack, &mut Radio::new());
+        let result = {
+            let mut slot = self.storage.0.borrow_mut();
+            let (device, radio) = slot.parts();
+            f(&mut device.stack, radio)
+        };
         fm1_ble_compiler_barrier();
         // SAFETY: The callback and its temporary borrows have ended.
         #[cfg(fm1)]
@@ -348,12 +394,12 @@ impl<C: Handler> Foreground<C> {
 
     /// Copy a short snapshot. CPU0 interrupts are masked for the closure.
     pub fn read<R>(&self, f: impl FnOnce(&C) -> R) -> R {
-        self.masked(|| f(&self.storage.0.borrow().stack))
+        self.masked(|| f(&self.storage.0.borrow().device.stack))
     }
 
     /// Update a short queue entry. CPU0 interrupts are masked for the closure.
     pub fn poll<R>(&mut self, f: impl FnOnce(&mut C) -> R) -> R {
-        self.masked(|| f(&mut self.storage.0.borrow_mut().stack))
+        self.masked(|| f(&mut self.storage.0.borrow_mut().device.stack))
     }
 
     fn masked<R>(&self, f: impl FnOnce() -> R) -> R {

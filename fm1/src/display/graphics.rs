@@ -7,7 +7,7 @@ pub use embedded_graphics;
 pub use mipidsi;
 pub use oxstack_gfx::Framebuffer;
 
-use super::{CHUNK, CON, Display, DisplayPort, Error, SIZE, Spi1, SpiClock};
+use super::{CHUNK, Display, DisplayPort, Error, SIZE, Spi1, SpiClock};
 use crate::registers::write;
 use core::convert::Infallible;
 use embedded_hal::delay::DelayNs;
@@ -36,11 +36,14 @@ impl DisplayPort {
         clock: SpiClock,
         delay: &mut impl DelayNs,
     ) -> Result<MipidsiDisplay, InitError<Error, Infallible>> {
+        // mipidsi takes ownership of SPI1. Keep the divider address so the
+        // drawing clock takes effect only after the last initialization delay.
+        let baud = self.baud_addr();
         let display = Builder::new(ST7789, SpiInterface(self.start_spi()))
             .display_size(SIZE, SIZE)
             .invert_colors(ColorInversion::Inverted)
             .init(delay)?;
-        write(CON + 4, clock as u32);
+        write(baud, clock as u32);
         Ok(display)
     }
 }

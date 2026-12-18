@@ -286,7 +286,6 @@ impl Keyboard {
 fn run(mut board: Board) -> ! {
     static RESOURCES: StaticCell<Resources> = StaticCell::new();
     static STACK: StaticCell<Host> = StaticCell::new();
-    let port = board.take_bluetooth();
     let mut lcd = board
         .display
         .init_mipidsi(SpiClock::Div1, &mut board.timers)
@@ -306,7 +305,7 @@ fn run(mut board: Board) -> ! {
     let mut controls = board.panel.into_controls();
     let mut keyboard = Keyboard::default();
     let meter = Monitor::default();
-    let Ok(controller) = Controller::start(port.expect("WL82")) else {
+    let Ok(controller) = Controller::start(board.bluetooth) else {
         line(&mut lcd, 62, "RADIO ERROR", Rgb565::RED);
         loop {
             keyboard.poll(&mut controls, &meter);

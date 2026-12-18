@@ -1,6 +1,6 @@
 [package]
 name = "fm1-graphics"
-version = "0.2.1"
+version = "0.3.0-pre"
 edition = "2024"
 rust-version.workspace = true
 description = "Allocation-free text and waveform rendering for the M-VAVE FM-1"

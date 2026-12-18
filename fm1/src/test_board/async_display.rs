@@ -45,7 +45,7 @@ fn complete_dma() {
 #[test]
 fn cancelled_fill_keeps_its_strip_until_dma_finishes() {
     let _display = DISPLAY.lock().expect("exclusive display");
-    let mut lcd = DisplayPort(Token::new()).init().expect("working SPI");
+    let mut lcd = DisplayPort::new().init().expect("working SPI");
     let alarm = Alarm::default();
     let mut delay = &alarm;
     let mut writer = lcd.as_async(&mut delay).expect("idle LCD");
@@ -106,7 +106,7 @@ fn cancelled_fill_keeps_its_strip_until_dma_finishes() {
 #[test]
 fn interrupt_releases_each_strip_and_early_completion_is_latched() {
     let _display = DISPLAY.lock().expect("exclusive display");
-    let mut lcd = DisplayPort(Token::new()).init().expect("working SPI");
+    let mut lcd = DisplayPort::new().init().expect("working SPI");
     let alarm = Alarm::default();
     let mut delay = &alarm;
     let mut writer = lcd.as_async(&mut delay).expect("idle LCD");
@@ -141,7 +141,7 @@ fn interrupt_releases_each_strip_and_early_completion_is_latched() {
 #[test]
 fn cancelled_wait_can_be_finished_synchronously_and_a_stall_times_out() {
     let _display = DISPLAY.lock().expect("exclusive display");
-    let mut lcd = DisplayPort(Token::new()).init().expect("working SPI");
+    let mut lcd = DisplayPort::new().init().expect("working SPI");
     let alarm = Alarm::default();
     let mut delay = &alarm;
     let wakes = Arc::new(Wakes::default());

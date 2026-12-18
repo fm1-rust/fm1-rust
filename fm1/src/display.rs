@@ -19,7 +19,6 @@ use crate::{
 
 /// Width and height of the addressable panel area, in pixels.
 pub const SIZE: u16 = 240;
-const CON: usize = 0x11d00;
 const CS: u32 = 1 << 7;
 const DC: u32 = 1 << 8;
 const DONE: u32 = 1 << 15;
@@ -49,7 +48,11 @@ pub enum SpiClock {
 
 /// Exclusive SPI1 and display pins before ST7789 initialization.
 #[derive(Debug)]
-pub struct DisplayPort(pub(crate) Token);
+pub struct DisplayPort {
+    _core: Token,
+    #[cfg(fm1)]
+    spi: wl82_pac::Spi1,
+}
 /// An initialized panel. Dropping it waits for pending DMA. Use [`Display::flush`]
 /// to observe a transfer error before releasing the handle.
 #[derive(Debug)]
@@ -60,7 +63,7 @@ pub struct Display {
 
 #[derive(Debug)]
 struct Spi1 {
-    _port: DisplayPort,
+    port: DisplayPort,
     failed: bool,
     pending_since: Option<u32>,
 }
@@ -75,6 +78,49 @@ pub enum Error {
 }
 
 impl DisplayPort {
+    pub(crate) fn new(#[cfg(fm1)] spi: wl82_pac::Spi1) -> Self {
+        Self {
+            _core: Token::new(),
+            #[cfg(fm1)]
+            spi,
+        }
+    }
+
+    // Keep control updates on the BSP's interrupt-masked read-modify-write
+    // path. The SPI1 interrupt also clears IRQ_ENABLE in this register.
+    fn con_addr(&self) -> usize {
+        #[cfg(fm1)]
+        {
+            self.spi.con().as_ptr().addr()
+        }
+        #[cfg(not(fm1))]
+        {
+            wl82_pac::Spi1::ptr().addr()
+        }
+    }
+
+    fn control(&self) -> u32 {
+        #[cfg(fm1)]
+        {
+            self.spi.con().read().bits()
+        }
+        #[cfg(not(fm1))]
+        {
+            read(self.con_addr())
+        }
+    }
+
+    fn baud_addr(&self) -> usize {
+        #[cfg(fm1)]
+        {
+            self.spi.baud().as_ptr().addr()
+        }
+        #[cfg(not(fm1))]
+        {
+            self.con_addr().wrapping_add(4)
+        }
+    }
+
     /// Configure PC7–PC10 and wake the ST7789. Uses TIMER4 for reset delays.
     ///
     /// # Errors
@@ -97,7 +143,7 @@ impl DisplayPort {
         spi.command_data(0x36, &[0])?; // RGB, origin at top left
         spi.command(0x21)?; // IPS inversion
         spi.command(0x13)?; // normal mode
-        write(CON + 4, clock as u32);
+        write(spi.port.baud_addr(), clock as u32);
         Ok(Display {
             spi,
             visible: false,
@@ -109,11 +155,11 @@ impl DisplayPort {
         set(PC + OUT, CS);
         clear(PC + OUT, DC | (1 << 9) | (1 << 10));
         clear(PC + DIR, CS | DC | (1 << 9) | (1 << 10));
-        write(CON, 0x4021);
-        write(CON + 4, SpiClock::Div5 as u32);
+        write(self.con_addr(), 0x4021);
+        write(self.baud_addr(), SpiClock::Div5 as u32);
         wait_cycles(100 * 24_000);
         Spi1 {
-            _port: self,
+            port: self,
             failed: false,
             pending_since: None,
         }
@@ -324,7 +370,7 @@ impl Spi1 {
         level(PC + OUT, DC, data);
         clear(PC + OUT, CS);
         modify(
-            CON,
+            self.port.con_addr(),
             IRQ_ENABLE,
             ACK | if interrupt { IRQ_ENABLE } else { 0 },
         );
@@ -332,24 +378,28 @@ impl Spi1 {
     fn finish(&mut self, start: u32) -> Result<(), Error> {
         loop {
             let expired = cycles().wrapping_sub(start) >= TIMEOUT_CYCLES;
-            if read(CON) & DONE != 0 {
+            if self.port.control() & DONE != 0 {
                 break;
             }
             if expired {
-                clear(CON, 1);
+                clear(self.port.con_addr(), 1);
                 set(PC + OUT, CS);
                 self.failed = true;
                 return Err(Error::Timeout);
             }
         }
-        set(CON, ACK);
+        set(self.port.con_addr(), ACK);
         set(PC + OUT, CS);
         Ok(())
     }
     fn command(&mut self, command: u8) -> Result<(), Error> {
         self.wait_dma()?;
         self.begin(false, false);
-        write(CON + 8, u32::from(command));
+        #[cfg(fm1)]
+        let buf = self.port.spi.buf().as_ptr().addr();
+        #[cfg(not(fm1))]
+        let buf = self.port.con_addr().wrapping_add(8);
+        write(buf, u32::from(command));
         self.finish(cycles())
     }
     fn command_data(&mut self, command: u8, data: &[u8]) -> Result<(), Error> {

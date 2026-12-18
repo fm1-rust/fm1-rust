@@ -64,13 +64,17 @@ fn scan_config(peers: &[Address]) -> ScanConfig<'_> {
 }
 
 fn run(mut board: Board) -> ! {
-    let port = board.take_bluetooth();
     let mut lcd = board
         .display
         .init_mipidsi(SpiClock::Div1, &mut board.timers)
         .expect("LCD");
     lcd.clear(Rgb565::BLACK).expect("clear LCD");
-    line(&mut lcd, 10, "FM-1 / TrouBLE HOST D3", Rgb565::MAGENTA);
+    let title = if cfg!(feature = "encrypted") {
+        "FM-1 / TrouBLE RETRY"
+    } else {
+        "FM-1 / TrouBLE HOST D3"
+    };
+    line(&mut lcd, 10, title, Rgb565::MAGENTA);
     let mode = if cfg!(feature = "encrypted") {
         "MIDI INPUT / PAIRING"
     } else if cfg!(feature = "midi") {
@@ -99,10 +103,7 @@ fn run(mut board: Board) -> ! {
     }
     line(&mut lcd, 62, "02 START WL82", Rgb565::CYAN);
     let mut exit = Exit::default();
-    let controller = match port
-        .ok_or(StartError::Unavailable)
-        .and_then(Controller::start)
-    {
+    let controller = match Controller::start(board.bluetooth) {
         Ok(controller) => controller,
         Err(error) => {
             let message = match error {
@@ -146,7 +147,13 @@ fn run(mut board: Board) -> ! {
     let status = Cell::new(("STARTING HOST", Rgb565::CYAN));
     let mut host = pin!(runner.run_with_handler(&reports));
     #[cfg(feature = "connect")]
-    let mut monitor = pin!(connect::monitor(stack, &reports, &status));
+    let mut monitor = pin!(connect::monitor(
+        stack,
+        &reports,
+        &status,
+        #[cfg(feature = "encrypted")]
+        setup,
+    ));
     #[cfg(not(feature = "connect"))]
     let mut monitor = pin!(async {
         let mut central = stack.central();
@@ -239,9 +246,6 @@ fn run(mut board: Board) -> ! {
             }
             #[cfg(feature = "encrypted")]
             {
-                if status.get().0 == "SCANNING" {
-                    setup.set(None);
-                }
                 let (label, color) = status.get();
                 if let Some(report) = setup.get().filter(|r| {
                     color == Rgb565::RED

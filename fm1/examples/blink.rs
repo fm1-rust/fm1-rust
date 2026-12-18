@@ -10,6 +10,9 @@ use fm1::{Board, embedded_hal::digital::StatefulOutputPin, enter_download_mode, 
 
 entry!(blink);
 
+// CI compares the whole image with and without cpu1-probe. Keep the loop
+// in main so its crate hash can't reorder it relative to the panic handler.
+#[inline(always)]
 fn blink(mut board: Board) -> ! {
     let mut last_sample = board.timers.ticks();
     let mut last_edge = last_sample;

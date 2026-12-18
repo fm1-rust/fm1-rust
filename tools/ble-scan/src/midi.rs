@@ -105,6 +105,8 @@ pub(super) fn draw(rows: &mut Rows, round: &Round) {
     rows.push(140, &text, Rgb565::WHITE);
     text.clear();
     let _ = write!(text, "EVENTS {}", input.events);
+    #[cfg(feature = "encrypted")]
+    let _ = write!(text, " MISS {}", round.retries.misses);
     rows.push(162, &text, Rgb565::GREEN);
     text.clear();
     if let Some(event) = input.last {

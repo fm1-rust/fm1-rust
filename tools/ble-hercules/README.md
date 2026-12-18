@@ -79,9 +79,9 @@ code. `PAIR TIMEOUT 0xFF` is the local 30-second pairing timeout.
 ## Integration
 
 The monitor uses [`fm1-bluetooth`][stack] with its default `fm1` feature.
-This enables the [BSP's WL82 radio driver][bsp]. The monitor claims the
-radio with `board.take_bluetooth()` and imports `fm1_bluetooth::BluetoothExt`
-to call `port.start_midi_central(pairing)`. The controller name filter
+This enables the [BSP's WL82 radio driver][bsp]. The monitor imports
+`fm1_bluetooth::BluetoothExt` to call
+`board.bluetooth.start_midi_central(pairing)`. The controller name filter
 and retry logic live in [`src/main.rs`](src/main.rs). See the
 [BSP's Bluetooth sources][radio] for radio and assembly credits.
 

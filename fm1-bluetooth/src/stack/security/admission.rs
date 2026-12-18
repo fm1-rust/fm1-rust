@@ -53,6 +53,8 @@ pub struct SetupReport {
 /// Why the controller ended setup. Peer SMP and LL codes have distinct namespaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupError {
+    /// The local link deadline elapsed without a first valid packet.
+    EstablishmentTimeout,
     /// No feature response or incomplete pairing before the deadline.
     Timeout,
     /// The peer did not offer encryption.
@@ -402,6 +404,13 @@ impl Admission {
             }
             Event::Disconnected(reason) => {
                 self.mtu_request = None;
+                // Classify the original LL reason here. HCI also uses 0x3e
+                // for a peer termination with a zero reason before handoff.
+                if self.stage == Stage::Features && controller.link.establishment_timed_out(reason)
+                {
+                    self.report.stage = None;
+                    self.report.error = Some(SetupError::EstablishmentTimeout);
+                }
                 if self.stage == Stage::Resume
                     && matches!(reason, BLE_ERR_MIC_FAILURE | BLE_ERR_PIN_KEY_MISSING)
                 {

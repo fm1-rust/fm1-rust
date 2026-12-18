@@ -9,6 +9,13 @@ extend-exclude = [
 "SIE" = "SIE"   # USB Serial Interface Engine
 "VAVE" = "VAVE" # M-VAVE
 
+[type.svd2rust]
+extend-glob = ["generated.rs"]
+
+# Preserve the spelling used in svd2rust's generated trait documentation.
+[type.svd2rust.extend-words]
+"writeable" = "writeable"
+
 [type.felucca-ota]
 extend-glob = ["ota.c"]
 

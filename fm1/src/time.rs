@@ -9,11 +9,8 @@ use crate::{Token, panel::Controls, registers::write};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use embedded_hal::delay::DelayNs;
 
-const T4_CON: usize = 0x10800;
-const T4_CNT: usize = T4_CON + 4;
-pub(crate) const T5_CON: usize = 0x10900;
 const ICFG_WORDS: usize = 0x01ee_f100;
-const SOURCE: usize = 63;
+const SOURCE: usize = wl82_pac::Interrupt::TIMER5 as usize;
 static TICKS: AtomicU32 = AtomicU32::new(0);
 // Zero selects the ordinary 100 Hz interrupt. Otherwise count down scan interrupts.
 static SUBTICKS: AtomicU32 = AtomicU32::new(0);
@@ -32,7 +29,9 @@ pub(crate) extern "C" fn rust_timer5_tick() {
 }
 
 fn tick() {
-    crate::registers::set(T5_CON, 0x4000);
+    // The interrupt trampoline has no Timers borrow. Acknowledge only
+    // the pending flag, with the BSP's interrupt-masked update of CON.
+    crate::registers::set(wl82_pac::Timer5::ptr().addr(), 0x4000);
     match SUBTICKS.load(Relaxed) {
         0 => {}
         1 => SUBTICKS.store(SCANS_PER_TICK, Relaxed),
@@ -44,11 +43,67 @@ fn tick() {
     TICKS.store(TICKS.load(Relaxed).wrapping_add(1), Relaxed);
 }
 
+// A real timer owns its PAC handle. The host fixture uses the same type
+// and base address, but routes writes to the simulated register file.
+#[derive(Debug)]
+struct Timer<P> {
+    #[cfg(fm1)]
+    raw: P,
+    #[cfg(not(fm1))]
+    mock: core::marker::PhantomData<P>,
+}
+
+impl<P> Timer<P> {
+    fn new(#[cfg(fm1)] raw: P) -> Self {
+        Self {
+            #[cfg(fm1)]
+            raw,
+            #[cfg(not(fm1))]
+            mock: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<const BASE: usize> Timer<wl82_pac::Periph<wl82_pac::timer0::RegisterBlock, BASE>> {
+    fn control(&mut self, value: u32) {
+        #[cfg(fm1)]
+        // SAFETY: The driver writes a complete control word to its own
+        // timer, including an explicit pending-bit acknowledgement.
+        unsafe {
+            self.raw.con().write_with_zero(|w| w.bits(value));
+        }
+        #[cfg(not(fm1))]
+        write(BASE, value);
+    }
+
+    fn clear_count(&mut self) {
+        #[cfg(fm1)]
+        // SAFETY: The counter is stopped before resetting its phase.
+        unsafe {
+            self.raw.cnt().write_with_zero(|w| w.bits(0));
+        }
+        #[cfg(not(fm1))]
+        write(BASE.wrapping_add(4), 0);
+    }
+
+    fn period(&mut self, value: u32) {
+        #[cfg(fm1)]
+        // SAFETY: Each caller stops the counter before replacing PRD.
+        unsafe {
+            self.raw.prd().write_with_zero(|w| w.bits(value));
+        }
+        #[cfg(not(fm1))]
+        write(BASE.wrapping_add(8), value);
+    }
+}
+
 /// Clock frequencies are fixed for this boot configuration.
 #[derive(Debug)]
 pub struct Timers {
     _core: Token,
-    alarm_taken: bool,
+    alarm: Option<Timer<wl82_pac::Timer2>>,
+    _clock: Timer<wl82_pac::Timer4>,
+    tick: Timer<wl82_pac::Timer5>,
 }
 impl Timers {
     /// TIMER4 crystal counts per second.
@@ -56,29 +111,43 @@ impl Timers {
     /// Logical clock ticks per second, including in panel scan mode.
     pub const TICK_HZ: u32 = 100;
 
-    pub(crate) fn start() -> Self {
-        write(T4_CON, 0);
-        write(T4_CON + 8, u32::MAX);
-        write(T4_CNT, 0);
-        write(T4_CON, 0x4009);
+    pub(crate) fn start(
+        #[cfg(fm1)] alarm: wl82_pac::Timer2,
+        #[cfg(fm1)] clock: wl82_pac::Timer4,
+        #[cfg(fm1)] tick: wl82_pac::Timer5,
+    ) -> Self {
+        let mut clock: Timer<wl82_pac::Timer4> = Timer::new(
+            #[cfg(fm1)]
+            clock,
+        );
+        clock.control(0);
+        clock.period(u32::MAX);
+        clock.clear_count();
+        clock.control(0x4009);
         SUBTICKS.store(0, Relaxed);
-        write(T5_CON, 0x4000);
-        write(T5_CON + 4, 0);
-        write(T5_CON + 8, Self::CRYSTAL_HZ / 4 / Self::TICK_HZ - 1);
-        write(T5_CON, 0x4019);
-        Self {
+        let mut timers = Self {
             _core: Token::new(),
-            alarm_taken: false,
-        }
+            alarm: Some(Timer::new(
+                #[cfg(fm1)]
+                alarm,
+            )),
+            _clock: clock,
+            tick: Timer::new(
+                #[cfg(fm1)]
+                tick,
+            ),
+        };
+        timers.tick.control(0x4000);
+        timers.tick.clear_count();
+        timers.tick.period(Self::CRYSTAL_HZ / 4 / Self::TICK_HZ - 1);
+        timers.tick.control(0x4019);
+        timers
     }
 
     /// Take the independent TIMER2 alarm once. TIMER4 and TIMER5 keep running.
     #[must_use]
     pub fn take_alarm(&mut self) -> Option<Alarm> {
-        if core::mem::replace(&mut self.alarm_taken, true) {
-            return None;
-        }
-        Some(Alarm::new())
+        self.alarm.take().map(Alarm::new)
     }
 
     /// Acknowledge TIMER5 and advance the 100 Hz clock when due. Call once per interrupt
@@ -90,12 +159,13 @@ impl Timers {
     /// Configure TIMER5 to interrupt once per panel column (100 µs). Call during
     /// setup while the TIMER5 vector is masked. The public clock keeps its 10 ms unit.
     #[must_use]
-    pub fn with_panel_scan_rate(self) -> Self {
-        write(T5_CON, 0x4000);
-        write(T5_CON + 4, 0);
-        write(T5_CON + 8, Self::CRYSTAL_HZ / 4 / Controls::SCAN_HZ - 1);
+    pub fn with_panel_scan_rate(mut self) -> Self {
+        self.tick.control(0x4000);
+        self.tick.clear_count();
+        self.tick
+            .period(Self::CRYSTAL_HZ / 4 / Controls::SCAN_HZ - 1);
         SUBTICKS.store(SCANS_PER_TICK, Relaxed);
-        write(T5_CON, 0x4019);
+        self.tick.control(0x4019);
         self
     }
 
@@ -144,7 +214,9 @@ pub(crate) fn install_tick_interrupt() {
 pub fn cycles() -> u32 {
     #[cfg(any(fm1, test))]
     {
-        crate::registers::read(T4_CNT)
+        // TIMER4 runs continuously. Tasks and interrupt handlers share
+        // only read access to CNT after the owner starts it.
+        crate::registers::read(wl82_pac::Timer4::ptr().addr().wrapping_add(4))
     }
     #[cfg(not(any(fm1, test)))]
     {

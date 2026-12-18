@@ -1,0 +1,12 @@
+[package]
+name = "wl82-pac-gen"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+svd2rust = { version = "=0.37.1", default-features = false }

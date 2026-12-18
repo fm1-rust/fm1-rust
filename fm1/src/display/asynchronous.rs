@@ -1,4 +1,6 @@
-use super::{CHUNK, CON, DONE, Display, Error, IRQ_ENABLE, TIMEOUT_CYCLES, clear, cycles, read};
+#[cfg(any(fm1, test))]
+use super::read;
+use super::{CHUNK, DONE, Display, Error, IRQ_ENABLE, TIMEOUT_CYCLES, clear, cycles};
 use core::{
     cell::Cell,
     future::poll_fn,
@@ -13,14 +15,17 @@ static WAITER: Mutex<Cell<Option<Waker>>> = Mutex::new(Cell::new(None));
 
 /// Service the LCD's DMA completion interrupt. Bind this function to SPI1 on CPU0.
 pub fn on_spi1_interrupt() {
+    // The interrupted display owns SPI1. Only inspect and mask its completion
+    // interrupt here, under the same exclusion as the driver's control updates.
     #[cfg(any(fm1, test))]
     if let Some(waker) = critical_section::with(|cs| {
-        if read(CON) & (IRQ_ENABLE | DONE) != (IRQ_ENABLE | DONE) {
+        let control = wl82_pac::Spi1::ptr().addr();
+        if read(control) & (IRQ_ENABLE | DONE) != (IRQ_ENABLE | DONE) {
             return None;
         }
         // Mask the source even if DMA finished before the first poll. Leave DONE
         // latched so a subsequent synchronous or asynchronous flush can consume it.
-        clear(CON, IRQ_ENABLE);
+        clear(control, IRQ_ENABLE);
         WAITER.borrow(cs).take()
     }) {
         waker.wake();
@@ -125,7 +130,8 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
             return;
         };
         let remaining = TIMEOUT_CYCLES.saturating_sub(cycles().wrapping_sub(start));
-        if read(CON) & DONE == 0 && remaining != 0 {
+        let port = &self.lcd.spi.port;
+        if port.control() & DONE == 0 && remaining != 0 {
             let mut timeout = pin!(self.delay.delay_us(remaining.div_ceil(24)));
             let _registration = Registration;
             poll_fn(|cx| {
@@ -134,7 +140,7 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
                     WAITER.borrow(cs).replace(Some(waker))
                 }));
                 // Completion may have raced registration. DONE stays set until flush.
-                if read(CON) & DONE != 0 || timeout.as_mut().poll(cx).is_ready() {
+                if port.control() & DONE != 0 || timeout.as_mut().poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
@@ -144,7 +150,7 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
         }
         // A fast completion can be observed before its interrupt is dispatched.
         // Keep the following synchronous window commands out of the IRQ path.
-        clear(CON, IRQ_ENABLE);
+        clear(port.con_addr(), IRQ_ENABLE);
     }
 }
 
@@ -159,6 +165,6 @@ impl Drop for Registration {
 impl<D> Drop for AsyncDisplay<'_, D> {
     fn drop(&mut self) {
         // A blocking caller can now finish any staged transfer using DONE.
-        clear(CON, IRQ_ENABLE);
+        clear(self.lcd.spi.port.con_addr(), IRQ_ENABLE);
     }
 }

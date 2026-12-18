@@ -7,12 +7,11 @@ use super::baseband::{ble_pll_storage, ble_pll_storage_Inner};
 use super::calibration::{fm1_rf_cal_bt_trims, fm1_rf_cal_on, fm1_rfc_trimmed, fm1_rfc_x187};
 use super::rf::{fm1_ble_rf_run, fm1_ble_rf_section};
 use super::tables::ble_rf_agc;
-use super::{isr_ble_event, isr_ble_rx, sync_peripherals};
-pub(super) const FM1_IRQ_BLE_EVENT: u32 = 45;
-pub(super) const FM1_IRQ_BLE_RX: u32 = 29;
-const RFS_LE_BR: u32 = 4;
-const RFS_LE_BLE: u32 = 2;
-const RFS_RF: u32 = 1;
+use super::{Radio, isr_ble_event, isr_ble_rx, sync_peripherals};
+pub(super) const FM1_IRQ_BLE_EVENT: u32 = wl82_pac::Interrupt::BLE_EVENT as u32;
+pub(super) const FM1_IRQ_BLE_RX: u32 = wl82_pac::Interrupt::BLE_RX as u32;
+const RFS_LE_BLE: u8 = 2;
+const RFS_RF: u8 = 1;
 
 unsafe fn fm1_irq_attach(n: u32, entry: *const u8, prio: u32) {
     let sh: u32 = (n & 7u32).wrapping_mul(4);
@@ -40,109 +39,151 @@ pub(super) unsafe fn fm1_delay_us(us: u32) {
     while core::ptr::read_volatile(0x10804u32 as *mut u32).wrapping_sub(start) < span {}
 }
 
-#[inline(always)]
-pub(super) unsafe fn fm1_ble_col_wr(link: u32, col: u32, data: u32) {
-    core::ptr::write_volatile(0x28020u32 as *mut u32, data & 0xffffu32);
-    sync_peripherals();
-    core::ptr::write_volatile(0x2801cu32 as *mut u32, col << 10 | link << 4 | 5u32);
+// COLCMD addresses a 16-bit cell of the baseband link table. The operation
+// occupies the low nibble, the link starts at bit 4, and the column at bit 10.
+const COL_WRITE: u32 = 5;
+const COL_READ: u32 = 2;
+
+const fn column_command(link: u32, col: u32, operation: u32) -> u32 {
+    (col << 10) | (link << 4) | operation
 }
 
 #[inline(always)]
-pub(super) unsafe fn fm1_ble_col_rd(link: u32, col: u32) -> u32 {
-    core::ptr::write_volatile(0x2801cu32 as *mut u32, col << 10 | link << 4 | 2u32);
-    sync_peripherals();
-    return core::ptr::read_volatile(0x28024u32 as *mut u32) & 0xffffu32;
+pub(super) unsafe fn fm1_ble_col_wr(radio: &mut Radio, link: u32, col: u32, data: u32) {
+    let bb = &radio.baseband;
+    // SAFETY: The driver selects a valid link and column. Write only the
+    // low halfword and make it visible before issuing the write command.
+    unsafe {
+        bb.coldata().write_with_zero(|w| w.bits(data & 0xffff));
+        sync_peripherals();
+        bb.colcmd()
+            .write_with_zero(|w| w.bits(column_command(link, col, COL_WRITE)));
+    }
 }
 
-pub(super) unsafe fn fm1_ble_link_stop(link: u32, max_us: u32) -> u32 {
-    let mut t0: u32 = 0;
-    let mut d: u32 = 0;
-    let span: u32 = max_us.wrapping_mul(24);
-    let mut polls: u32 = max_us.wrapping_mul(64).wrapping_add(1);
-    fm1_ble_col_wr(link, 14, 0);
-    let fresh21 = 0x28028u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh21,
-        core::ptr::read_volatile::<u32>(fresh21 as *const u32) & !(0x101u32 << link),
-    );
-    let fresh22 = 0x2804cu32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh22,
-        core::ptr::read_volatile::<u32>(fresh22 as *const u32) & !(0x101u32 << link),
-    );
-    core::ptr::write_volatile(0x2802cu32 as *mut u32, 0x101u32 << link);
-    t0 = fm1_ticks();
-    while core::ptr::read_volatile(0x28038u32 as *mut u32) & 2u32 != 0
-        && {
-            d = fm1_ticks().wrapping_sub(t0);
-            d < span
+#[inline(always)]
+pub(super) unsafe fn fm1_ble_col_rd(radio: &mut Radio, link: u32, col: u32) -> u32 {
+    let bb = &radio.baseband;
+    // SAFETY: The driver selects a valid cell. Complete the command before
+    // sampling COLRES so we cannot read the result of the previous command.
+    unsafe {
+        bb.colcmd()
+            .write_with_zero(|w| w.bits(column_command(link, col, COL_READ)));
+    }
+    sync_peripherals();
+    u32::from(bb.colres().read().data().bits())
+}
+
+// The primary interrupt group uses one bit per link for events and
+// another eight bits higher for received packets. The second group
+// pairs each enable with an acknowledge bit at the same spacing.
+const fn event_irq(link: u32) -> u32 {
+    1 << link
+}
+
+const fn rx_irq(link: u32) -> u32 {
+    0x100 << link
+}
+
+pub(super) unsafe fn fm1_ble_link_stop(radio: &mut Radio, link: u32, max_us: u32) -> u32 {
+    let mask = event_irq(link) | rx_irq(link);
+    // SAFETY: Column 14 stops the selected link. Mask only its two sources
+    // in each group and acknowledge them with a direct write to IACK.
+    unsafe { fm1_ble_col_wr(radio, link, 14, 0) };
+    let bb = &radio.baseband;
+    // SAFETY: This driver owns both enable registers and the link.
+    unsafe {
+        bb.ien().modify(|r, w| w.bits(r.bits() & !mask));
+        bb.g2en().modify(|r, w| w.bits(r.bits() & !mask));
+        bb.iack().write_with_zero(|w| w.bits(mask));
+    }
+
+    // TIMER4 runs at 24 MHz. Bound the poll count as well as the elapsed
+    // time so a stalled timer cannot block the radio indefinitely.
+    let span = max_us.wrapping_mul(24);
+    let mut polls = max_us.wrapping_mul(64).wrapping_add(1);
+    let mut elapsed = 0;
+    // SAFETY: The BSP starts TIMER4 before making the radio available.
+    let start = unsafe { fm1_ticks() };
+    while bb.stat().read().busy().bit_is_set() {
+        // SAFETY: TIMER4 remains active throughout the stop sequence.
+        elapsed = unsafe { fm1_ticks() }.wrapping_sub(start);
+        if elapsed >= span {
+            break;
         }
-        && {
-            polls = polls.wrapping_sub(1);
-            polls != 0
+        polls = polls.wrapping_sub(1);
+        if polls == 0 {
+            break;
         }
-    {}
+    }
     if polls == 0 {
-        d = span;
+        elapsed = span;
     }
-    core::ptr::write_volatile(0x2802cu32 as *mut u32, 0x101u32 << link);
-    return d.wrapping_div(24);
+    // SAFETY: Clear any late interrupts with just the same two W1C bits.
+    unsafe { bb.iack().write_with_zero(|w| w.bits(mask)) };
+    elapsed / 24
 }
 
-pub(super) unsafe fn fm1_ble_link_irqs_on(link: u32) {
-    core::ptr::write_volatile(0x2802cu32 as *mut u32, 0x1u32 << link);
-    core::ptr::write_volatile(0x2802cu32 as *mut u32, 0x101u32 << link);
-    core::ptr::write_volatile(0x2804cu32 as *mut u32, 0x100u32 << link);
-    core::ptr::write_volatile(
-        0x28028u32 as *mut u32,
-        core::ptr::read_volatile(0x28028u32 as *mut u32) | 0x1u32 << link,
-    );
-    core::ptr::write_volatile(
-        0x28028u32 as *mut u32,
-        core::ptr::read_volatile(0x28028u32 as *mut u32) | 0x101u32 << link,
-    );
-    core::ptr::write_volatile(0x2804cu32 as *mut u32, 0x101u32 << link);
-}
-
-#[inline(always)]
-pub(super) unsafe fn fm1_ble_rx_pending(link: u32) -> i32 {
-    return (core::ptr::read_volatile(0x28028u32 as *mut u32)
-        & core::ptr::read_volatile(0x28030u32 as *mut u32)
-        & 0x100u32 << link
-        != 0) as i32;
-}
-
-#[inline(always)]
-pub(super) unsafe fn fm1_ble_rx_ack(link: u32) {
-    core::ptr::write_volatile(0x2802cu32 as *mut u32, 0x100u32 << link);
-}
-
-#[inline(always)]
-pub(super) unsafe fn fm1_ble_event_ack(link: u32) {
-    core::ptr::write_volatile(0x2802cu32 as *mut u32, 1u32 << link);
-}
-
-pub(super) unsafe fn fm1_ble_event_tail(link: u32) {
-    if core::ptr::read_volatile(0x2804cu32 as *mut u32)
-        & core::ptr::read_volatile(0x28050u32 as *mut u32)
-        & 1u32 << link
-        != 0
-    {
-        let fresh72 = 0x2804cu32 as *mut u32;
-        core::ptr::write_volatile(
-            fresh72,
-            core::ptr::read_volatile::<u32>(fresh72 as *const u32) | 0x100u32 << link,
-        );
-    }
-    if core::ptr::read_volatile(0x28038u32 as *mut u32) & 0x80u32 != 0 {
-        core::ptr::write_volatile(0x28038u32 as *mut u32, 0x40u32);
+pub(super) unsafe fn fm1_ble_link_irqs_on(radio: &mut Radio, link: u32) {
+    let bb = &radio.baseband;
+    let event = event_irq(link);
+    let rx = rx_irq(link);
+    let both = event | rx;
+    // SAFETY: The driver uses one active link. Preserve the staged enable
+    // sequence and the two distinct write-one-to-clear acknowledgements.
+    unsafe {
+        bb.iack().write_with_zero(|w| w.bits(event));
+        bb.iack().write_with_zero(|w| w.bits(both));
+        bb.g2en().write_with_zero(|w| w.bits(rx));
+        bb.ien().modify(|r, w| w.bits(r.bits() | event));
+        bb.ien().modify(|r, w| w.bits(r.bits() | both));
+        bb.g2en().write_with_zero(|w| w.bits(both));
     }
 }
 
 #[inline(always)]
-pub(super) unsafe fn fm1_ble_rng32() -> u32 {
-    return core::ptr::read_volatile(0x13b00u32 as *mut u32)
-        ^ core::ptr::read_volatile(0x13b04u32 as *mut u32).wrapping_mul(0x9e3779b9);
+pub(super) unsafe fn fm1_ble_rx_pending(radio: &mut Radio, link: u32) -> i32 {
+    let bb = &radio.baseband;
+    let enabled = bb.ien().read().bits();
+    let pending = bb.ipnd().read().bits();
+    i32::from(enabled & pending & rx_irq(link) != 0)
+}
+
+#[inline(always)]
+pub(super) unsafe fn fm1_ble_rx_ack(radio: &mut Radio, link: u32) {
+    let bb = &radio.baseband;
+    // SAFETY: IACK clears only the source selected by the written one bit.
+    unsafe { bb.iack().write_with_zero(|w| w.bits(rx_irq(link))) };
+}
+
+#[inline(always)]
+pub(super) unsafe fn fm1_ble_event_ack(radio: &mut Radio, link: u32) {
+    let bb = &radio.baseband;
+    // SAFETY: Acknowledge just the event and leave a pending RX intact.
+    unsafe { bb.iack().write_with_zero(|w| w.bits(event_irq(link))) };
+}
+
+pub(super) unsafe fn fm1_ble_event_tail(radio: &mut Radio, link: u32) {
+    let bb = &radio.baseband;
+    let enabled = bb.g2en().read().bits();
+    let pending = bb.g2pnd().read().bits();
+    if enabled & pending & event_irq(link) != 0 {
+        // SAFETY: Preserve the enables while acknowledging this link
+        // in the upper bank of the second interrupt group.
+        unsafe { bb.g2en().modify(|r, w| w.bits(r.bits() | rx_irq(link))) };
+    }
+    if bb.stat().read().flag().bit_is_set() {
+        // SAFETY: STAT mixes status and command bits. Write only the
+        // command at bit 6, never the status bits read above.
+        unsafe { bb.stat().write_with_zero(|w| w.bits(0x40)) };
+    }
+}
+
+#[inline(always)]
+pub(super) fn fm1_ble_rng32(radio: &Radio) -> u32 {
+    let first = radio.rng.word0().read().bits();
+    let second = radio.rng.word1().read().bits();
+    first ^ second.wrapping_mul(0x9e37_79b9)
 }
 
 #[cfg_attr(fm1, unsafe(link_section = ".fm1_stage"))]
@@ -258,46 +299,39 @@ unsafe fn fm1_ble_rf_init(x106: *const u8, x107: *const u8, x108: *const u8, x18
     fm1_ble_rf_section(15);
 }
 
-unsafe fn fm1_ble_bb_init(base: u32, size: u32) {
-    let fresh78 = 0x2fc80u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh78,
-        core::ptr::read_volatile::<u32>(fresh78 as *const u32) | 1u32,
-    );
-    core::ptr::write_volatile(0x28000u32 as *mut u32, 1u32);
-    core::ptr::write_volatile(0x28034u32 as *mut u32, 0xa01u32);
-    core::ptr::write_volatile(0x2fc84u32 as *mut u32, base);
-    core::ptr::write_volatile(0x2fcbcu32 as *mut u32, base.wrapping_add(size));
-    let fresh79 = 0x28000u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh79,
-        core::ptr::read_volatile::<u32>(fresh79 as *const u32) | 0x2000u32,
-    );
-    let fresh80 = 0x28000u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh80,
-        core::ptr::read_volatile::<u32>(fresh80 as *const u32) | 0x4000u32,
-    );
-    let fresh81 = 0x28000u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh81,
-        core::ptr::read_volatile::<u32>(fresh81 as *const u32) & !0x10u32,
-    );
-    core::ptr::write_volatile(
-        0x28008u32 as *mut u32,
-        core::ptr::read_volatile(0x28008u32 as *mut u32) & !0x3ffu32 | 70u32,
-    );
-    let fresh82 = 0x28008u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh82,
-        core::ptr::read_volatile::<u32>(fresh82 as *const u32) | 0xf000u32,
-    );
-    core::ptr::write_volatile(0x2800cu32 as *mut u32, 70u32);
-    core::ptr::write_volatile(0x28010u32 as *mut u32, 62u32 | 62u32 << 8);
-    core::ptr::write_volatile(0x28014u32 as *mut u32, 30u32);
-    core::ptr::write_volatile(0x28018u32 as *mut u32, 20u32 | 20u32 << 8);
-    core::ptr::write_volatile(0x28028u32 as *mut u32, 0u32);
-    core::ptr::write_volatile(0x2804cu32 as *mut u32, 0u32);
+unsafe fn fm1_ble_bb_init(radio: &mut Radio, base: u32, size: u32) {
+    use crate::registers::{read, write};
+
+    let bb = &radio.baseband;
+    // The RF gate and DMA window reside outside the baseband register
+    // block. Program the window after starting the block and before the
+    // remaining CON transitions.
+    write(0x2fc80, read(0x2fc80) | 1);
+    // SAFETY: The caller owns the idle radio during initialization. Both
+    // words are complete WL82 startup values, independent of reset state.
+    unsafe {
+        bb.con().write_with_zero(|w| w.bits(1));
+        bb.t34().write_with_zero(|w| w.bits(0xa01));
+    }
+    write(0x2fc84, base);
+    write(0x2fcbc, base.wrapping_add(size));
+
+    // SAFETY: Keep each hardware transition separate. These are the
+    // original WL82 timing values, with both IRQ groups disabled until
+    // the driver programs the first link.
+    unsafe {
+        bb.con().modify(|r, w| w.bits(r.bits() | 0x2000));
+        bb.con().modify(|r, w| w.bits(r.bits() | 0x4000));
+        bb.con().modify(|r, w| w.bits(r.bits() & !0x10));
+        bb.t08().modify(|r, w| w.bits((r.bits() & !0x3ff) | 70));
+        bb.t08().modify(|r, w| w.bits(r.bits() | 0xf000));
+        bb.t0c().write_with_zero(|w| w.bits(70));
+        bb.t10().write_with_zero(|w| w.bits(62 | 62 << 8));
+        bb.t14().write_with_zero(|w| w.bits(30));
+        bb.t18().write_with_zero(|w| w.bits(20 | 20 << 8));
+        bb.ien().write_with_zero(|w| w.bits(0));
+        bb.g2en().write_with_zero(|w| w.bits(0));
+    }
 }
 
 pub(super) unsafe fn fm1_ble_irqs_hold(hold: i32) {
@@ -324,15 +358,36 @@ pub(super) unsafe fn rfs_rf_up(
     x108: *const u8,
     x187: *const u8,
 ) -> i32 {
-    if rfs as i32 & RFS_RF as i32 != 0 {
+    if rfs & RFS_RF != 0 {
         return 0;
     }
     fm1_ble_rf_init(x106, x107, x108, x187);
-    rfs = (rfs as i32 | RFS_RF as i32) as u8;
-    return 1;
+    rfs |= RFS_RF;
+    1
 }
 
-pub(super) unsafe fn rfs_le_ble(base: u32, size: u32) {
-    fm1_ble_bb_init(base, size);
-    rfs = (rfs as i32 | RFS_LE_BLE as i32) as u8;
+pub(super) unsafe fn rfs_le_ble(radio: &mut Radio, base: u32, size: u32) {
+    // SAFETY: CPU0 holds the only radio during startup and the DMA
+    // window covers the driver's reserved baseband storage.
+    unsafe {
+        fm1_ble_bb_init(radio, base, size);
+        rfs |= RFS_LE_BLE;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baseband_command_and_interrupt_encodings() {
+        // The driver starts and stops link 0 through column 14 and
+        // reads its event counter from column 3.
+        assert_eq!(column_command(0, 14, COL_WRITE), 0x3805);
+        assert_eq!(column_command(0, 3, COL_READ), 0x0c02);
+        assert_eq!(column_command(1, 3, COL_READ), 0x0c12);
+        assert_eq!(event_irq(0), 0x001);
+        assert_eq!(rx_irq(0), 0x100);
+        assert_eq!(event_irq(1) | rx_irq(1), 0x202);
+    }
 }

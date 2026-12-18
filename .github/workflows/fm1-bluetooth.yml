@@ -5,6 +5,7 @@ on:
     paths: &fm1-bluetooth-paths
       - 'fm1-bluetooth/**'
       - 'fm1/**'
+      - 'wl82-pac/**'
       - 'fm1-cli/**'
       - 'tools/ble-hercules/**'
       - 'tools/ble-scan/**'

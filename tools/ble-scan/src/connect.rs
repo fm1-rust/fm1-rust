@@ -8,6 +8,8 @@ use core::pin::pin;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, with_timeout};
 use fm1::display::graphics::embedded_graphics::{pixelcolor::Rgb565, prelude::RgbColor};
+#[cfg(feature = "encrypted")]
+use fm1_bluetooth::hci::{SetupError, SetupReport};
 use static_cell::StaticCell;
 use trouble_host::prelude::{
     ConnectConfig, Connection, ConnectionEvent, GattClient, RequestedConnParams,
@@ -20,19 +22,59 @@ const CONNECT_TIMEOUT: Duration =
     Duration::from_secs(if cfg!(feature = "encrypted") { 12 } else { 5 });
 pub(super) type Client = GattClient<'static, Controller<'static>, DefaultPacketPool, SERVICES>;
 
+#[cfg(feature = "encrypted")]
+#[derive(Clone, Copy, Default)]
+pub(super) struct LinkRetries {
+    pub misses: u16,
+    consecutive: u8,
+}
+
+#[cfg(feature = "encrypted")]
+impl LinkRetries {
+    // A peer termination can also yield HCI 3E. Retry only when our link
+    // layer saw no valid packet, before any pairing or bond resumption.
+    fn delay(&mut self, report: Option<SetupReport>) -> Option<Duration> {
+        if report.and_then(|r| r.error) != Some(SetupError::EstablishmentTimeout) {
+            self.consecutive = 0;
+            return None;
+        }
+        self.misses = self.misses.saturating_add(1);
+        if self.consecutive >= 2 {
+            self.consecutive = 0;
+            return None;
+        }
+        self.consecutive += 1;
+        Some(Duration::from_secs(u64::from(self.consecutive)))
+    }
+}
+
 pub(super) async fn monitor(
     stack: &'static Host,
     reports: &Reports,
     status: &Cell<Status>,
+    #[cfg(feature = "encrypted")] setup: &Cell<Option<SetupReport>>,
 ) -> &'static str {
     // Keep the client and its notification queue out of the foreground
     // stack. Its connection reference must be released before each retry.
     static CLIENT: StaticCell<Option<Client>> = StaticCell::new();
     let slot = CLIENT.init(None);
     loop {
+        // Scanning can finish between LCD updates. A command error must
+        // never inherit a previous connection's setup report.
+        #[cfg(feature = "encrypted")]
+        setup.set(None);
         let result = attempt(slot, stack, reports, status).await;
         status.set(result);
         *slot = None;
+        #[cfg(feature = "encrypted")]
+        {
+            let delay = reports.0.borrow_mut().retries.delay(setup.get());
+            if let Some(delay) = delay {
+                status.set(("3E RETRY", Rgb565::YELLOW));
+                Timer::after(delay).await;
+                continue;
+            }
+        }
         // Keep a setup failure on the LCD, with the runner still active.
         // Never put the peer in a rapid loop of rejected pairing requests.
         #[cfg(feature = "encrypted")]
@@ -47,6 +89,34 @@ pub(super) async fn monitor(
         // or disconnect. Leave the result visible before rediscovery.
         Timer::after_secs(1).await;
     }
+}
+
+#[cfg(all(test, feature = "encrypted"))]
+#[test]
+fn only_local_establishment_timeouts_get_two_automatic_retries() {
+    let reports = Reports::default();
+    let retry = |report| {
+        let delay = reports.0.borrow_mut().retries.delay(report);
+        reports.restart();
+        delay
+    };
+    let missed = SetupReport {
+        status: 0x3e,
+        error: Some(SetupError::EstablishmentTimeout),
+        ..SetupReport::default()
+    };
+    assert_eq!(retry(Some(missed)), Some(Duration::from_secs(1)));
+    assert_eq!(retry(Some(missed)), Some(Duration::from_secs(2)));
+    assert_eq!(retry(Some(missed)), None);
+    assert_eq!(reports.0.borrow().retries.misses, 3);
+
+    // A deliberate retry or a successful connection gets a fresh budget.
+    for error in [None, Some(SetupError::Peer(5)), Some(SetupError::Timeout)] {
+        assert_eq!(retry(Some(missed)), Some(Duration::from_secs(1)));
+        assert_eq!(retry(Some(SetupReport { error, ..missed })), None);
+    }
+    assert_eq!(retry(None), None);
+    assert_eq!(reports.0.borrow().retries.misses, 6);
 }
 
 async fn attempt(

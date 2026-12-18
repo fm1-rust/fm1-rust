@@ -1,0 +1,46 @@
+name: wl82-pac
+
+on:
+  pull_request:
+    paths: &pac-paths
+      - 'wl82-pac/**'
+      - 'tools/wl82-pac-gen/**'
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/wl82-pac.yml
+  push:
+    branches: [main]
+    paths: *pac-paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100'
+          components: clippy,rustfmt
+      - name: Verify the checked-in register API
+        run: |
+          cargo fmt --manifest-path tools/wl82-pac-gen/Cargo.toml --check
+          cargo clippy --manifest-path tools/wl82-pac-gen/Cargo.toml --locked -- -Dwarnings
+          cargo run --locked --manifest-path tools/wl82-pac-gen/Cargo.toml
+          git diff --exit-code -- wl82-pac/src/generated.rs
+      - run: cargo test --locked -p wl82-pac
+      - run: cargo doc --locked -p wl82-pac --no-deps

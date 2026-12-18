@@ -101,6 +101,28 @@ fn peer_initiated_setup_then_encrypted_gatt_on_pairing_and_resume() {
     drive();
 
     for (id, resume) in [(0x73, false), (0xad, true)] {
+        if resume {
+            // Simulate a peripheral that misses CONNECT_IND. Keep
+            // the host and its bond alive through a failed establishment.
+            let mut missed = pin!(central.connect(&config));
+            assert!(missed.as_mut().poll(&mut cx).is_pending());
+            assert!(radio.connection_request().is_some());
+            radio.central_connected();
+            radio.event_end(7, false, 110_000);
+            drive();
+            assert!(matches!(missed.poll(&mut cx), Poll::Ready(Err(_))));
+            // TrouBLE queues cancellation when connect returns an error.
+            // The monitor keeps polling the runner throughout the delay.
+            drive();
+            assert!(stack.connections().next().is_none());
+            let failure = report.take().expect("failed connection");
+            assert_eq!(failure.status, 0x3e);
+            assert_eq!(failure.stage, None);
+            assert_eq!(
+                failure.error,
+                Some(crate::hci::SetupError::EstablishmentTimeout)
+            );
+        }
         let mut attempt = pin!(central.connect(&config));
         assert!(attempt.as_mut().poll(&mut cx).is_pending());
         assert!(
@@ -157,6 +179,7 @@ fn peer_initiated_setup_then_encrypted_gatt_on_pairing_and_resume() {
         drive();
         assert!(!conn.is_connected());
         let trace = report.take().expect("closed link");
+        assert_eq!(trace.error, None);
         assert_eq!(trace.response.is_none(), resume);
         assert_eq!(trace.early_att, Some(2));
         assert_eq!(trace.early_signal, Some(0x12));

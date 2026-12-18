@@ -32,6 +32,7 @@ pub(super) fn draw(rows: &mut Rows, report: SetupReport, status: &str, round: &R
         Some(SetupError::Local(n)) => ("LOCAL SMP", Some(n)),
         Some(SetupError::Encryption(n)) => ("LL ENC", Some(n)),
         Some(SetupError::Unexpected(n)) => ("UNEXPECTED SMP", Some(n)),
+        Some(SetupError::EstablishmentTimeout) => ("NO FIRST PACKET", None),
         Some(SetupError::Timeout) => ("TIMEOUT", None),
         Some(SetupError::Unsupported) => ("NO LE ENCRYPTION", None),
         Some(SetupError::Policy) => ("PAIR POLICY", None),
