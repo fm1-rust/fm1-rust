@@ -72,6 +72,14 @@ the controller into `trouble_host::new`. Call `set_random_address` on
 the builder. Keep the host runner alive across connections. The executor
 must accept wakeups from radio interrupts.
 
+For RTICX, call `hci::Controller::prepare(board.bluetooth)` during CPU0
+initialization, before starting audio or CPU1. This completes RF calibration
+before the first audio deadline. Move the resulting `PreparedController`
+into a CPU0 task and consume it with `into_controller()` there. The host
+and its borrows stay local to that task. The [RTICX monitor](../tools/ble-scan/README.md#rticx-audio-and-bluetooth)
+runs the encrypted MIDI client alongside panel scanning, audio output,
+and SPI1 display transfers.
+
 ### Scanning and connecting as a central
 
 Use a 37.5 ms window every 40 ms. The WL82 needs a 2.5 ms gap and
@@ -256,8 +264,9 @@ codec from [TrouBLE](https://crates.io/crates/trouble-host). The MIDI
 tests send packets in both directions between this stack and
 [`zmidi-ble`](https://crates.io/crates/zmidi-ble). They compare messages
 and sender timestamps because running status and packet boundaries can
-differ. Both crates are host-only test dependencies of `fm1-bluetooth`.
-Applications select their own host when using the HCI controller.
+differ. Only the tests depend on `zmidi-ble`. The optional `trouble` and
+`trouble-peripheral` features also use TrouBLE on the device. Applications
+using the HCI controller directly can select their own host.
 
 The tests cover selected cases from the [upstream suite][tests], including
 packet primitives, cryptography, and MIDI encoding. Use the

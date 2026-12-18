@@ -4,6 +4,12 @@ on:
   pull_request:
     paths: &fm1-bluetooth-paths
       - 'fm1-bluetooth/**'
+      - 'fm1-audio/**'
+      - 'fm1-controls/**'
+      - 'fm1-graphics/**'
+      - 'fm1-rticx/**'
+      - 'rticx-pi32v2/**'
+      - 'rticx-pi32v2-macro/**'
       - 'fm1/**'
       - 'wl82-pac/**'
       - 'fm1-cli/**'
@@ -53,10 +59,11 @@ jobs:
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features midi
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features encrypted
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features peripheral --bin ble-peripheral
-      - name: Keep P-256 out of both MIDI monitors
+      - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features rticx --bin rticx-ble-waveform
+      - name: Keep P-256 out of the MIDI monitors
         run: |
           cargo +stable tree --manifest-path tools/ble-scan/Cargo.toml --locked \
-            --features encrypted,peripheral --edges normal --prefix none > "$RUNNER_TEMP/ble-deps.txt"
+            --features encrypted,peripheral,rticx --edges normal --prefix none > "$RUNNER_TEMP/ble-deps.txt"
           if grep '^p256 v' "$RUNNER_TEMP/ble-deps.txt"; then
             echo "The MIDI monitors do not use LE Secure Connections."
             exit 1
@@ -110,6 +117,14 @@ jobs:
         encrypted
       artifact-name: ble-midi-encrypted
       artifact-path: tools/ble-scan/target/firmware/ble-scan.fwsc
+
+  rticx:
+    uses: ./.github/workflows/pi32v2-build.yml
+    with:
+      script: tools/ble-scan/build.sh
+      args: --rticx
+      artifact-name: rticx-ble-waveform
+      artifact-path: tools/ble-scan/target/firmware/rticx-ble-waveform.fwsc
 
   peripheral:
     uses: ./.github/workflows/pi32v2-build.yml

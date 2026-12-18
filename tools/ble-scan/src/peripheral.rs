@@ -4,6 +4,8 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 #[cfg(target_os = "none")]
+mod clock;
+#[cfg(target_os = "none")]
 mod runtime;
 
 use core::{
@@ -327,7 +329,7 @@ fn run(mut board: Board) -> ! {
     rows[0].set("STARTING RADIO", Rgb565::CYAN);
     loop {
         #[cfg(target_os = "none")]
-        runtime::advance();
+        clock::advance();
         if keyboard.poll(&mut controls, &meter) {
             draw_one(&mut lcd, &mut rows);
         }

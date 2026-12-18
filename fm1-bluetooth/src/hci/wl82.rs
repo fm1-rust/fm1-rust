@@ -7,6 +7,35 @@ use core::cell::RefCell;
 use core::task::Waker;
 use fm1::bluetooth as hw;
 
+/// A calibrated WL82 ready to move from CPU0 startup into an interrupt task.
+///
+/// Only the owned radio and its address cross the task boundary. The task
+/// creates the controller and its local borrows on CPU0.
+///
+/// ```
+/// fn require_send<T: Send>() {}
+/// require_send::<fm1_bluetooth::hci::PreparedController>();
+/// ```
+#[derive(Debug)]
+pub struct PreparedController {
+    port: fm1::Cpu0<hw::Foreground<State>>,
+    address: [u8; 6],
+}
+
+impl PreparedController {
+    /// Recover the idle controller once, on CPU0.
+    ///
+    /// # Panics
+    /// Panics if called on a different core.
+    #[must_use]
+    pub fn into_controller(self) -> Controller<'static> {
+        Controller::new(
+            Radio::Wl82(RefCell::new(self.port.into_inner())),
+            self.address,
+        )
+    }
+}
+
 impl Controller<'static> {
     /// Start the WL82 in the idle state on CPU0. Configure its random
     /// address through HCI before initiating a connection or active scan.
@@ -15,10 +44,22 @@ impl Controller<'static> {
     /// # Errors
     /// Returns the BSP startup error if the radio cannot be initialized.
     pub fn start(port: hw::BluetoothPort) -> Result<Self, hw::StartError> {
+        Self::prepare(port).map(PreparedController::into_controller)
+    }
+
+    /// Calibrate during board initialization, before starting audio or CPU1.
+    /// Move the result into a CPU0 task that will own the host runner.
+    ///
+    /// # Errors
+    /// Returns the same startup errors as [`Self::start`].
+    pub fn prepare(port: hw::BluetoothPort) -> Result<PreparedController, hw::StartError> {
         static STORAGE: hw::Storage<State> = hw::Storage::new(State::new());
         let mut address = [0; 6];
         let port = port.start(&STORAGE, |_, _, addr| address = addr)?;
-        Ok(Self::new(Radio::Wl82(RefCell::new(port)), address))
+        Ok(PreparedController {
+            port: port.into(),
+            address,
+        })
     }
 }
 

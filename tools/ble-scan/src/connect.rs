@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Connect through TrouBLE and check both directions of the HCI ACL path.
 
-use super::{Controller, DefaultPacketPool, Host, Reports, Scanner, Status, Timer, scan_config};
+use super::{Reports, Scanner, Status, Timer, central::Host, scan_config};
 use bt_hci::cmd::le::LeCreateConnCancel;
 use core::cell::Cell;
 use core::pin::pin;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, with_timeout};
 use fm1::display::graphics::embedded_graphics::{pixelcolor::Rgb565, prelude::RgbColor};
+use fm1_bluetooth::hci::Controller;
 #[cfg(feature = "encrypted")]
 use fm1_bluetooth::hci::{SetupError, SetupReport};
 use static_cell::StaticCell;
 use trouble_host::prelude::{
-    ConnectConfig, Connection, ConnectionEvent, GattClient, RequestedConnParams,
+    ConnectConfig, Connection, ConnectionEvent, DefaultPacketPool, GattClient, RequestedConnParams,
 };
 
 // Allow room for other primary services when the peer needs enumeration.
