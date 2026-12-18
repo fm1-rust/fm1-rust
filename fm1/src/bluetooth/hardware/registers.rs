@@ -10,12 +10,16 @@ use crate::time::{Timers, cycles, wait_cycles};
 pub(super) const FM1_IRQ_BLE_EVENT: u32 = wl82_pac::Interrupt::BLE_EVENT as u32;
 pub(super) const FM1_IRQ_BLE_RX: u32 = wl82_pac::Interrupt::BLE_RX as u32;
 
+fn vector_slot(n: u32) -> *mut u32 {
+    // The reserved vector table is outside Rust allocations. As in RTICX,
+    // compute the address without requiring an in-bounds pointer offset.
+    const VECTORS: *mut u32 = core::ptr::without_provenance_mut(0x01c7_fe00);
+    VECTORS.wrapping_add(n as usize)
+}
+
 unsafe fn fm1_irq_attach(n: u32, entry: *const u8, prio: u32) {
     let sh: u32 = (n & 7u32).wrapping_mul(4);
-    core::ptr::write_volatile(
-        (0x1c7fe00u32 as *mut u32).offset(n as isize),
-        entry as usize as u32,
-    );
+    core::ptr::write_volatile(vector_slot(n), entry as usize as u32);
     core::ptr::write_volatile(
         0x1eef100u32.wrapping_add(4u32.wrapping_mul(n >> 3)) as *mut u32,
         core::ptr::read_volatile(0x1eef100u32.wrapping_add(4u32.wrapping_mul(n >> 3)) as *mut u32)
@@ -318,6 +322,13 @@ pub(super) unsafe fn fm1_ble_irq_attach(prio: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ble_vector_addresses() {
+        // Exercise both nonzero offsets without touching the hardware.
+        assert_eq!(vector_slot(FM1_IRQ_BLE_EVENT).addr(), 0x01c7_feb4);
+        assert_eq!(vector_slot(FM1_IRQ_BLE_RX).addr(), 0x01c7_fe74);
+    }
 
     #[test]
     fn baseband_command_and_interrupt_encodings() {
