@@ -8,6 +8,7 @@ use super::calibration::{fm1_rf_cal_bt_trims, fm1_rf_cal_on, fm1_rfc_trimmed, fm
 use super::rf::{fm1_ble_rf_run, fm1_ble_rf_section};
 use super::tables::ble_rf_agc;
 use super::{Radio, isr_ble_event, isr_ble_rx, sync_peripherals};
+use crate::time::{Timers, cycles, wait_cycles};
 pub(super) const FM1_IRQ_BLE_EVENT: u32 = wl82_pac::Interrupt::BLE_EVENT as u32;
 pub(super) const FM1_IRQ_BLE_RX: u32 = wl82_pac::Interrupt::BLE_RX as u32;
 const RFS_LE_BLE: u8 = 2;
@@ -27,16 +28,17 @@ unsafe fn fm1_irq_attach(n: u32, entry: *const u8, prio: u32) {
     );
 }
 
-#[inline]
-pub(super) unsafe fn fm1_ticks() -> u32 {
-    return core::ptr::read_volatile(0x10804u32 as *mut u32);
+pub(super) const CYCLES_PER_US: u32 = Timers::CRYSTAL_HZ / 1_000_000;
+
+// The radio uses the free-running crystal counter even when the panel
+// changes the TIMER5 interrupt rate. Subtract before rounding so a wrap
+// between samples still yields the correct elapsed time.
+pub(super) fn elapsed_us(start: u32) -> u32 {
+    cycles().wrapping_sub(start) / CYCLES_PER_US
 }
 
-#[inline]
-pub(super) unsafe fn fm1_delay_us(us: u32) {
-    let start: u32 = core::ptr::read_volatile(0x10804u32 as *mut u32);
-    let span: u32 = us.wrapping_mul(24);
-    while core::ptr::read_volatile(0x10804u32 as *mut u32).wrapping_sub(start) < span {}
+pub(super) fn delay_us(us: u32) {
+    wait_cycles(us.wrapping_mul(CYCLES_PER_US));
 }
 
 // COLCMD addresses a 16-bit cell of the baseband link table. The operation
@@ -100,14 +102,12 @@ pub(super) unsafe fn fm1_ble_link_stop(radio: &mut Radio, link: u32, max_us: u32
 
     // TIMER4 runs at 24 MHz. Bound the poll count as well as the elapsed
     // time so a stalled timer cannot block the radio indefinitely.
-    let span = max_us.wrapping_mul(24);
+    let span = max_us.wrapping_mul(CYCLES_PER_US);
     let mut polls = max_us.wrapping_mul(64).wrapping_add(1);
     let mut elapsed = 0;
-    // SAFETY: The BSP starts TIMER4 before making the radio available.
-    let start = unsafe { fm1_ticks() };
+    let start = cycles();
     while bb.stat().read().busy().bit_is_set() {
-        // SAFETY: TIMER4 remains active throughout the stop sequence.
-        elapsed = unsafe { fm1_ticks() }.wrapping_sub(start);
+        elapsed = cycles().wrapping_sub(start);
         if elapsed >= span {
             break;
         }
@@ -121,7 +121,7 @@ pub(super) unsafe fn fm1_ble_link_stop(radio: &mut Radio, link: u32, max_us: u32
     }
     // SAFETY: Clear any late interrupts with just the same two W1C bits.
     unsafe { bb.iack().write_with_zero(|w| w.bits(mask)) };
-    elapsed / 24
+    elapsed / CYCLES_PER_US
 }
 
 pub(super) unsafe fn fm1_ble_link_irqs_on(radio: &mut Radio, link: u32) {
@@ -190,33 +190,35 @@ pub(super) fn fm1_ble_rng32(radio: &Radio) -> u32 {
 static mut pll_storage: ble_pll_storage =
     ble_pll_storage(ble_pll_storage_Inner { words: [0; 243] });
 
-unsafe fn fm1_ble_rf_init(x106: *const u8, x107: *const u8, x108: *const u8, x187: *const u8) {
+unsafe fn fm1_ble_rf_init(
+    clock: &mut crate::bluetooth::RfClock,
+    x106: *const u8,
+    x107: *const u8,
+    x108: *const u8,
+    x187: *const u8,
+) {
     let mut i: u32 = 0;
     fm1_ble_rf_run(x106, x107, x108, x187);
     fm1_ble_rf_section(14);
-    let fresh73 = 0x10010u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh73,
-        core::ptr::read_volatile::<u32>(fresh73 as *const u32) & !(3u32 << 14),
-    );
-    fm1_delay_us(100);
+    clock.select();
+    delay_us(100);
     let fresh74 = 0x14000u32 as *mut u32;
     core::ptr::write_volatile(
         fresh74,
         core::ptr::read_volatile::<u32>(fresh74 as *const u32) | 1u32 << 7,
     );
-    fm1_delay_us(100);
+    delay_us(100);
     core::ptr::write_volatile(
         0x14000u32 as *mut u32,
         core::ptr::read_volatile(0x14000u32 as *mut u32) & !(0x1fu32 << 16) | 0xcu32 << 16,
     );
-    fm1_delay_us(100);
+    delay_us(100);
     let fresh75 = 0x14000u32 as *mut u32;
     core::ptr::write_volatile(
         fresh75,
         core::ptr::read_volatile::<u32>(fresh75 as *const u32) | 1u32,
     );
-    fm1_delay_us(100);
+    delay_us(100);
     let fresh76 = 0x2fc40u32 as *mut u32;
     core::ptr::write_volatile(
         fresh76,
@@ -353,6 +355,7 @@ pub(super) unsafe fn fm1_ble_irq_attach(prio: u32) {
 static mut rfs: u8 = 0;
 
 pub(super) unsafe fn rfs_rf_up(
+    clock: &mut crate::bluetooth::RfClock,
     x106: *const u8,
     x107: *const u8,
     x108: *const u8,
@@ -361,7 +364,7 @@ pub(super) unsafe fn rfs_rf_up(
     if rfs & RFS_RF != 0 {
         return 0;
     }
-    fm1_ble_rf_init(x106, x107, x108, x187);
+    fm1_ble_rf_init(clock, x106, x107, x108, x187);
     rfs |= RFS_RF;
     1
 }

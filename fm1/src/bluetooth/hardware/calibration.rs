@@ -3,9 +3,10 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use super::registers::{fm1_delay_us, fm1_ticks};
+use super::registers::{CYCLES_PER_US, delay_us, elapsed_us};
 use super::rf::{fm1_bbp, fm1_bbp_win_rd, fm1_bbp_win_wr, fm1_ble_rf_stat};
 use super::tables::ble_rf_fields;
+use crate::time::cycles;
 const FM1_RF_CAL_E_RXDC: i32 = -5;
 const FM1_RF_CAL_E_TXIQ: i32 = -4;
 const FM1_RF_CAL_E_TXLO: i32 = -3;
@@ -61,10 +62,6 @@ unsafe fn fm1_rfc_rmw(a: u32, mask: u32, v: u32) {
 
 unsafe fn fm1_rfc_bit(a: u32, bit: u32, on: u32) {
     fm1_rfc_rmw(a, 1u32 << bit, (on & 1u32) << bit);
-}
-
-unsafe fn fm1_rfc_us_since(t0: u32) -> u32 {
-    return fm1_ticks().wrapping_sub(t0).wrapping_div(24);
 }
 
 unsafe fn fm1_rfc_u32(p: *const u8) -> u32 {
@@ -322,13 +319,13 @@ unsafe fn fm1_rfc_rn_en() {
         fresh45,
         core::ptr::read_volatile::<u32>(fresh45 as *const u32) & !(1u32 << 24),
     );
-    fm1_delay_us(5);
+    delay_us(5);
     let fresh46 = 0x11938usize as *mut u32;
     core::ptr::write_volatile(
         fresh46,
         core::ptr::read_volatile::<u32>(fresh46 as *const u32) | 1u32 << 16,
     );
-    fm1_delay_us(5);
+    delay_us(5);
     let fresh47 = 0x11934usize as *mut u32;
     core::ptr::write_volatile(
         fresh47,
@@ -339,7 +336,7 @@ unsafe fn fm1_rfc_rn_en() {
         fresh48,
         core::ptr::read_volatile::<u32>(fresh48 as *const u32) | 1u32 << 18,
     );
-    fm1_delay_us(100);
+    delay_us(100);
 }
 
 unsafe fn fm1_rfc_vc_res() -> u32 {
@@ -394,7 +391,7 @@ unsafe fn fm1_rf_cal_bank(c: *const fm1_rf_cal, fbds: u32) -> u32 {
 }
 
 pub(super) unsafe fn fm1_rf_cal_scan(c: *mut fm1_rf_cal) -> i32 {
-    let t0: u32 = fm1_ticks();
+    let t0: u32 = cycles();
     let mut top: u32 = 0;
     let mut prev_h: u32 = 73;
     let mut lo: u32 = 73;
@@ -440,7 +437,7 @@ pub(super) unsafe fn fm1_rf_cal_scan(c: *mut fm1_rf_cal) -> i32 {
     (*c).bank121 = fm1_rf_cal_bank(c, 121) as u8;
     fm1_rfc_cap((*c).bank121 as u32);
     fm1_rfc_vc_det(0);
-    (*c).us_scan = fm1_rfc_us_since(t0);
+    (*c).us_scan = elapsed_us(t0);
     return if (*c).mid_found != 0 {
         FM1_RF_CAL_OK
     } else {
@@ -483,9 +480,9 @@ unsafe fn fm1_rfc_dem(c: *mut fm1_rf_cal, sel: u32) -> i32 {
     fm1_bbp_win_wr(3, 0x16, 1);
     fm1_bbp_win_wr(3, 0x15, 3);
     fm1_bbp_win_wr(3, 0x16, 3);
-    t0 = fm1_ticks();
+    t0 = cycles();
     while fm1_bbp_win_rd(3, 0x8d) & 3u32 != 0 {
-        if fm1_ticks().wrapping_sub(t0) > 5000u32.wrapping_mul(24) {
+        if cycles().wrapping_sub(t0) > 5000u32.wrapping_mul(CYCLES_PER_US) {
             (*c).to_dem = (*c).to_dem.wrapping_add(1);
             (*c).abort = 1;
             return 0;
@@ -518,7 +515,7 @@ unsafe fn fm1_rfc_dem(c: *mut fm1_rf_cal, sel: u32) -> i32 {
 unsafe fn fm1_rfc_adc_peak() -> u32 {
     let mut p: u32 = 0;
     fm1_bbp_win_wr(3, 0x17, 0x82);
-    fm1_delay_us(1000);
+    delay_us(1000);
     p = fm1_bbp_win_rd(3, 0x80);
     fm1_bbp_win_wr(3, 0x17, 2);
     return p;
@@ -611,9 +608,9 @@ unsafe fn fm1_rfc_rx_tune(c: *mut fm1_rf_cal) -> i32 {
             fresh54,
             core::ptr::read_volatile::<u32>(fresh54 as *const u32) | 1u32,
         );
-        t0 = fm1_ticks();
+        t0 = cycles();
         while fm1_rfc_get(1) & 0x20u32 == 0 {
-            if fm1_ticks().wrapping_sub(t0) > 5000u32.wrapping_mul(24) {
+            if cycles().wrapping_sub(t0) > 5000u32.wrapping_mul(CYCLES_PER_US) {
                 (*c).to_filter = (*c).to_filter.wrapping_add(1);
                 let fresh55 = 0x11968usize as *mut u32;
                 core::ptr::write_volatile(
@@ -699,7 +696,7 @@ unsafe fn fm1_rfc_tx_neutral(c: *mut fm1_rf_cal) {
 }
 
 unsafe fn fm1_rfc_txiq_tune(c: *mut fm1_rf_cal) -> i32 {
-    let t0: u32 = fm1_ticks();
+    let t0: u32 = cycles();
     let mut r: i32 = 0;
     fm1_rfc_phy_rst();
     fm1_bbp_win_wr(0, 0x15, 0);
@@ -726,7 +723,7 @@ unsafe fn fm1_rfc_txiq_tune(c: *mut fm1_rf_cal) -> i32 {
         r = fm1_rfc_txlo_search(c, Some(fm1_rfc_txlo_q));
         (*c).txlo_q = r as u8;
     }
-    (*c).us_txlo = fm1_rfc_us_since(t0);
+    (*c).us_txlo = elapsed_us(t0);
     if r < 0 {
         fm1_rfc_txlo_i(64);
         fm1_rfc_txlo_q(64);
@@ -739,7 +736,7 @@ unsafe fn fm1_rfc_txiq_tune(c: *mut fm1_rf_cal) -> i32 {
 
 unsafe fn fm1_rfc_rxdc_tune(c: *mut fm1_rf_cal) -> i32 {
     static GAINS: [[u8; 3]; 4] = [[0, 0, 127], [1, 0, 127], [1, 3, 69], [1, 9, 14]];
-    let t0: u32 = fm1_ticks();
+    let t0: u32 = cycles();
     let mut g: u32 = 0;
     let mut j: u32 = 0;
     let mut bi: i32 = 0;
@@ -800,7 +797,7 @@ unsafe fn fm1_rfc_rxdc_tune(c: *mut fm1_rf_cal) -> i32 {
         (*c).rx_dc[g as usize][1] = fm1_rfc_anl_rxdc(17, 26, bq) as u16;
         g = g.wrapping_add(1);
     }
-    (*c).us_rxdc = fm1_rfc_us_since(t0);
+    (*c).us_rxdc = elapsed_us(t0);
     if (*c).abort != 0 {
         fm1_rfc_anl_rxdc(7, 16, 0);
         fm1_rfc_anl_rxdc(17, 26, 0);
@@ -902,7 +899,7 @@ unsafe fn fm1_rfc_record(c: *const fm1_rf_cal, x187: *mut u8) {
 }
 
 unsafe fn fm1_rf_cal_trim(c: *mut fm1_rf_cal, x187: *mut u8) -> i32 {
-    let t0: u32 = fm1_ticks();
+    let t0: u32 = cycles();
     let mut t: u32 = 0;
     let bbp0: u32 = fm1_ble_rf_stat.bbp_timeouts;
     let mut g: u32 = 0;
@@ -925,9 +922,9 @@ unsafe fn fm1_rf_cal_trim(c: *mut fm1_rf_cal, x187: *mut u8) -> i32 {
     (*c).tx[FM1_RFC_TX_QP as usize] = (*c).tx[FM1_RFC_TX_IDC as usize];
     (*c).tx[FM1_RFC_TX_IP as usize] = (*c).tx[FM1_RFC_TX_QP as usize];
     (*c).us_txiq = 0;
-    t = fm1_ticks();
+    t = cycles();
     r = fm1_rfc_rx_tune(c);
-    (*c).us_filter = fm1_rfc_us_since(t);
+    (*c).us_filter = elapsed_us(t);
     if r != 0 && (*c).err == 0 {
         (*c).err = r;
     }
@@ -953,7 +950,7 @@ unsafe fn fm1_rf_cal_trim(c: *mut fm1_rf_cal, x187: *mut u8) -> i32 {
     fm1_rfc_cal_att(0);
     fm1_rfc_record(c, x187);
     (*c).bbp_timeouts = fm1_ble_rf_stat.bbp_timeouts.wrapping_sub(bbp0);
-    (*c).us_total = fm1_rfc_us_since(t0);
+    (*c).us_total = elapsed_us(t0);
     return (*c).err;
 }
 

@@ -11,15 +11,16 @@ use super::baseband::{
 use crate::bluetooth::{Connection as ble_hw_conn, ConnectionUpdate as ble_hw_conn_upd, Handler};
 
 use super::registers::{
-    fm1_ble_col_rd, fm1_ble_col_wr, fm1_ble_event_ack, fm1_ble_event_tail, fm1_ble_irq_attach,
-    fm1_ble_irqs_hold, fm1_ble_link_irqs_on, fm1_ble_link_stop, fm1_ble_rng32, fm1_ble_rx_ack,
-    fm1_ble_rx_pending, fm1_ticks, rfs_le_ble, rfs_rf_up,
+    CYCLES_PER_US, elapsed_us, fm1_ble_col_rd, fm1_ble_col_wr, fm1_ble_event_ack,
+    fm1_ble_event_tail, fm1_ble_irq_attach, fm1_ble_irqs_hold, fm1_ble_link_irqs_on,
+    fm1_ble_link_stop, fm1_ble_rng32, fm1_ble_rx_ack, fm1_ble_rx_pending, rfs_le_ble, rfs_rf_up,
 };
 use super::rf::{
     FM1_BLE_STEP_ADV_PROG, FM1_BLE_STEP_ADV_STARTED, FM1_BLE_STEP_BB_INIT, FM1_BLE_STEP_LINK_OPEN,
     FM1_BLE_STEP_LINK_STOP, FM1_BLE_STEP_RF_INIT, ble_rf_trims, fm1_ble_bc, fm1_ble_step,
 };
 use super::{fm1_ble_compiler_barrier, sync_peripherals};
+use crate::time::cycles;
 
 const UPD_CONN: u32 = 1;
 const UPD_CHM: u32 = 2;
@@ -257,11 +258,19 @@ static mut hwd: RadioClock = RadioClock {
     c3_seen: 0,
 };
 
+// Advance by whole microseconds only. Moving the base all the way to
+// 'now' would discard up to 23 crystal cycles at each radio event.
+fn advance_clock(base: u32, us: u32, now: u32) -> (u32, u32) {
+    let delta = now.wrapping_sub(base) / CYCLES_PER_US;
+    (
+        base.wrapping_add(delta.wrapping_mul(CYCLES_PER_US)),
+        us.wrapping_add(delta),
+    )
+}
+
 unsafe fn ble_hw_diag_now() -> u32 {
-    let d: u32 = fm1_ticks().wrapping_sub(hwd.base).wrapping_div(24);
-    hwd.base = hwd.base.wrapping_add(d.wrapping_mul(24));
-    hwd.us = hwd.us.wrapping_add(d);
-    return hwd.us;
+    (hwd.base, hwd.us) = advance_clock(hwd.base, hwd.us, cycles());
+    hwd.us
 }
 
 unsafe fn hw_stop(radio: &mut Radio, path: u8, max_us: u32) {
@@ -1085,7 +1094,7 @@ pub(super) unsafe fn ble_hw_init_start(
     fm1_ble_col_wr(radio, 0, 9, 1);
     drv.state = HW_INIT as u8;
     drv.reconfigured = true;
-    drv.init_t0 = fm1_ticks();
+    drv.init_t0 = cycles();
 }
 
 pub(super) unsafe fn ble_hw_init_stop(radio: &mut Radio) {
@@ -1099,8 +1108,7 @@ pub(super) unsafe fn ble_hw_init_stop(radio: &mut Radio) {
 }
 
 unsafe fn hw_init_stale(n: u32) -> i32 {
-    return (fm1_ticks().wrapping_sub(drv.init_t0).wrapping_div(24)
-        < 10u32.wrapping_add(n).wrapping_mul(8)) as i32;
+    return (elapsed_us(drv.init_t0) < 10u32.wrapping_add(n).wrapping_mul(8)) as i32;
 }
 
 unsafe fn hw_init_take(b: u32) {
@@ -1138,7 +1146,7 @@ unsafe fn hw_init_take(b: u32) {
     {
         if drv.init_hit == 0 {
             drv.init_hit = 1;
-            drv.init_t_hit = fm1_ticks();
+            drv.init_t_hit = cycles();
         }
     }
 }
@@ -1180,7 +1188,7 @@ unsafe fn hw_rx_init() {
 
 unsafe fn hw_first_anchor(c: *const ble_hw_conn) -> u32 {
     let n: u32 = 2u32.wrapping_mul((*c).win_offset as u32).wrapping_add(4);
-    let late: u32 = fm1_ticks().wrapping_sub(drv.init_t_hit).wrapping_div(24);
+    let late = elapsed_us(drv.init_t_hit);
     let mut adj: u32 = 0;
     if late > 625 {
         adj = late.wrapping_sub(500).wrapping_add(624).wrapping_div(625);
@@ -1327,7 +1335,7 @@ unsafe fn hw_master_setup(radio: &mut Radio, device: &mut Device<impl Handler>) 
     drv.sca = (*c).sca;
     drv.last_evt = 0xffff;
     ble_hw_stat.connects = ble_hw_stat.connects.wrapping_add(1);
-    hwd.conn_t0 = fm1_ticks();
+    hwd.conn_t0 = cycles();
     hwd.c3_seen = 0;
     hwd.first_rx = hwd.c3_seen;
     device.stack.central_connected(radio);
@@ -1485,7 +1493,7 @@ pub(super) unsafe fn ble_hw_conn_start(radio: &mut Radio, c: &ble_hw_conn) {
     drv.sca = (*c).sca;
     drv.last_evt = 0xffff;
     ble_hw_stat.connects = ble_hw_stat.connects.wrapping_add(1);
-    hwd.conn_t0 = fm1_ticks();
+    hwd.conn_t0 = cycles();
     hwd.c3_seen = 0;
     hwd.first_rx = hwd.c3_seen;
 }
@@ -1789,7 +1797,7 @@ unsafe fn hw_rx_adv_isr(radio: &mut Radio, device: &mut Device<impl Handler>, t0
         & 1u32
         == 0;
     while b < 0 && {
-        w = fm1_ticks().wrapping_sub(t0).wrapping_div(24);
+        w = elapsed_us(t0);
         w < 600
     } {
         b = hw_adv_find(&raw mut f);
@@ -1801,7 +1809,7 @@ unsafe fn hw_rx_adv_isr(radio: &mut Radio, device: &mut Device<impl Handler>, t0
         && core::ptr::read_volatile(&raw const bb_storage.0.block.cb.rxbufcntl[b as usize]) as u32
             & 1u32
             == 0
-        && fm1_ticks().wrapping_sub(t0).wrapping_div(24) < 400
+        && elapsed_us(t0) < 400
     {}
     if w != 0 {
         let mut o: hw_adv_pdu = hw_adv_pdu {
@@ -2051,7 +2059,7 @@ unsafe fn hw_event_service(radio: &mut Radio, device: &mut Device<impl Handler>)
 }
 
 unsafe fn hw_isr_end(t0: u32) {
-    let d: u32 = fm1_ticks().wrapping_sub(t0);
+    let d: u32 = cycles().wrapping_sub(t0);
     if d > ble_hw_stat.isr_max_ticks {
         ble_hw_stat.isr_max_ticks = d;
     }
@@ -2065,7 +2073,7 @@ pub(crate) unsafe fn ble_wl82_rx_irq() {
 
 pub(super) unsafe fn hw_rx_irq(radio: &mut Radio, device: &mut Device<impl Handler>) {
     drv.reconfigured = false;
-    let t0: u32 = fm1_ticks();
+    let t0: u32 = cycles();
     let conn: u8 = (drv.state as i32 == HW_CONN as i32) as u8;
     hwd.isr_t0 = t0;
     core::ptr::write_volatile(
@@ -2119,7 +2127,7 @@ pub(crate) unsafe fn ble_wl82_event_irq() {
 
 pub(super) unsafe fn hw_event_irq(radio: &mut Radio, device: &mut Device<impl Handler>) {
     drv.reconfigured = false;
-    let t0: u32 = fm1_ticks();
+    let t0: u32 = cycles();
     hwd.isr_t0 = t0;
     core::ptr::write_volatile(
         &raw mut fm1_ble_bc.irqs,
@@ -2178,10 +2186,11 @@ pub(super) unsafe fn ble_hw_wl82_attach() {
 pub(super) unsafe fn ble_hw_wl82_start(radio: &mut Radio, t: *const ble_rf_trims) {
     let p: *mut u8 = &raw mut bb_storage.0.block.sw as *mut u8;
     let mut i: u32 = 0;
-    hwd.base = fm1_ticks();
+    hwd.base = cycles();
     hwd.us = 0;
     fm1_ble_step(FM1_BLE_STEP_RF_INIT);
     rfs_rf_up(
+        &mut radio.clock,
         &raw const (*t).x106 as *const u8,
         &raw const (*t).x107 as *const u8,
         &raw const (*t).x108 as *const u8,
@@ -2204,4 +2213,16 @@ pub(super) unsafe fn ble_hw_wl82_start(radio: &mut Radio, t: *const ble_rf_trims
         size_of::<ble_bb>() as u32,
     );
     drv.state = HW_OFF as u8;
+}
+
+#[test]
+fn radio_clock_carries_submicrosecond_cycles_across_both_wraps() {
+    // The first 23 cycles straddle TIMER4 wrap. The next cycle must
+    // complete a microsecond even when the software counter wraps too.
+    let base = u32::MAX - 11;
+    let (start, us) = advance_clock(base, u32::MAX, 11);
+    assert_eq!((start, us), (base, u32::MAX));
+    let (start, us) = advance_clock(start, us, 12);
+    assert_eq!((start, us), (12, 0));
+    assert_eq!(advance_clock(start, us, 71), (60, 2));
 }

@@ -19,6 +19,7 @@ use core::{cell::RefCell, fmt};
 /// borrow the same peripheral handles for the life of the driver.
 pub struct Radio {
     _core: Token,
+    pub(super) clock: crate::bluetooth::RfClock,
     pub(super) baseband: wl82_pac::Baseband,
     pub(super) rng: wl82_pac::Rng,
 }
@@ -267,6 +268,7 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
 
     let mut radio = Radio {
         _core: port.core,
+        clock: port.clock,
         baseband: port.baseband,
         rng: port.rng,
     };

@@ -224,6 +224,12 @@ The BSP handles calibration, DMA, and CPU0 interrupts 29 and 45. Protocol
 implementations supply a `Handler` and use `Storage` for its state.
 The BSP has no dependency on a Bluetooth protocol stack.
 
+Radio delays and timestamps use the free-running 24 MHz TIMER4 counter.
+They are independent of the TIMER5 panel scan rate. At startup the radio
+clears bits 15 and 14 of `CLOCK.CLK_CON1` with the same interrupt-masked
+update used by the USB and UART drivers. The mask follows the existing
+WL82 startup sequence. Other settings of these bits remain unverified.
+
 For BLE MIDI, add [`fm1-bluetooth`][ble-stack] with its default `fm1`
 feature. This enables `fm1/bluetooth` and provides the `BluetoothExt`
 trait for `board.bluetooth`. Link XIP firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.

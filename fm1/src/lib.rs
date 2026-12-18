@@ -137,6 +137,8 @@ impl Board {
                 #[cfg(fm1)]
                 baseband: peripherals.baseband,
                 #[cfg(fm1)]
+                clock: bluetooth::RfClock::new(peripherals.clock),
+                #[cfg(fm1)]
                 rng: peripherals.rng,
             },
             panel,
