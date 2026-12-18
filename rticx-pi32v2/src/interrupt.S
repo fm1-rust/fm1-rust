@@ -50,7 +50,17 @@ __rticx_idle:
 
 .global __rticx_irq_save
 __rticx_irq_save:
+    /* CLI masks only the executing core. Only CPU0 can enter. */
+    r0 = cnum
+    if (r0 != 0) goto .Lwrong_core
     r0 = icfg
     cli
     csync
     rts
+
+/* A panic handler or logger could try to acquire the same critical section. */
+.Lwrong_core:
+    cli
+    csync
+.Lpark:
+    goto .Lpark

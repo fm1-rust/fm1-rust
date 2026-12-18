@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Require `rticx-pi32v2-macro` 0.3.0-pre for the fixes to async task
   bindings, executor slot initialization, and startup hook calls.
+- Enforce CPU0 ownership of the global `critical-section` backend. An
+  attempt to enter on CPU1 parks that core with interrupts disabled.
 
 ## 0.2.1 (2026-12-18)
 
