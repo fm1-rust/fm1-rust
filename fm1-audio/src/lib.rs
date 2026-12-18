@@ -10,9 +10,12 @@ pub use timing::{DeadlineReport, MissCause, OutputHealth};
 pub use fm1::audio::*;
 pub use fm1::panel::MasterLevel;
 use fm1::time::cycles;
-pub use wavegraph_sample::I24;
 
 const FRAMES_PER_HALF: u16 = 128;
+
+// A signed 24-bit DAC word has 23 value bits and one sign bit.
+const Q23_MIN: i32 = -(1 << 23);
+const Q23_MAX: i32 = (1 << 23) - 1;
 
 /// Stereo frames per DMA half used by [`Output`].
 pub const OUTPUT_FRAMES: usize = FRAMES_PER_HALF as usize;
@@ -101,18 +104,20 @@ fn prepare_block(
     block
 }
 
-/// Overwrite a stereo block with two signed 24-bit planes, without gain or mixing.
+/// Interleave two signed Q23 planes, preserving every bit of each `i32` word.
+/// Unity is `1 << 23`. Values outside the DAC range retain their headroom.
 #[inline]
-pub fn copy_stereo<const N: usize>(out: &mut Block<N>, left: &[I24; N], right: &[I24; N]) {
+pub fn copy_stereo<const N: usize>(out: &mut Block<N>, left: &[i32; N], right: &[i32; N]) {
     // Eight-frame chunks let pi32v2 unroll the inner loop on a full DMA half.
     for ((dst, left), right) in out.chunks_mut(8).zip(left.chunks(8)).zip(right.chunks(8)) {
-        for ((frame, l), r) in dst.iter_mut().zip(left).zip(right) {
-            *frame = [l.inner(), r.inner()];
+        for ((frame, &l), &r) in dst.iter_mut().zip(left).zip(right) {
+            *frame = [l, r];
         }
     }
 }
 
-/// Offer the first frame to a capture FIFO, then stage the rest on the caller's core.
+/// Offer the first signed Q23 frame to a capture FIFO, then stage the rest
+/// on the caller's core using [`copy_stereo`].
 ///
 /// Pass a writer such as `|frames| writer.write_q23(frames)`. If it accepts zero
 /// frames, the staging block stays untouched. Otherwise release the source planes
@@ -120,43 +125,22 @@ pub fn copy_stereo<const N: usize>(out: &mut Block<N>, left: &[I24; N], right: &
 #[inline]
 pub fn stage_capture<'a, const N: usize>(
     staging: &'a mut Block<N>,
-    left: &[I24; N],
-    right: &[I24; N],
+    left: &[i32; N],
+    right: &[i32; N],
     write_first: impl FnOnce(&[[i32; 2]]) -> usize,
 ) -> &'a [[i32; 2]] {
-    if N == 0 || write_first(&[[left[0].inner(), right[0].inner()]]) == 0 {
+    if N == 0 || write_first(&[[left[0], right[0]]]) == 0 {
         return &[];
     }
     copy_stereo(staging, left, right);
     &staging[1..]
 }
 
-/// Add separate left and right signed 24-bit input planes to an interleaved mix.
+/// Mix a full block of signed Q23 planes using [`mix::planar_q23`].
 /// Accumulation saturates at i32 limits. [`Output`] applies the 24-bit clip after MASTER.
-pub fn mix_stereo<const N: usize>(out: &mut Block<N>, left: &[I24; N], right: &[I24; N]) {
-    for ((frame, l), r) in out.iter_mut().zip(left).zip(right) {
-        frame[0] = add_sample(frame[0], l.inner());
-        frame[1] = add_sample(frame[1], r.inner());
-    }
-}
-
-// The target LLVM expands i32::saturating_add into several compares and branches.
-// Signed addition overflows exactly when the sum differs in sign from both operands.
-#[cfg(any(fm1_dsp, test))]
 #[inline]
-fn add_sample(a: i32, b: i32) -> i32 {
-    let sum = a.wrapping_add(b);
-    if ((a ^ sum) & (b ^ sum)) < 0 {
-        i32::MAX ^ (a >> 31)
-    } else {
-        sum
-    }
-}
-
-#[cfg(not(any(fm1_dsp, test)))]
-#[inline]
-fn add_sample(a: i32, b: i32) -> i32 {
-    a.saturating_add(b)
+pub fn mix_stereo<const N: usize>(out: &mut Block<N>, left: &[i32; N], right: &[i32; N]) {
+    mix::planar_q23(out, left, right);
 }
 
 #[allow(
@@ -172,11 +156,9 @@ fn apply_gain(block: &mut OutputBlock, from: MasterLevel, to: MasterLevel) {
     };
     let from = fixed(from);
     let to = fixed(to);
-    let min = I24::MIN.inner();
-    let max = I24::MAX.inner();
     if from == 1024 && to == 1024 {
         for channel in block.as_flattened_mut() {
-            *channel = (*channel).clamp(min, max);
+            *channel = (*channel).clamp(Q23_MIN, Q23_MAX);
         }
         return;
     }
@@ -185,7 +167,7 @@ fn apply_gain(block: &mut OutputBlock, from: MasterLevel, to: MasterLevel) {
         gain += to - from;
         for channel in frame {
             let scaled = (i64::from(*channel) * i64::from(gain)) >> (10 + OUTPUT_FRAMES.ilog2());
-            *channel = scaled.clamp(i64::from(min), i64::from(max)) as i32;
+            *channel = scaled.clamp(i64::from(Q23_MIN), i64::from(Q23_MAX)) as i32;
         }
     }
 }
@@ -280,27 +262,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stereo_copy_preserves_q23_words_and_headroom_across_chunk_boundaries() {
+        let left = [
+            i32::MIN,
+            Q23_MIN - 1,
+            Q23_MIN,
+            -1,
+            0,
+            1,
+            Q23_MAX,
+            Q23_MAX + 1,
+            i32::MAX,
+        ];
+        let right = left.map(|word| !word);
+        let mut out = [[42; 2]; 9];
+        copy_stereo(&mut out, &left, &right);
+        assert_eq!(out, core::array::from_fn(|i| [left[i], right[i]]));
+    }
+
+    #[test]
     fn staging_skips_a_closed_fifo_and_never_duplicates_the_first_frame() {
         let mut block = [[42; 2]; 9];
-        let left = [I24::MIN; 9];
-        let mut right = [I24::MAX; 9];
-        right[0] = I24::MIN;
+        let left = [Q23_MIN; 9];
+        let mut right = [Q23_MAX; 9];
+        right[0] = 1;
         assert!(stage_capture(&mut block, &left, &right, |_| 0).is_empty());
         assert_eq!(block, [[42; 2]; 9]);
         let tail = stage_capture(&mut block, &left, &right, |first| {
-            assert_eq!(first, [[I24::MIN.inner(); 2]]);
+            assert_eq!(first, [[Q23_MIN, 1]]);
             1
         });
-        assert_eq!(tail, [[I24::MIN.inner(), I24::MAX.inner()]; 8]);
+        assert_eq!(tail, [[Q23_MIN, Q23_MAX]; 8]);
         assert!(stage_capture(&mut [], &[], &[], |_| unreachable!()).is_empty());
-        assert!(stage_capture(&mut [[0; 2]], &[I24::MIN], &[I24::MAX], |_| 1).is_empty());
+        assert!(stage_capture(&mut [[0; 2]], &[Q23_MIN], &[Q23_MAX], |_| 1).is_empty());
     }
 
     #[test]
     fn stereo_sources_sum_before_master_and_clip() {
         let mut mix = [[0; 2]; OUTPUT_FRAMES];
-        let left = [I24::MAX; OUTPUT_FRAMES];
-        let right = [I24::MIN; OUTPUT_FRAMES];
+        let left = [Q23_MAX; OUTPUT_FRAMES];
+        let right = [Q23_MIN; OUTPUT_FRAMES];
         mix_stereo(&mut mix, &left, &right);
         mix_stereo(&mut mix, &left, &right);
         assert_eq!(mix[0], [16_777_214, -16_777_216]);

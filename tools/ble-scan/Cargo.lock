@@ -481,7 +481,6 @@ name = "fm1-audio"
 version = "0.3.0-pre"
 dependencies = [
  "fm1",
- "wavegraph-sample",
 ]
 
 [[package]]
@@ -1223,12 +1222,6 @@ name = "void"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a02e4885ed3bc0f2de90ea6dd45ebcbb66dacffe03547fadbb0eeae2770887d"
-
-[[package]]
-name = "wavegraph-sample"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59d3a304afc131e4ba6d4042ce8163ce3347ff258ccc24990b3e35754d4af139"
 
 [[package]]
 name = "windows-link"

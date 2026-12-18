@@ -16,8 +16,5 @@ flac = ["dep:nanoaudio-core", "dep:nanoaudio-flac"]
 nanoaudio-core = { version = "0.1.1", optional = true, default-features = false }
 nanoaudio-flac = { version = "0.1.2", optional = true, default-features = false }
 
-[dev-dependencies]
-wavegraph-sample.workspace = true
-
 [lints]
 workspace = true

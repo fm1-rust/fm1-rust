@@ -1,5 +1,5 @@
 use super::*;
-use crate::{I24, mix_stereo};
+use crate::mix_stereo;
 
 #[test]
 fn pcm16_gain_preserves_q23_headroom_and_channel_order() {
@@ -64,7 +64,7 @@ fn lengths_and_empty_inputs_leave_the_tail_untouched() {
 }
 
 #[test]
-fn q23_paths_match_legacy_including_full_i32_inputs() {
+fn q23_paths_saturate_at_i32_limits() {
     let values = [
         i32::MIN,
         i32::MIN + 1,
@@ -82,11 +82,9 @@ fn q23_paths_match_legacy_including_full_i32_inputs() {
         let seed = [[value, !value]; N];
         let mut planar = seed;
         let mut stereo = seed;
-        let mut legacy = seed;
+        let mut block = seed;
         let mut both = seed;
-        let left_i24 = left.map(I24::new_unchecked);
-        let right_i24 = right.map(I24::new_unchecked);
-        mix_stereo(&mut legacy, &left_i24, &right_i24);
+        mix_stereo(&mut block, &left, &right);
         planar_q23(&mut planar, &left, &right);
         planar_q23(&mut both, &left, &left);
         let frames: [[i32; 2]; N] = core::array::from_fn(|i| [left[i], right[i]]);
@@ -96,7 +94,7 @@ fn q23_paths_match_legacy_including_full_i32_inputs() {
                 value.saturating_add(frame[0]),
                 (!value).saturating_add(frame[1]),
             ];
-            assert_eq!(legacy[i], expected);
+            assert_eq!(block[i], expected);
             assert_eq!(stereo[i], expected);
             assert_eq!(planar[i], expected);
             assert_eq!(both[i][1], (!value).saturating_add(frame[0]));

@@ -727,7 +727,6 @@ version = "0.2.1"
 dependencies = [
  "nanoaudio-core",
  "nanoaudio-flac",
- "wavegraph-sample",
 ]
 
 [[package]]
@@ -736,7 +735,6 @@ version = "0.3.0-pre"
 dependencies = [
  "fm1",
  "fm1-graphics",
- "wavegraph-sample",
 ]
 
 [[package]]
@@ -2033,12 +2031,6 @@ checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
 ]
-
-[[package]]
-name = "wavegraph-sample"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59d3a304afc131e4ba6d4042ce8163ce3347ff258ccc24990b3e35754d4af139"
 
 [[package]]
 name = "web-sys"

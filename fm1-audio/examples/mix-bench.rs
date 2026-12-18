@@ -4,7 +4,7 @@
 
 use core::hint::black_box;
 use fm1::{Board, display::SpiClock, enter_download_mode, entry, time::cycles};
-use fm1_audio::{I24, OUTPUT_FRAMES, OutputBlock, mix, mix::Gain, mix_stereo};
+use fm1_audio::{OUTPUT_FRAMES, OutputBlock, mix, mix::Gain, mix_stereo};
 use fm1_graphics::{TextGrid, palette};
 
 entry!(bench);
@@ -58,7 +58,7 @@ fn scalar_pcm(dst: &mut [i32; 2], frame: [i16; 2], gains: [Gain; 2]) {
 }
 
 #[inline(never)]
-fn measurements() -> [Reading; 6] {
+fn measurements() -> [Reading; 5] {
     // Deliberately place the first stereo frame two bytes past a word boundary.
     #[repr(align(4))]
     struct Samples([i16; OUTPUT_FRAMES * 2 + 1]);
@@ -116,29 +116,9 @@ fn measurements() -> [Reading; 6] {
                 dst[1] = dst[1].saturating_add(r);
             }
         },
-        |out| {
-            mix::planar_q23(out, &left, &right);
-        },
-    );
-    let left = left.map(I24::new_unchecked);
-    let right = right.map(I24::new_unchecked);
-    let legacy_time = compare(
-        |out| {
-            for ((dst, &l), &r) in out.iter_mut().zip(&left).zip(&right) {
-                dst[0] = dst[0].saturating_add(l.inner());
-                dst[1] = dst[1].saturating_add(r.inner());
-            }
-        },
         |out| mix_stereo(out, &left, &right),
     );
-    [
-        mono_time,
-        word_time,
-        halfword_time,
-        bus_time,
-        planar_time,
-        legacy_time,
-    ]
+    [mono_time, word_time, halfword_time, bus_time, planar_time]
 }
 
 fn bench(board: Board) -> ! {
@@ -147,13 +127,13 @@ fn bench(board: Board) -> ! {
 
 // Keep the LCD grid and paint scratch off the stack while the two mix blocks are live.
 #[inline(never)]
-fn show(mut board: Board, results: [Reading; 6]) -> ! {
+fn show(mut board: Board, results: [Reading; 5]) -> ! {
     let mut lcd = board.display.init_with_clock(SpiClock::Div1).expect("LCD");
     let mut grid = TextGrid::new();
     grid.invalidate();
     grid.text(0, 0, "128 FRAMES / 24 MHZ", palette::WHITE);
     grid.text(0, 2, "TICKS    RUST  MIXER", palette::CYAN);
-    for ((label, r), row) in ["MONO16", "S16 WORD", "S16 HALF", "BUS23", "PLANES23", "I24"]
+    for ((label, r), row) in ["MONO16", "S16 WORD", "S16 HALF", "BUS23", "PLANES23"]
         .into_iter()
         .zip(results)
         .zip(4..)

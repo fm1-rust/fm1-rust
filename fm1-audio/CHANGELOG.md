@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Use `fm1` 0.3 for the re-exported audio types and `MasterLevel`.
+- **Breaking**. Remove the `I24` re-export and accept signed Q23 planes
+  as `&[i32; N]` in `copy_stereo`, `mix_stereo`, and `stage_capture`.
+  For a WaveGraph `plane: &[I24; N]`, use
+  `I24::as_i32_slice(plane).try_into().expect("same length")` to borrow
+  the words in place. Converting to full-scale PCM32 would shift the
+  signal left by eight bits.
+- Route `mix_stereo` through the same saturating backend as `mix::planar_q23`.
 
 ## 0.2.3 (2026-12-12)
 
