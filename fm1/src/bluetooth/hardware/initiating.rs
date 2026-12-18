@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
+//! Scan for a selected peer and hand the first matching advertisement to
+//! the central connection scheduler.
+
+use super::adapter::{Device, Radio};
+use super::baseband::{self, BB, write_address};
+use super::registers::{elapsed_us, fm1_ble_col_wr};
+use super::{Mode, connection, dma, scanning, sync_peripherals};
+use crate::bluetooth::{Connection, Handler};
+use crate::time::cycles;
+use core::ptr::{read_volatile, write_volatile};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Address {
+    bytes: [u8; 6],
+    random: bool,
+}
+
+pub(super) struct Attempt {
+    local: Address,
+    peer: Address,
+    connection: Connection,
+    started_at: u32,
+    matched: bool,
+}
+
+// A directed advertisement reverses the two addresses in CONNECT_IND.
+// Compare the address types as well as the bytes. Only a directed packet
+// of exactly 12 payload bytes can supply a valid target.
+fn matches_peer(
+    local: Address,
+    peer: Address,
+    header: u16,
+    source: [u8; 6],
+    target: Option<[u8; 6]>,
+) -> bool {
+    let sender = Address {
+        bytes: source,
+        random: header & 0x40 != 0,
+    };
+    if sender != peer {
+        return false;
+    }
+    match header & 0xf {
+        0 => true,
+        1 => target == Some(local.bytes) && (header & 0x80 != 0) == local.random,
+        _ => false,
+    }
+}
+
+pub(super) fn start(
+    radio: &mut Radio,
+    interval: u16,
+    window: u16,
+    request: &[u8; 36],
+    conn: &Connection,
+) {
+    // CONNECT_IND carries the initiator and advertiser addresses immediately
+    // after its two-byte header. TxAdd and RxAdd select their address types.
+    let payload = &request[2..];
+    let (addresses, _) = payload.as_chunks::<6>();
+    let own = addresses[0];
+    let peer = addresses[1];
+    let own_random = request[0] & 0x40 != 0;
+    let peer_random = request[0] & 0x80 != 0;
+
+    // SAFETY: The exclusive CPU0 radio borrow serializes link changes.
+    // Configure stops the old link before programming addresses or slots.
+    unsafe {
+        scanning::configure(radio, interval, window, 26);
+        fm1_ble_col_wr(radio, 0, 6, 0x2100 | 37);
+        write_address(&raw mut BB.block.cb.localadr, own);
+        write_volatile(&raw mut BB.block.cb.format, 8);
+        let options = &raw mut BB.block.cb.optcntl;
+        write_volatile(options, read_volatile(options) & !0x10);
+        write_address(&raw mut BB.block.cb.whitelist, peer);
+        let filter = &raw mut BB.block.cb.filtercntl;
+        write_volatile(
+            filter,
+            (read_volatile(filter) & 0x7e) | 1 | (u16::from(peer_random) << 8),
+        );
+        write_volatile(filter, read_volatile(filter) | 0x10);
+        write_volatile(options, read_volatile(options) & !8);
+        write_address(&raw mut BB.block.cb.targetadr, peer);
+
+        dma::prepare_rx();
+        let header = 5 | (u16::from(own_random) << 4) | (u16::from(peer_random) << 5);
+        for index in 0..2 {
+            // Both stopped TX slots have 256 bytes after their prefixes.
+            // The input packet is a separate, CPU-owned 34-byte payload.
+            dma::write_payload(index, payload);
+            write_volatile(&raw mut BB.block.cb.txahdr[index], header);
+            write_volatile(&raw mut BB.block.cb.txdhdr[index], 34 << 8);
+        }
+        write_volatile(&raw mut BB.block.cb.txtog, 0);
+        sync_peripherals();
+        fm1_ble_col_wr(radio, 0, 2, 0x3000);
+    }
+
+    radio.state.scan_ch = 37;
+    radio.state.scan_evts = 0;
+    radio.state.master = false;
+    // SAFETY: Both slots and the target filter are ready. The adapter
+    // keeps interrupt callbacks out until initialization is complete.
+    unsafe {
+        scanning::enable(radio);
+        fm1_ble_col_wr(radio, 0, 9, 1);
+    }
+    radio.state.mode = Mode::Initiating;
+    radio.state.reconfigured = true;
+    radio.state.attempt = Some(Attempt {
+        local: Address {
+            bytes: own,
+            random: own_random,
+        },
+        peer: Address {
+            bytes: peer,
+            random: peer_random,
+        },
+        connection: *conn,
+        started_at: cycles(),
+        matched: false,
+    });
+}
+
+pub(super) fn stop(radio: &mut Radio) {
+    // SAFETY: The adapter serializes all link changes on CPU0.
+    unsafe { baseband::stop(radio, 2, 40_000) };
+    radio.state.attempt = None;
+    radio.state.mode = Mode::Off;
+    radio.state.reconfigured = true;
+}
+
+// At 1 Mbit/s a byte occupies eight microseconds. Include one preamble
+// byte, four access address bytes, two header bytes, and three CRC bytes.
+// A packet that cannot have finished since start belongs to an older scan.
+fn airtime_us(len: u8) -> u32 {
+    (10 + u32::from(len)) * 8
+}
+
+unsafe fn take(radio: &mut Radio, index: usize) {
+    // SAFETY: The initiating IRQ selected a completed slot or the previous
+    // slot with a pending header. Preserve the header reads before clearing.
+    let (header, len, status) = unsafe {
+        let header = read_volatile(&raw const BB.block.cb.rxahdr[index]);
+        let data = read_volatile(&raw const BB.block.cb.rxdhdr[index]);
+        let status = read_volatile(&raw const BB.block.cb.rxstat[index]);
+        dma::clear_rx_headers(index);
+        (header, (data >> 8) as u8, status)
+    };
+    let Some(attempt) = &mut radio.state.attempt else {
+        return;
+    };
+    if status & 0xf != 1
+        || !(6..=37).contains(&len)
+        || elapsed_us(attempt.started_at) < airtime_us(len)
+    {
+        return;
+    }
+
+    // SAFETY: The slot has at least six payload bytes. Only read the
+    // target for a directed advertisement with both addresses present.
+    // Return copies so the matcher never borrows DMA memory.
+    let (source, target) = unsafe {
+        let addresses = dma::rx_pdu(index).add(2).cast::<[u8; 6]>();
+        let target = (header & 0xf == 1 && len == 12).then(|| addresses.add(1).read());
+        (addresses.read(), target)
+    };
+    if !attempt.matched && matches_peer(attempt.local, attempt.peer, header, source, target) {
+        attempt.matched = true;
+        radio.state.matched_at = cycles();
+    }
+}
+
+pub(super) unsafe fn receive(radio: &mut Radio) {
+    // SAFETY: Both radio vectors are serialized. Inspect each completed
+    // slot before releasing it. The fallback only inspects the old slot.
+    unsafe {
+        let toggle = usize::from(read_volatile(&raw const BB.block.cb.rxtog) & 1);
+        let mut took = false;
+        for index in 0..2 {
+            if read_volatile(&raw const BB.block.cb.rxbufcntl[index]) & 1 != 0 {
+                take(radio, index);
+                dma::release_rx(index);
+                took = true;
+            }
+        }
+        if !took && dma::has_rx_header(toggle ^ 1) {
+            take(radio, toggle ^ 1);
+        }
+    }
+}
+
+pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>) {
+    // SAFETY: The initiating event IRQ owns the configured link. Only a
+    // matched peer can transfer its slots to the connection scheduler.
+    unsafe {
+        if let Some(attempt) = radio.state.attempt.take_if(|attempt| attempt.matched) {
+            connection::start_central(radio, device, &attempt.connection);
+        } else {
+            scanning::advance_channel(radio, 26, 30);
+        }
+    }
+}
+
+#[test]
+fn initiating_checks_both_addresses_and_their_types() {
+    let local = Address {
+        bytes: [0xa1; 6],
+        random: false,
+    };
+    let peer = Address {
+        bytes: [0xf3; 6],
+        random: true,
+    };
+    let accepts = |header, source, target| matches_peer(local, peer, header, source, target);
+    assert!(accepts(0x40, peer.bytes, None));
+    assert!(accepts(0x41, peer.bytes, Some(local.bytes)));
+    assert!(!accepts(0x41, peer.bytes, None));
+    assert!(!accepts(0x41, peer.bytes, Some(peer.bytes)));
+    assert!(!accepts(0xc1, peer.bytes, Some(local.bytes)));
+    assert!(!accepts(0x00, peer.bytes, None));
+    assert!(!accepts(0x40, local.bytes, None));
+    assert!(!accepts(0x46, peer.bytes, None));
+}
