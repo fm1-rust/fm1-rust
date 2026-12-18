@@ -38,7 +38,7 @@ impl DisplayPort {
     ) -> Result<MipidsiDisplay, InitError<Error, Infallible>> {
         // mipidsi takes ownership of SPI1. Keep the divider address so the
         // drawing clock takes effect only after the last initialization delay.
-        let baud = self.baud_addr();
+        let baud = self.port.baud_addr();
         let display = Builder::new(ST7789, SpiInterface(self.start_spi()))
             .display_size(SIZE, SIZE)
             .invert_colors(ColorInversion::Inverted)

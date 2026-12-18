@@ -21,6 +21,7 @@ pub(crate) fn csync() {
 
 pub(crate) const PA: usize = 0x50000;
 pub(crate) const PB: usize = 0x50040;
+#[cfg(any(feature = "audio", test))]
 pub(crate) const PC: usize = 0x50080;
 pub(crate) const PH: usize = 0x501c0;
 pub(crate) const OUT: usize = 0;

@@ -38,6 +38,12 @@ from starting. Move the board fields into their tasks. For example,
 TIMER5. Taking an alarm moves TIMER2 out of the clock driver. With
 `bluetooth` enabled, `board.bluetooth` owns the BLE baseband and RNG.
 
+The display and codec share GPIO port C. Startup separates the display
+lines (PC7 through PC10) from the audio lines (PC0, PC1, PC2, and PC6).
+Each driver configures its pins only when started. The SPI1 driver owns
+the chip select and data/command outputs across DMA transfers, including
+when a caller drops an asynchronous wait.
+
 The PAC also describes peripherals whose drivers still use the existing
 MMIO paths. The BSP reserves those blocks too. In particular, neither
 the DMA priority block nor the DCP copy engine is available as a spare

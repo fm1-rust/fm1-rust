@@ -1,5 +1,5 @@
 use super::*;
-use display::{DisplayPort, Error, SpiClock, graphics::Framebuffer};
+use display::{Error, SpiClock, graphics::Framebuffer};
 use embedded_graphics::{pixelcolor::Rgb565, prelude::*, primitives::Rectangle};
 use embedded_hal::delay::DelayNs;
 use mipidsi::interface::Interface;
@@ -16,7 +16,7 @@ fn transfers() -> Vec<(bool, Vec<u8>)> {
 #[test]
 fn framebuffer_positions_dirty_rows_and_preserves_them_on_invalid_writes() {
     let _display = DISPLAY.lock().expect("exclusive display");
-    let mut lcd = DisplayPort::new().init().expect("working SPI");
+    let mut lcd = display_port().init().expect("working SPI");
     let _init = transfers();
     let mut canvas = Framebuffer::<2, 4>::new();
     Pixel(Point::new(1, 1), Rgb565::RED)
@@ -56,7 +56,7 @@ fn framebuffer_positions_dirty_rows_and_preserves_them_on_invalid_writes() {
 #[test]
 fn mipidsi_streams_rgb565_in_order_across_dma_boundaries() {
     let _display = DISPLAY.lock().expect("exclusive display");
-    let mut lcd = DisplayPort::new()
+    let mut lcd = display_port()
         .init_mipidsi(SpiClock::Div1, &mut Delay)
         .expect("working ST7789");
     assert_eq!(lcd.size(), Size::new(240, 240));

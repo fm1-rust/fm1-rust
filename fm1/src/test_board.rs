@@ -46,6 +46,10 @@ std::thread_local! { static CHIP: RefCell<Chip> = RefCell::default(); }
 static DISPLAY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static POWER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn display_port() -> display::DisplayPort {
+    display::DisplayPort::new(gpio::PortC::split().display)
+}
+
 #[cfg(feature = "async-display")]
 mod async_display;
 
@@ -534,9 +538,28 @@ fn blink_and_display_use_the_board_api() {
 }
 
 #[test]
+fn display_pins_leave_the_codec_lines_alone() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    // PC0, PC1, PC2, and PC6 belong to the audio driver. Keep a mixture
+    // of high and low levels so both accidental sets and clears are visible.
+    const CODEC: u32 = 0x47;
+    write(PC + OUT, 0x45);
+    write(PC + DIR, 0x7c2);
+    let port = display_port();
+    assert_eq!(read(PC + OUT), 0x45);
+    assert_eq!(read(PC + DIR), 0x7c2);
+    let mut lcd = port.init().expect("SPI init");
+    assert_eq!(read(PC + DIR), 0x42);
+    assert_eq!(read(PC + OUT) & CODEC, 0x45);
+    lcd.write_rect(0, 0, 1, 1, &[0xab, 0xcd]).expect("draw");
+    assert_eq!(read(PC + OUT) & CODEC, 0x45);
+    assert_ne!(read(PC + OUT) & (1 << 7), 0);
+}
+
+#[test]
 fn completion_before_resuming_after_preemption_wins() {
     let _display = DISPLAY.lock().expect("exclusive display");
-    let mut lcd = display::DisplayPort::new().init().expect("SPI init");
+    let mut lcd = display_port().init().expect("SPI init");
     lcd.write_rect_buffered(0, 0, 1, 1, &[0x12, 0x34])
         .expect("submit");
     CHIP.with_borrow_mut(|chip| {
