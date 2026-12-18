@@ -520,19 +520,41 @@ For finer deadlines, take TIMER2 before moving the board timers into the
 panel or 100 Hz clock task. The deadline clock owns its interrupt handler.
 The const argument sets its RTICX priority.
 
-```rust,ignore
+```rust
 use fm1_rticx::time::{DeadlineClock, ExtU32, Timebase};
 
-DeadlineClock::start::<3>(board.timers.take_alarm().expect("one TIMER2 alarm"));
-// In an async task:
+# fn init(board: &mut fm1_rticx::bsp::Board) -> DeadlineClock {
+let delay = DeadlineClock::start::<3>(board.timers.take_alarm().expect("one TIMER2 alarm"));
+# delay
+# }
+
+// In an async task, schedule work at an absolute deadline.
+# async fn task() {
 let deadline = DeadlineClock::now() + 250.micros();
 DeadlineClock::delay_until(deadline).await;
+# }
 ```
 
 `DeadlineClock` reads the 24 MHz TIMER4 counter and arms TIMER2 for the next
 deadline. TIMER2 stops while the queue is empty. TIMER5 and panel scanning are
 optional. Schedule less than 2³¹ crystal cycles (about 89 s) ahead and advance
 periodic work from its previous deadline to carry phase across counter wrap.
+
+Both start methods return a copyable `DeadlineClock` handle for drivers
+that accept `embedded_hal_async::delay::DelayNs`. The trait splits long waits
+into chunks of at most 4.3 seconds so each deadline stays within the counter's
+half range. For example, with the `async-display` feature, give the display
+task a copy of `delay` to time out stalled transfers.
+
+```rust
+use fm1_rticx::{bsp::display::{Display, Error}, time::DeadlineClock};
+
+# #[cfg(feature = "async-display")]
+async fn clear_row(display: &mut Display, mut delay: DeadlineClock) -> Result<(), Error> {
+    let mut lcd = display.as_async(&mut delay)?;
+    lcd.fill_rect(0, 0, 240, 1, 0).await
+}
+```
 
 Each clock's `start` provides 16 slots. Count one slot for each delay or timeout
 that has returned `Pending` and has yet to complete or be dropped. This includes

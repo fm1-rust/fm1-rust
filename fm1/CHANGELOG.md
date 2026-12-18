@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Expose `time::ns_to_cycles` so blocking and async drivers can share
+  the same rounding rule for the 24 MHz crystal.
+
 ### Changed
 
 - Move to the `wl82-pac` ownership model for the radio, timers, and display.

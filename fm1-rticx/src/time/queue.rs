@@ -85,6 +85,11 @@ impl<H: Hardware> Queue<H> {
             .max_by_key(|(_, at)| now.wrapping_sub(*at).cast_signed())
     }
 
+    #[cfg(test)]
+    pub(super) fn next_deadline(&self) -> Option<u32> {
+        self.with_slots(|slots| Self::next(slots, H::now()).map(|(_, at)| at))
+    }
+
     // Select and program the earliest deadline under the same interrupt mask.
     fn schedule(slots: &[TimerSlot], now: u32) {
         H::program(Self::next(slots, now).map(|(_, at)| at));
