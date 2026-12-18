@@ -15,7 +15,7 @@ export RUSTC_BOOTSTRAP=1
 export PATH="$PI32V2_BIN:$PATH"
 export CARGO_TARGET_PI32V2_NONE_LINKER="$bsp/scripts/pi32v2-ld.sh"
 export CARGO_BUILD_RUSTFLAGS="${CARGO_BUILD_RUSTFLAGS:-} -Dwarnings"
-export RUSTFLAGS="$CARGO_BUILD_RUSTFLAGS -Dlinker-messages -C link-arg=-Tfm1.ld -C link-arg=-Tfm1-xip-ram.x"
+export RUSTFLAGS="${PI32V2_RUSTFLAGS:-$CARGO_BUILD_RUSTFLAGS -Dlinker-messages} -C link-arg=-Tfm1.ld -C link-arg=-Tfm1-xip-ram.x"
 cargo build --locked --bin "$app" --profile firmware --target-dir target \
     --target "$bsp/targets/pi32v2-none.json" -Zjson-target-spec \
     -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem "$@"

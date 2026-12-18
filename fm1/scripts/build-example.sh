@@ -57,9 +57,8 @@ out=$(cd "$out" && pwd)
 PI32V2_BIN=$(cd "$PI32V2_BIN" && pwd)
 export PI32V2_BIN RUSTC_BOOTSTRAP=1
 export CARGO_TARGET_PI32V2_NONE_LINKER="$root/scripts/pi32v2-ld.sh"
-# CI supplies common flags via Cargo's host fallback. Ambient RUSTFLAGS
-# may already contain a linker script for a different build.
-export RUSTFLAGS="${CARGO_BUILD_RUSTFLAGS:-} -Dlinker-messages -C link-arg=-Tfm1.ld"
+# Keep CI's target checks separate from the host packager's flags.
+export RUSTFLAGS="${PI32V2_RUSTFLAGS:-${CARGO_BUILD_RUSTFLAGS:-} -Dlinker-messages} -C link-arg=-Tfm1.ld"
 case "$example" in
     stack-test) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tstack-test.x -C llvm-args=-pi32v2-large-program=true" ;;
     firmware-update|flash-store*) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tfm1-storage.x -C link-arg=--emit-relocs" ;;
