@@ -25,6 +25,7 @@ pub struct Radio {
     pub(super) state: DriverState,
     pub(super) timing: Timing,
     pub(super) stats: Stats,
+    pub(super) rf: super::rf::Rf,
     pub(super) clock: crate::bluetooth::RfClock,
     pub(super) baseband: wl82_pac::Baseband,
     pub(super) rng: wl82_pac::Rng,
@@ -287,20 +288,11 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
     storage: &'static Storage<C>,
     init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
 ) -> Result<Foreground<C>, StartError> {
-    use super::calibration::{
-        fm1_rf_cal_on, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trim_rc, fm1_rfc_trimmed,
-    };
     use super::cpu1_active;
     use super::registers::{FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX};
-    use super::rf::{ble_rf_trims, fm1_ble_rf_stat};
+    use super::rf::TRIMS;
 
     let addr = &mut [0; 6];
-    static TRIMS: ble_rf_trims = ble_rf_trims {
-        x106: [11, 11],
-        x107: [1, 7, 4, 7, 11, 1, 7],
-        x108: [0; 20],
-        x187: [0; 68],
-    };
     // SAFETY: The foreground owns startup on CPU0. Check ownership and
     // mask the two newly attached vectors before restoring other interrupts.
     unsafe {
@@ -327,29 +319,17 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
         state: DriverState::new(),
         timing: Timing::default(),
         stats: Stats::default(),
+        rf: super::rf::Rf::new(),
         clock: port.clock,
         baseband: port.baseband,
         rng: port.rng,
     });
     let (device, radio) = slot.parts();
-    // SAFETY: CPU0 owns the radio, both vectors are masked, and only
-    // this startup sequence reads the calibration results.
-    unsafe {
-        fm1_rf_cal_on = 1;
-        baseband::start(radio, &TRIMS);
-        if fm1_ble_rf_stat.ran == 0
-            || fm1_ble_rf_stat.burst == 0
-            || fm1_ble_rf_stat.bad_op != 0
-            || fm1_ble_rf_stat.bbp_timeouts != 0
-            || fm1_ble_rf_stat.spi_timeouts != 0
-            || fm1_rfc_scanned == 0
-            || fm1_rfc_trimmed == 0
-            || fm1_rfc_scan_rc != 0
-            || fm1_rfc_trim_rc != 0
-        {
-            slot.radio = Installation::Empty;
-            return Err(StartError::Calibration);
-        }
+    // SAFETY: CPU0 owns the radio and both radio vectors are masked.
+    unsafe { baseband::start(radio, &TRIMS) };
+    if !radio.rf.successful() {
+        slot.radio = Installation::Empty;
+        return Err(StartError::Calibration);
     }
 
     // A static random address has both high bits set. The remaining

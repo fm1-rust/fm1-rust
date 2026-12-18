@@ -3,16 +3,12 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use super::baseband::{ble_pll_storage, ble_pll_storage_Inner};
-use super::calibration::{TrimRecord, fm1_rf_cal_on, fm1_rfc_trimmed};
-use super::rf::{fm1_ble_rf_run, fm1_ble_rf_section};
+use super::rf::{Rf, Trims};
 use super::tables::ble_rf_agc;
 use super::{Radio, isr_ble_event, isr_ble_rx, sync_peripherals};
 use crate::time::{Timers, cycles, wait_cycles};
 pub(super) const FM1_IRQ_BLE_EVENT: u32 = wl82_pac::Interrupt::BLE_EVENT as u32;
 pub(super) const FM1_IRQ_BLE_RX: u32 = wl82_pac::Interrupt::BLE_RX as u32;
-const RFS_LE_BLE: u8 = 2;
-const RFS_RF: u8 = 1;
 
 unsafe fn fm1_irq_attach(n: u32, entry: *const u8, prio: u32) {
     let sh: u32 = (n & 7u32).wrapping_mul(4);
@@ -186,124 +182,89 @@ pub(super) fn fm1_ble_rng32(radio: &Radio) -> u32 {
     first ^ second.wrapping_mul(0x9e37_79b9)
 }
 
-#[cfg_attr(fm1, unsafe(link_section = ".fm1_stage"))]
-static mut pll_storage: ble_pll_storage =
-    ble_pll_storage(ble_pll_storage_Inner { words: [0; 243] });
+// Only this table crosses the DMA boundary. Keep its 81 three-word
+// entries contiguous and the alignment padding after the last entry.
+#[repr(C, align(32))]
+struct PllTable([[u32; 3]; 81]);
 
-unsafe fn fm1_ble_rf_init(
-    clock: &mut crate::bluetooth::RfClock,
-    x106: *const u8,
-    x107: *const u8,
-    x108: *const u8,
-    x187: *const u8,
-) {
-    let mut i: u32 = 0;
-    // Keep the measured record separate from the script's factory inputs
-    // and off the startup stack. Lend it only for this radio initialization.
-    static mut MEASURED: TrimRecord = TrimRecord::new();
-    // SAFETY: Startup owns the only radio, on CPU0 before CPU1 starts and
-    // with both radio vectors masked. No reference survives this call.
-    let record = unsafe { &mut *(&raw mut MEASURED) };
-    fm1_ble_rf_run(x106, x107, x108, x187, record);
-    fm1_ble_rf_section(14);
+const _: () = assert!(align_of::<PllTable>() == 32);
+
+#[cfg_attr(fm1, unsafe(link_section = ".fm1_stage"))]
+static mut PLL: PllTable = PllTable([[0; 3]; 81]);
+
+/// Finish the V15 program with the clock switch, PLL table, and AGC load.
+/// CPU0 must own the radio, with the radio interrupts and DMA still idle.
+pub(super) unsafe fn rfs_rf_up(clock: &mut crate::bluetooth::RfClock, rf: &mut Rf, trims: &Trims) {
+    use crate::registers::{read, write};
+
+    if rf.ran() {
+        return;
+    }
+    rf.run(trims);
+    rf.section(14);
     clock.select();
+
+    // These are separate transitions. Allow 100 us to settle after each.
     delay_us(100);
-    let fresh74 = 0x14000u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh74,
-        core::ptr::read_volatile::<u32>(fresh74 as *const u32) | 1u32 << 7,
-    );
+    write(0x14000, read(0x14000) | (1 << 7));
     delay_us(100);
-    core::ptr::write_volatile(
-        0x14000u32 as *mut u32,
-        core::ptr::read_volatile(0x14000u32 as *mut u32) & !(0x1fu32 << 16) | 0xcu32 << 16,
-    );
+    write(0x14000, (read(0x14000) & !(0x1f << 16)) | (0xc << 16));
     delay_us(100);
-    let fresh75 = 0x14000u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh75,
-        core::ptr::read_volatile::<u32>(fresh75 as *const u32) | 1u32,
-    );
+    write(0x14000, read(0x14000) | 1);
     delay_us(100);
-    let fresh76 = 0x2fc40u32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh76,
-        core::ptr::read_volatile::<u32>(fresh76 as *const u32) | 1u32 << 10,
-    );
-    core::ptr::write_volatile(0x20000u32 as *mut u32, 0xc0000000u32);
-    core::ptr::write_volatile(0x2fc40u32 as *mut u32, 0xffffu32);
-    core::ptr::write_volatile(0x2fc40u32 as *mut u32, 0xfcfdu32);
-    core::ptr::write_volatile(0x2fc78u32 as *mut u32, 0xfu32);
-    core::ptr::write_volatile(0x2fc78u32 as *mut u32, 0x3ffu32);
-    i = 0;
-    while i < 81 {
-        pll_storage.0.words[3u32.wrapping_mul(i) as usize] = i | i << 8;
-        pll_storage.0.words[3u32.wrapping_mul(i).wrapping_add(1) as usize] = 0;
-        pll_storage.0.words[3u32.wrapping_mul(i).wrapping_add(2) as usize] = 0;
-        i = i.wrapping_add(1);
+    write(0x2fc40, read(0x2fc40) | (1 << 10));
+    write(0x20000, 0xc000_0000);
+    write(0x2fc40, 0xffff);
+    write(0x2fc40, 0xfcfd);
+    write(0x2fc78, 0xf);
+    write(0x2fc78, 0x3ff);
+
+    // Each PLL entry occupies three words. Repeat the channel number in
+    // the low two bytes of the first word, and clear both remaining words.
+    let pll = &raw mut PLL;
+    // SAFETY: CPU0 has exclusive access until it publishes the DMA address.
+    // No Rust reference survives the handoff to the radio.
+    let table = unsafe { &mut (*pll).0 };
+    for (channel, entry) in table.iter_mut().enumerate() {
+        let channel = channel as u32;
+        *entry = [channel | (channel << 8), 0, 0];
     }
-    core::ptr::write_volatile(
-        0x2fc88u32 as *mut u32,
-        &raw mut pll_storage.0.words as *mut u32 as usize as u32,
-    );
-    core::ptr::write_volatile(0x2fd98u32 as *mut u32, 0u32);
-    i = 0;
-    while i < 128 {
-        core::ptr::write_volatile(0x2fd9cu32 as *mut u32, ble_rf_agc[i as usize]);
-        i = i.wrapping_add(1);
+    write(0x2fc88, crate::registers::bus_address(pll));
+
+    write(0x2fd98, 0);
+    for &gain in &ble_rf_agc {
+        write(0x2fd9c, gain);
     }
-    core::ptr::write_volatile(0x2fc20u32 as *mut u32, 0u32);
-    core::ptr::write_volatile(0x2fd80u32 as *mut u32, 0xf0000u32);
-    core::ptr::write_volatile(
-        0x2fd84u32.wrapping_add(4u32.wrapping_mul(0)) as *mut u32,
-        0x1872bf14u32,
-    );
-    core::ptr::write_volatile(
-        0x2fd84u32.wrapping_add(4u32.wrapping_mul(1)) as *mut u32,
-        0x1872bf55u32,
-    );
-    core::ptr::write_volatile(
-        0x2fd84u32.wrapping_add(4u32.wrapping_mul(2)) as *mut u32,
-        0x1872bf00u32,
-    );
-    core::ptr::write_volatile(
-        0x2fd84u32.wrapping_add(4u32.wrapping_mul(3)) as *mut u32,
-        0u32,
-    );
-    core::ptr::write_volatile(
-        0x2fd84u32.wrapping_add(4u32.wrapping_mul(4)) as *mut u32,
-        0u32,
-    );
-    core::ptr::write_volatile(0x2fd80u32 as *mut u32, 0xf0001u32);
-    let fresh77 = 0x2fc7cu32 as *mut u32;
-    core::ptr::write_volatile(
-        fresh77,
-        core::ptr::read_volatile::<u32>(fresh77 as *const u32) | 1u32,
-    );
-    core::ptr::write_volatile(0x2fc48u32 as *mut u32, 0xb9u32);
-    core::ptr::write_volatile(0x2fc00u32 as *mut u32, 0xffd144u32);
-    core::ptr::write_volatile(0x2fc04u32 as *mut u32, 0x4e143cdfu32);
-    let mut c08: u32 = 0x3100000;
-    let mut c10: u32 = 0x80008080;
-    if fm1_rf_cal_on != 0 && fm1_rfc_trimmed != 0 {
-        (c08, c10) = record.bluetooth(c08, c10);
-    }
-    core::ptr::write_volatile(0x2fc08u32 as *mut u32, c08);
-    core::ptr::write_volatile(0x2fc0cu32 as *mut u32, 0x80808080u32);
-    core::ptr::write_volatile(0x2fc10u32 as *mut u32, c10);
-    core::ptr::write_volatile(0x2fc14u32 as *mut u32, 0x80u32);
-    core::ptr::write_volatile(0x2fc18u32 as *mut u32, 0u32);
-    core::ptr::write_volatile(0x2fc1cu32 as *mut u32, 0u32);
-    core::ptr::write_volatile(0x2fc20u32 as *mut u32, 0x36555537u32);
-    core::ptr::write_volatile(0x2fc24u32 as *mut u32, 0x34041u32);
-    core::ptr::write_volatile(0x2fc28u32 as *mut u32, 0x5c000u32);
-    core::ptr::write_volatile(0x2fc98u32 as *mut u32, 0x2360236u32);
-    core::ptr::write_volatile(0x2fc9cu32 as *mut u32, 0x36360008u32);
-    core::ptr::write_volatile(0x2fca0u32 as *mut u32, 0x3636u32);
-    fm1_ble_rf_section(15);
+    write(0x2fc20, 0);
+    write(0x2fd80, 0xf0000);
+    write(0x2fd84, 0x1872_bf14);
+    write(0x2fd88, 0x1872_bf55);
+    write(0x2fd8c, 0x1872_bf00);
+    write(0x2fd90, 0);
+    write(0x2fd94, 0);
+    write(0x2fd80, 0xf0001);
+    write(0x2fc7c, read(0x2fc7c) | 1);
+    write(0x2fc48, 0xb9);
+    write(0x2fc00, 0xff_d144);
+    write(0x2fc04, 0x4e14_3cdf);
+
+    let (c08, c10) = rf.bluetooth(0x0310_0000, 0x8000_8080);
+    write(0x2fc08, c08);
+    write(0x2fc0c, 0x8080_8080);
+    write(0x2fc10, c10);
+    write(0x2fc14, 0x80);
+    write(0x2fc18, 0);
+    write(0x2fc1c, 0);
+    write(0x2fc20, 0x3655_5537);
+    write(0x2fc24, 0x34041);
+    write(0x2fc28, 0x5c000);
+    write(0x2fc98, 0x0236_0236);
+    write(0x2fc9c, 0x3636_0008);
+    write(0x2fca0, 0x3636);
+    rf.section(15);
 }
 
-unsafe fn fm1_ble_bb_init(radio: &mut Radio, base: u32, size: u32) {
+pub(super) unsafe fn rfs_le_ble(radio: &mut Radio, base: u32, size: u32) {
     use crate::registers::{read, write};
 
     let bb = &radio.baseband;
@@ -352,32 +313,6 @@ pub(super) unsafe fn fm1_ble_irqs_hold(hold: i32) {
 pub(super) unsafe fn fm1_ble_irq_attach(prio: u32) {
     fm1_irq_attach(FM1_IRQ_BLE_EVENT, &raw const isr_ble_event, prio);
     fm1_irq_attach(FM1_IRQ_BLE_RX, &raw const isr_ble_rx, prio);
-}
-
-static mut rfs: u8 = 0;
-
-pub(super) unsafe fn rfs_rf_up(
-    clock: &mut crate::bluetooth::RfClock,
-    x106: *const u8,
-    x107: *const u8,
-    x108: *const u8,
-    x187: *const u8,
-) -> i32 {
-    if rfs & RFS_RF != 0 {
-        return 0;
-    }
-    fm1_ble_rf_init(clock, x106, x107, x108, x187);
-    rfs |= RFS_RF;
-    1
-}
-
-pub(super) unsafe fn rfs_le_ble(radio: &mut Radio, base: u32, size: u32) {
-    // SAFETY: CPU0 holds the only radio during startup and the DMA
-    // window covers the driver's reserved baseband storage.
-    unsafe {
-        fm1_ble_bb_init(radio, base, size);
-        rfs |= RFS_LE_BLE;
-    }
 }
 
 #[cfg(test)]
