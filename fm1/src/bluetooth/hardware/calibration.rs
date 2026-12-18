@@ -3,6 +3,9 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
+mod record;
+pub(super) use record::TrimRecord;
+
 use super::registers::{CYCLES_PER_US, delay_us, elapsed_us};
 use super::rf::{fm1_bbp, fm1_bbp_win_rd, fm1_bbp_win_wr, fm1_ble_rf_stat};
 use super::tables::ble_rf_fields;
@@ -62,28 +65,6 @@ unsafe fn fm1_rfc_rmw(a: u32, mask: u32, v: u32) {
 
 unsafe fn fm1_rfc_bit(a: u32, bit: u32, on: u32) {
     fm1_rfc_rmw(a, 1u32 << bit, (on & 1u32) << bit);
-}
-
-unsafe fn fm1_rfc_u32(p: *const u8) -> u32 {
-    return (*p as i32 | (*p.offset(1) as i32) << 8) as u32
-        | (*p.offset(2) as u32) << 16
-        | (*p.offset(3) as u32) << 24;
-}
-
-unsafe fn fm1_rfc_put32(p: *mut u8, v: u32) {
-    *p = v as u8;
-    *p.offset(1) = (v >> 8) as u8;
-    *p.offset(2) = (v >> 16) as u8;
-    *p.offset(3) = (v >> 24) as u8;
-}
-
-fn fm1_rfc_sext10(mut v: u32) -> i32 {
-    v = v & 0x3ffu32;
-    return if v & 0x200u32 != 0 {
-        v as i32 - 0x400i32
-    } else {
-        v as i32
-    };
 }
 
 unsafe fn fm1_rfc_get(sel: u32) -> u32 {
@@ -811,94 +792,7 @@ unsafe fn fm1_rfc_rxdc_tune(c: *mut fm1_rf_cal) -> i32 {
     return FM1_RF_CAL_OK;
 }
 
-unsafe fn fm1_rfc_crc16(p: *const u8, n: u32) -> u32 {
-    let mut crc: u32 = 0;
-    let mut i: u32 = 0;
-    let mut b: u32 = 0;
-    i = 0;
-    while i < n {
-        crc ^= (*p.offset(i as isize) as u32) << 8;
-        b = 0;
-        while b < 8 {
-            crc = if crc & 0x8000u32 != 0 {
-                (crc << 1 ^ 0x1021u32) & 0xffffu32
-            } else {
-                crc << 1 & 0xffffu32
-            };
-            b = b.wrapping_add(1);
-        }
-        i = i.wrapping_add(1);
-    }
-    return crc;
-}
-
-unsafe fn fm1_rfc_record(c: *const fm1_rf_cal, x187: *mut u8) {
-    let mut k: u32 = 0;
-    let mut r: u32 = 0;
-    let mut mag: u32 = 0;
-    k = 0;
-    while k < 68 {
-        *x187.offset(k as isize) = 0;
-        k = k.wrapping_add(1);
-    }
-    k = 0;
-    while k < 6 {
-        r = (*c).tx[k as usize] as u32 & 0x3ffu32;
-        fm1_rfc_put32(
-            x187.offset(4u32.wrapping_mul(k) as isize),
-            if k == FM1_RFC_TX_IG || k == FM1_RFC_TX_QG {
-                r
-            } else {
-                fm1_rfc_sext10(r) as u32
-            },
-        );
-        k = k.wrapping_add(1);
-    }
-    *x187.offset(24) = (core::ptr::read_volatile(0x1191cusize as *mut u32) >> 8 & 0x7fu32) as u8;
-    *x187.offset(25) = (core::ptr::read_volatile(0x11920usize as *mut u32) & 0x7fu32) as u8;
-    *x187.offset(26) = 255;
-    *x187.offset(27) = 255;
-    r = core::ptr::read_volatile(0x11908usize as *mut u32);
-    mag = r >> 7 & 0x1ffu32;
-    fm1_rfc_put32(
-        x187.offset(32),
-        if r & 1u32 << 16 != 0 {
-            mag
-        } else {
-            0u32.wrapping_sub(mag)
-        },
-    );
-    mag = r >> 17 & 0x1ffu32;
-    fm1_rfc_put32(
-        x187.offset(36),
-        if r & 1u32 << 26 != 0 {
-            mag
-        } else {
-            0u32.wrapping_sub(mag)
-        },
-    );
-    fm1_rfc_put32(
-        x187.offset(40),
-        core::ptr::read_volatile(0x1195cusize as *mut u32),
-    );
-    fm1_rfc_put32(
-        x187.offset(44),
-        core::ptr::read_volatile(0x11960usize as *mut u32),
-    );
-    k = 0;
-    while k < 8 {
-        *x187.offset(48u32.wrapping_add(2u32.wrapping_mul(k)) as isize) =
-            (*c).rx_dc[(k >> 1) as usize][(k & 1u32) as usize] as u8;
-        *x187.offset(49u32.wrapping_add(2u32.wrapping_mul(k)) as isize) =
-            ((*c).rx_dc[(k >> 1) as usize][(k & 1u32) as usize] as i32 >> 8) as u8;
-        k = k.wrapping_add(1);
-    }
-    r = fm1_rfc_crc16(x187 as *const u8, 64);
-    *x187.offset(64) = r as u8;
-    *x187.offset(65) = (r >> 8) as u8;
-}
-
-unsafe fn fm1_rf_cal_trim(c: *mut fm1_rf_cal, x187: *mut u8) -> i32 {
+unsafe fn fm1_rf_cal_trim(c: *mut fm1_rf_cal, record: &mut TrimRecord) -> i32 {
     let t0: u32 = cycles();
     let mut t: u32 = 0;
     let bbp0: u32 = fm1_ble_rf_stat.bbp_timeouts;
@@ -948,105 +842,17 @@ unsafe fn fm1_rf_cal_trim(c: *mut fm1_rf_cal, x187: *mut u8) -> i32 {
     fm1_rfc_hp_open();
     fm1_rfc_en_set(3);
     fm1_rfc_cal_att(0);
-    fm1_rfc_record(c, x187);
+    // SAFETY: CPU0 owns the completed measurements until startup returns.
+    // The record has separate storage and borrows the inputs only for packing.
+    let measurements = unsafe { &*c };
+    record.pack(
+        &measurements.tx,
+        &measurements.rx_dc,
+        crate::registers::read,
+    );
     (*c).bbp_timeouts = fm1_ble_rf_stat.bbp_timeouts.wrapping_sub(bbp0);
     (*c).us_total = elapsed_us(t0);
     return (*c).err;
-}
-
-fn fm1_rfc_anl_field(mut v: u32, shift: u32, sbit: u32, dc: i32) -> u32 {
-    let d: i16 = dc as i16;
-    v = v & !(0x1ffu32 << shift);
-    if d as i32 >= 0 {
-        return v | (d as u32 & 0x1ffu32) << shift | 1u32 << sbit;
-    }
-    return (v | (-(d as i32) as u32 & 0x1ffu32) << shift) & !(1u32 << sbit);
-}
-
-pub(super) unsafe fn fm1_rf_cal_reg(addr: u32, mut v: u32, x187: *const u8) -> u32 {
-    let bw2: u32 = *x187.offset(42) as u32;
-    match addr {
-        71964 => {
-            return v & !(0x7fu32 << 8) | (*x187.offset(24) as u32 & 0x7fu32) << 8;
-        }
-        71968 => {
-            return v & !(0x7fu32 | 0xffu32 << 10) | *x187.offset(25) as u32 & 0x7fu32 | bw2 << 10;
-        }
-        71952 => {
-            return v & !(0xffu32 << 14) | bw2 << 14;
-        }
-        71944 => {
-            v = fm1_rfc_anl_field(v, 7, 16, fm1_rfc_u32(x187.offset(32)) as i32);
-            return fm1_rfc_anl_field(v, 17, 26, fm1_rfc_u32(x187.offset(36)) as i32);
-        }
-        72028 => return fm1_rfc_u32(x187.offset(40)),
-        72032 => return fm1_rfc_u32(x187.offset(44)),
-        _ => return v,
-    };
-}
-
-pub(super) unsafe fn fm1_rf_cal_win(w: u32, entry: u32, mut v: u32, x187: *const u8) -> u32 {
-    let mut k: u32 = 0;
-    if w == 2 {
-        if entry >= 0x4 && entry <= 0x9 {
-            return fm1_rfc_u32(x187.offset(4u32.wrapping_mul(entry.wrapping_sub(4)) as isize))
-                >> 2
-                & 0xffu32;
-        }
-        if entry == 0x61 {
-            v = 0;
-            k = 0;
-            while k < 4 {
-                v = v
-                    | ((fm1_rfc_u32(x187.offset(4u32.wrapping_mul(k) as isize)) & 3u32)
-                        << 2u32.wrapping_mul(k));
-                k = k.wrapping_add(1);
-            }
-            return v;
-        }
-        if entry == 0x62 {
-            return v & !0xfu32
-                | fm1_rfc_u32(x187.offset(16)) & 3u32
-                | (fm1_rfc_u32(x187.offset(20)) & 3u32) << 2;
-        }
-    } else if w == 3 {
-        if entry == 0x9 {
-            return *x187.offset(26) as u32;
-        }
-        if entry == 0xb {
-            return *x187.offset(27) as u32;
-        }
-        if entry == 0xa {
-            return *x187.offset(28) as u32;
-        }
-        if entry == 0xc {
-            return *x187.offset(29) as u32;
-        }
-    }
-    return v;
-}
-
-unsafe fn fm1_rf_cal_rfd_w0(entry: u32, w0: u32, x187: *const u8) -> u32 {
-    let mut g: u32 = 0;
-    let mut i: u32 = 0;
-    let mut q: u32 = 0;
-    if entry < 128 || entry > 223 {
-        return w0;
-    }
-    g = if entry < 133 {
-        0u32
-    } else if entry < 180 {
-        1u32
-    } else if entry < 186 {
-        2u32
-    } else {
-        3u32
-    };
-    i = *x187.offset(48u32.wrapping_add(4u32.wrapping_mul(g)) as isize) as u32
-        | (*x187.offset(49u32.wrapping_add(4u32.wrapping_mul(g)) as isize) as u32) << 8;
-    q = *x187.offset(50u32.wrapping_add(4u32.wrapping_mul(g)) as isize) as u32
-        | (*x187.offset(51u32.wrapping_add(4u32.wrapping_mul(g)) as isize) as u32) << 8;
-    return w0 & 0xfffu32 | (i & 0x3ffu32) << 12 | q << 22;
 }
 
 unsafe fn fm1_rf_cal_rfd_w1(c: *const fm1_rf_cal, entry: u32, w1: u32) -> u32 {
@@ -1054,23 +860,6 @@ unsafe fn fm1_rf_cal_rfd_w1(c: *const fm1_rf_cal, entry: u32, w1: u32) -> u32 {
         return w1;
     }
     return w1 & !(0x7fu32 << 9) | fm1_rf_cal_bank(c, w1 >> 21 & 0xffu32) << 9;
-}
-
-pub(super) unsafe fn fm1_rf_cal_bt_trims(x187: *const u8, w2fc08: *mut u32, w2fc10: *mut u32) {
-    let k1: u32 = fm1_rfc_u32(x187) >> 3 & 0xffu32;
-    let k2: u32 = fm1_rfc_u32(x187.offset(8)) >> 3 & 0xffu32;
-    let k3: i32 = (fm1_rfc_u32(x187.offset(4)) as i32 + fm1_rfc_u32(x187.offset(12)) as i32) / 8i32;
-    let ofsi: i32 = fm1_rfc_u32(x187.offset(16)) as i32 / 4i32;
-    let ofsq: i32 = fm1_rfc_u32(x187.offset(20)) as i32 / 4i32;
-    let mut v: u32 = *w2fc10;
-    v = v & !0xffu32 | k1;
-    v = v & !0xff00u32 | k2 << 8;
-    v = v & !0xff0000u32 | (0u32.wrapping_sub(k3 as u32 & 0xffu32) & 0xffu32) << 16;
-    *w2fc10 = v;
-    v = *w2fc08;
-    v = v & !0x3ffu32 | ofsi as u32 & 0x3ffu32;
-    v = v & !(0x3ffu32 << 10) | (ofsq as u32 & 0x3ffu32) << 10;
-    *w2fc08 = v;
 }
 
 pub(super) static mut fm1_rf_cal_on: u8 = 0;
@@ -1100,8 +889,6 @@ pub(super) static mut fm1_rfc: fm1_rf_cal = fm1_rf_cal {
     err: 0,
 };
 
-pub(super) static mut fm1_rfc_x187: [u8; 68] = [0; 68];
-
 pub(super) static mut fm1_rfc_trimmed: u8 = 0;
 
 pub(super) static mut fm1_rfc_scanned: u8 = 0;
@@ -1110,36 +897,29 @@ pub(super) static mut fm1_rfc_scan_rc: i32 = 0;
 
 pub(super) static mut fm1_rfc_trim_rc: i32 = 0;
 
-pub(super) unsafe fn fm1_rfc_is187(trim: *const u8, nt: u32) -> i32 {
-    let mut i: u32 = 0;
-    i = 0;
-    while i < nt {
-        if ble_rf_fields[4u32.wrapping_mul(*trim.offset(i as isize) as u32) as usize] as u32 & 3u32
-            == 3
-        {
-            return 1;
-        }
-        i = i.wrapping_add(1);
-    }
-    return 0;
+pub(super) fn fm1_rfc_is187(trim: &[u8]) -> bool {
+    // The interpreter accepts only indices into the 52 four-byte fields.
+    // The first byte's low two bits choose the trim record (3 selects 187).
+    trim.iter()
+        .any(|&field| ble_rf_fields[4 * usize::from(field)] & 3 == 3)
 }
 
-pub(super) unsafe fn fm1_rfc_before_187() {
+pub(super) unsafe fn fm1_rfc_before_187(record: &mut TrimRecord) {
     if fm1_rf_cal_on != 0 && fm1_rfc_trimmed == 0 {
         fm1_rfc_trimmed = 1;
-        fm1_rfc_trim_rc = fm1_rf_cal_trim(&raw mut fm1_rfc, &raw mut fm1_rfc_x187 as *mut u8);
+        fm1_rfc_trim_rc = fm1_rf_cal_trim(&raw mut fm1_rfc, record);
     }
 }
 
-pub(super) unsafe fn fm1_rfc_lut(entry: u32, cmd: u32, w: u32) -> u32 {
+pub(super) unsafe fn fm1_rfc_lut(record: &TrimRecord, entry: u32, cmd: u32, w: u32) -> u32 {
     if fm1_rf_cal_on == 0 {
         return w;
     }
     if cmd == 0xd && entry < 128 && fm1_rfc_scanned != 0 {
         return fm1_rf_cal_rfd_w1(&raw mut fm1_rfc, entry, w);
     }
-    if cmd == 0xe && entry >= 128 && entry < 224 && fm1_rfc_trimmed != 0 {
-        return fm1_rf_cal_rfd_w0(entry, w, &raw mut fm1_rfc_x187 as *const u8);
+    if cmd == 0xe && fm1_rfc_trimmed != 0 {
+        return record.lut(entry, w);
     }
     return w;
 }

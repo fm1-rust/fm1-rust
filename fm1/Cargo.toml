@@ -15,6 +15,7 @@ embedded-hal-nb = "1"
 wl82-pac.workspace = true
 
 # optional dependencies
+crc = { version = "3.3", default-features = false, optional = true }
 critical-section = { version = "1", optional = true }
 embedded-graphics = { version = "0.8.2", optional = true }
 embedded-hal-async = { version = "1", optional = true }
@@ -34,7 +35,7 @@ static_cell = "2.1.1"
 async-display = ["dep:critical-section", "dep:embedded-hal-async"]
 async-usb = ["dep:critical-section", "dep:embedded-hal-async"]
 audio = []
-bluetooth = []
+bluetooth = ["dep:crc"]
 cpu1-probe = []
 cpu1-stack-test = ["cpu1-probe", "embedded-graphics", "dep:heapless"]
 flash-storage = []

@@ -4,9 +4,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use super::calibration::{
-    fm1_rf_cal_on, fm1_rf_cal_reg, fm1_rf_cal_scan, fm1_rf_cal_win, fm1_rfc, fm1_rfc_before_187,
-    fm1_rfc_cal_att, fm1_rfc_is187, fm1_rfc_lut, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trimmed,
-    fm1_rfc_x187,
+    TrimRecord, fm1_rf_cal_on, fm1_rf_cal_scan, fm1_rfc, fm1_rfc_before_187, fm1_rfc_cal_att,
+    fm1_rfc_is187, fm1_rfc_lut, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trimmed,
 };
 use super::registers::delay_us;
 use super::tables::{ble_rf_addr, ble_rf_fields, ble_rf_prog};
@@ -393,7 +392,7 @@ unsafe fn fm1_ble_rf_tick() {
     );
 }
 
-unsafe fn fm1_ble_rf_lut2(p: *const u8) -> u32 {
+unsafe fn fm1_ble_rf_lut2(p: *const u8, record: &TrimRecord) -> u32 {
     let n: u32 = (*p.offset(4) as u32).wrapping_add(1);
     let na: u32 = *p.offset(5) as u32;
     let mut wa: u32 = 0;
@@ -414,6 +413,7 @@ unsafe fn fm1_ble_rf_lut2(p: *const u8) -> u32 {
             (*p.offset(3) as u32).wrapping_add(i),
             *p.offset(1) as u32,
             fm1_rfc_lut(
+                record,
                 (*p.offset(3) as u32).wrapping_add(i),
                 *p.offset(1) as u32,
                 wa,
@@ -428,6 +428,7 @@ unsafe fn fm1_ble_rf_lut2(p: *const u8) -> u32 {
             (*p.offset(3) as u32).wrapping_add(i),
             *p.offset(2) as u32,
             fm1_rfc_lut(
+                record,
                 (*p.offset(3) as u32).wrapping_add(i),
                 *p.offset(2) as u32,
                 wb,
@@ -466,7 +467,13 @@ unsafe fn fm1_ble_rf_wwg(p: *const u8) -> u32 {
     return v.offset_from(p) as u32;
 }
 
-unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i32) {
+unsafe fn fm1_ble_rf_exec(
+    mut pc: u32,
+    end: u32,
+    rec: *const *const u8,
+    depth: i32,
+    record: &mut TrimRecord,
+) {
     let p: *const u8 = &raw const ble_rf_prog as *const u8;
     let mut trim: [u8; 8] = [0; 8];
     let mut rmw: u8 = 0;
@@ -487,8 +494,8 @@ unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i
                 v = v & !(1u32 << 14)
                     | core::ptr::read_volatile(a as usize as *mut u32) & 1u32 << 14;
             }
-            if fm1_rf_cal_on != 0 && fm1_rfc_is187(&raw mut trim as *mut u8, nt as u32) != 0 {
-                fm1_rfc_before_187();
+            if fm1_rf_cal_on != 0 && fm1_rfc_is187(&trim[..usize::from(nt)]) {
+                fm1_rfc_before_187(record);
                 i = 0;
                 while i < nt as u32 {
                     if ble_rf_fields[4u32.wrapping_mul(trim[i as usize] as u32) as usize] as u32
@@ -499,7 +506,7 @@ unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i
                     }
                     i = i.wrapping_add(1);
                 }
-                v = fm1_rf_cal_reg(a, v, &raw mut fm1_rfc_x187 as *const u8);
+                v = record.register(a, v);
             } else {
                 i = 0;
                 while i < nt as u32 {
@@ -523,8 +530,8 @@ unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i
             } else {
                 *p.offset(pc.wrapping_add(2) as isize) as u32
             };
-            if fm1_rf_cal_on != 0 && fm1_rfc_is187(&raw mut trim as *mut u8, nt as u32) != 0 {
-                fm1_rfc_before_187();
+            if fm1_rf_cal_on != 0 && fm1_rfc_is187(&trim[..usize::from(nt)]) {
+                fm1_rfc_before_187(record);
                 i = 0;
                 while i < nt as u32 {
                     if ble_rf_fields[4u32.wrapping_mul(trim[i as usize] as u32) as usize] as u32
@@ -535,12 +542,7 @@ unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i
                     }
                     i = i.wrapping_add(1);
                 }
-                v = fm1_rf_cal_win(
-                    op & 3u32,
-                    *p.offset(pc.wrapping_add(1) as isize) as u32,
-                    v,
-                    &raw mut fm1_rfc_x187 as *const u8,
-                );
+                v = record.window(op & 3u32, *p.offset(pc.wrapping_add(1) as isize) as u32, v);
             } else {
                 i = 0;
                 while i < nt as u32 {
@@ -573,6 +575,7 @@ unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i
                     (*p.offset(pc.wrapping_add(2) as isize) as u32).wrapping_add(i),
                     *p.offset(pc.wrapping_add(1) as isize) as u32,
                     fm1_rfc_lut(
+                        record,
                         (*p.offset(pc.wrapping_add(2) as isize) as u32).wrapping_add(i),
                         *p.offset(pc.wrapping_add(1) as isize) as u32,
                         fm1_rf_u32(
@@ -619,7 +622,7 @@ unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i
             n = (*p.offset(pc.wrapping_add(3) as isize) as i32
                 | (*p.offset(pc.wrapping_add(4) as isize) as i32) << 8) as u32;
             if depth == 0 && a.wrapping_add(n) <= size_of::<[u8; 5795]>() as u32 {
-                fm1_ble_rf_exec(a, a.wrapping_add(n), rec, 1);
+                fm1_ble_rf_exec(a, a.wrapping_add(n), rec, 1, record);
             } else {
                 fm1_ble_rf_stat.bad_op = op as u8;
             }
@@ -631,7 +634,7 @@ unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i
             );
             pc = pc.wrapping_add(3);
         } else if op == 0x91 {
-            pc = pc.wrapping_add(fm1_ble_rf_lut2(p.offset(pc as isize)));
+            pc = pc.wrapping_add(fm1_ble_rf_lut2(p.offset(pc as isize), record));
         } else if op == 0x92 {
             pc = pc.wrapping_add(fm1_ble_rf_wwg(p.offset(pc as isize)));
             rmw = 0;
@@ -658,6 +661,7 @@ pub(super) unsafe fn fm1_ble_rf_run(
     x107: *const u8,
     x108: *const u8,
     x187: *const u8,
+    record: &mut TrimRecord,
 ) {
     let rec: [*const u8; 4] = [x106, x107, x108, x187];
     fm1_ble_rf_exec(
@@ -665,6 +669,7 @@ pub(super) unsafe fn fm1_ble_rf_run(
         size_of::<[u8; 5795]>() as u32,
         &raw const rec as *const *const u8,
         0,
+        record,
     );
     if fm1_rf_cal_on != 0 && fm1_rfc_trimmed != 0 {
         fm1_rfc_cal_att(0);

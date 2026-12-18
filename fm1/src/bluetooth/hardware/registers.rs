@@ -4,7 +4,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use super::baseband::{ble_pll_storage, ble_pll_storage_Inner};
-use super::calibration::{fm1_rf_cal_bt_trims, fm1_rf_cal_on, fm1_rfc_trimmed, fm1_rfc_x187};
+use super::calibration::{TrimRecord, fm1_rf_cal_on, fm1_rfc_trimmed};
 use super::rf::{fm1_ble_rf_run, fm1_ble_rf_section};
 use super::tables::ble_rf_agc;
 use super::{Radio, isr_ble_event, isr_ble_rx, sync_peripherals};
@@ -198,7 +198,13 @@ unsafe fn fm1_ble_rf_init(
     x187: *const u8,
 ) {
     let mut i: u32 = 0;
-    fm1_ble_rf_run(x106, x107, x108, x187);
+    // Keep the measured record separate from the script's factory inputs
+    // and off the startup stack. Lend it only for this radio initialization.
+    static mut MEASURED: TrimRecord = TrimRecord::new();
+    // SAFETY: Startup owns the only radio, on CPU0 before CPU1 starts and
+    // with both radio vectors masked. No reference survives this call.
+    let record = unsafe { &mut *(&raw mut MEASURED) };
+    fm1_ble_rf_run(x106, x107, x108, x187, record);
     fm1_ble_rf_section(14);
     clock.select();
     delay_us(100);
@@ -280,11 +286,7 @@ unsafe fn fm1_ble_rf_init(
     let mut c08: u32 = 0x3100000;
     let mut c10: u32 = 0x80008080;
     if fm1_rf_cal_on != 0 && fm1_rfc_trimmed != 0 {
-        fm1_rf_cal_bt_trims(
-            &raw mut fm1_rfc_x187 as *const u8,
-            &raw mut c08,
-            &raw mut c10,
-        );
+        (c08, c10) = record.bluetooth(c08, c10);
     }
     core::ptr::write_volatile(0x2fc08u32 as *mut u32, c08);
     core::ptr::write_volatile(0x2fc0cu32 as *mut u32, 0x80808080u32);
