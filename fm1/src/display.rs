@@ -12,15 +12,14 @@ pub use asynchronous::{AsyncDisplay, on_spi1_interrupt};
 pub mod graphics;
 
 use crate::{
-    Token,
+    gpio::{ChipSelect, DataCommand, DisplayPins},
     registers::*,
     time::{cycles, wait_cycles},
 };
+use embedded_hal::digital::OutputPin;
 
 /// Width and height of the addressable panel area, in pixels.
 pub const SIZE: u16 = 240;
-const CS: u32 = 1 << 7;
-const DC: u32 = 1 << 8;
 const DONE: u32 = 1 << 15;
 const ACK: u32 = 1 << 14;
 const IRQ_ENABLE: u32 = 1 << 13;
@@ -49,7 +48,12 @@ pub enum SpiClock {
 /// Exclusive SPI1 and display pins before ST7789 initialization.
 #[derive(Debug)]
 pub struct DisplayPort {
-    _core: Token,
+    pins: DisplayPins,
+    port: Registers,
+}
+
+#[derive(Debug)]
+struct Registers {
     #[cfg(fm1)]
     spi: wl82_pac::Spi1,
 }
@@ -63,7 +67,9 @@ pub struct Display {
 
 #[derive(Debug)]
 struct Spi1 {
-    port: DisplayPort,
+    port: Registers,
+    cs: ChipSelect,
+    dc: DataCommand,
     failed: bool,
     pending_since: Option<u32>,
 }
@@ -77,15 +83,7 @@ pub enum Error {
     Timeout,
 }
 
-impl DisplayPort {
-    pub(crate) fn new(#[cfg(fm1)] spi: wl82_pac::Spi1) -> Self {
-        Self {
-            _core: Token::new(),
-            #[cfg(fm1)]
-            spi,
-        }
-    }
-
+impl Registers {
     // Keep control updates on the BSP's interrupt-masked read-modify-write
     // path. The SPI1 interrupt also clears IRQ_ENABLE in this register.
     fn con_addr(&self) -> usize {
@@ -120,6 +118,18 @@ impl DisplayPort {
             self.con_addr().wrapping_add(4)
         }
     }
+}
+
+impl DisplayPort {
+    pub(crate) fn new(pins: DisplayPins, #[cfg(fm1)] spi: wl82_pac::Spi1) -> Self {
+        Self {
+            pins,
+            port: Registers {
+                #[cfg(fm1)]
+                spi,
+            },
+        }
+    }
 
     /// Configure PC7–PC10 and wake the ST7789. Uses TIMER4 for reset delays.
     ///
@@ -152,14 +162,14 @@ impl DisplayPort {
 
     fn start_spi(self) -> Spi1 {
         set(0x51020, 0x10);
-        set(PC + OUT, CS);
-        clear(PC + OUT, DC | (1 << 9) | (1 << 10));
-        clear(PC + DIR, CS | DC | (1 << 9) | (1 << 10));
-        write(self.con_addr(), 0x4021);
-        write(self.baud_addr(), SpiClock::Div5 as u32);
+        let (cs, dc) = self.pins.configure();
+        write(self.port.con_addr(), 0x4021);
+        write(self.port.baud_addr(), SpiClock::Div5 as u32);
         wait_cycles(100 * 24_000);
         Spi1 {
-            port: self,
+            port: self.port,
+            cs,
+            dc,
             failed: false,
             pending_since: None,
         }
@@ -367,8 +377,8 @@ impl Spi1 {
     }
 
     fn begin(&mut self, data: bool, interrupt: bool) {
-        level(PC + OUT, DC, data);
-        clear(PC + OUT, CS);
+        let Ok(()) = self.dc.set_state(data.into());
+        let Ok(()) = self.cs.set_low();
         modify(
             self.port.con_addr(),
             IRQ_ENABLE,
@@ -383,13 +393,13 @@ impl Spi1 {
             }
             if expired {
                 clear(self.port.con_addr(), 1);
-                set(PC + OUT, CS);
+                let Ok(()) = self.cs.set_high();
                 self.failed = true;
                 return Err(Error::Timeout);
             }
         }
         set(self.port.con_addr(), ACK);
-        set(PC + OUT, CS);
+        let Ok(()) = self.cs.set_high();
         Ok(())
     }
     fn command(&mut self, command: u8) -> Result<(), Error> {

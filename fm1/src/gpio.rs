@@ -5,7 +5,7 @@
 use crate::{Token, registers::*};
 use core::{convert::Infallible, marker::PhantomData};
 use embedded_hal::digital::{ErrorType, OutputPin, PinState};
-use wl82_pac::{Pa, Periph, pa::RegisterBlock};
+use wl82_pac::{Pa, Pc, Periph, pa::RegisterBlock};
 
 // The bank and bit are part of the type. Only the board wiring below can
 // construct a pin. The token keeps access on CPU0 after splitting the PAC.
@@ -63,4 +63,49 @@ pub(crate) fn split_panel(#[cfg(fm1)] _port: Pa) -> (Data, Clock, Latch) {
         Data::MASK | Clock::MASK | Latch::MASK | BACKLIGHT,
     );
     (Data::new(), Clock::new(), Latch::new())
+}
+
+// The LCD and codec share port C. Split their wiring at board startup,
+// leaving the levels and directions untouched until each driver starts.
+pub(crate) struct PortC {
+    pub display: DisplayPins,
+    #[cfg(feature = "audio")]
+    pub audio: AudioPins,
+}
+
+impl PortC {
+    pub(crate) fn split(#[cfg(fm1)] _port: Pc) -> Self {
+        Self {
+            display: DisplayPins(Token::new()),
+            #[cfg(feature = "audio")]
+            audio: AudioPins(Token::new()),
+        }
+    }
+}
+
+// PC0, PC1, PC2, and PC6 switch to ALNK0 together.
+#[cfg(feature = "audio")]
+#[derive(Debug)]
+pub(crate) struct AudioPins(Token);
+
+#[derive(Debug)]
+pub(crate) struct DisplayPins(Token);
+
+pub(crate) type ChipSelect = Output<Pc, 7>;
+pub(crate) type DataCommand = Output<Pc, 8>;
+
+impl DisplayPins {
+    pub(crate) fn configure(self) -> (ChipSelect, DataCommand) {
+        // PC9 and PC10 carry SPI1 data and clock. Deassert CS before
+        // changing direction so the panel sees no partial command.
+        const BUS: u32 = (1 << 9) | (1 << 10);
+        let base = Pc::ptr().addr();
+        set(base.wrapping_add(OUT), ChipSelect::MASK);
+        clear(base.wrapping_add(OUT), DataCommand::MASK | BUS);
+        clear(
+            base.wrapping_add(DIR),
+            ChipSelect::MASK | DataCommand::MASK | BUS,
+        );
+        (ChipSelect::new(), DataCommand::new())
+    }
 }

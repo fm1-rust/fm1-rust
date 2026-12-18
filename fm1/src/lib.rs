@@ -114,6 +114,10 @@ impl Board {
             #[cfg(fm1)]
             peripherals.pa,
         );
+        let pc = gpio::PortC::split(
+            #[cfg(fm1)]
+            peripherals.pc,
+        );
         // Split the one PAC claim into board resources. Blocks still
         // accessed through the existing drivers remain reserved until reset.
         let timers = time::Timers::start(
@@ -126,7 +130,7 @@ impl Board {
         );
         Self {
             #[cfg(feature = "audio")]
-            audio: audio::AudioPort(Token::new()),
+            audio: audio::AudioPort(pc.audio),
             #[cfg(feature = "bluetooth")]
             bluetooth: bluetooth::BluetoothPort {
                 core: Token::new(),
@@ -138,6 +142,7 @@ impl Board {
             panel,
             timers,
             display: display::DisplayPort::new(
+                pc.display,
                 #[cfg(fm1)]
                 peripherals.spi1,
             ),

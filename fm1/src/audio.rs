@@ -11,7 +11,7 @@ mod timing;
 use timing::Observation;
 
 use crate::{
-    Token,
+    gpio::AudioPins,
     registers::{self, DIE, DIR, OUT, PC, csync},
     time::{cycles, wait_cycles},
 };
@@ -92,7 +92,7 @@ fn pin(mask: u32, high: bool) {
 
 /// ALNK0 and the four codec pins. Starts only on explicit request.
 #[derive(Debug)]
-pub struct AudioPort(pub(crate) Token);
+pub struct AudioPort(pub(crate) AudioPins);
 
 /// Conditions under which the stream cannot start.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -335,7 +335,9 @@ mod tests {
     use super::*;
     #[test]
     fn refuses_unknown_clocks_and_refills_only_the_free_half() {
-        let mut audio = AudioPort(Token::new());
+        // Display CS is inactive. Audio startup and shutdown must leave it high.
+        registers::write(PC + OUT, 1 << 7);
+        let mut audio = AudioPort(crate::gpio::PortC::split().audio);
         assert!(matches!(audio.start(), Err(StartError::Clock)));
         assert_eq!(read16(CON0), 0);
         registers::write(0x119a0, 0x4540_0203);
@@ -365,6 +367,7 @@ mod tests {
         drop(stream);
         assert_eq!(read16(CON0) & RUN, 0);
         assert_eq!(registers::read(PC + OUT) & DATA, 0);
+        assert_eq!(registers::read(PC + OUT) & 0x780, 1 << 7);
         // A shorter stream packs both halves consecutively into its SRAM.
         let mut short = audio.start_with_frames::<128>().expect("restart at 128");
         assert_eq!(read16(LEN), 256);
