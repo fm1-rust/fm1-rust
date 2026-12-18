@@ -13,7 +13,6 @@ categories = ["asynchronous", "embedded", "no-std"]
 critical-section = "1"
 fm1.workspace = true
 heapless = { version = "0.9", default-features = false }
-rtic-sync = { version = "1.6.1", default-features = false }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 critical-section = { version = "1", features = ["std"] }

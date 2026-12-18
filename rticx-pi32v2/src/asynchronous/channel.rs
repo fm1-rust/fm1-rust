@@ -9,7 +9,24 @@ use core::{
 };
 use critical_section::Mutex;
 use heapless::Deque;
-pub use rtic_sync::channel::{ReceiveError, TrySendError};
+
+/// Why the receiver could not take a message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiveError {
+    /// All senders have dropped and the receiver has drained the queue.
+    NoSender,
+    /// The queue is empty, but at least one sender is still live.
+    Empty,
+}
+
+/// A failed [`Sender::try_send`] returns the unsent message to the caller.
+#[derive(Debug, PartialEq)]
+pub enum TrySendError<T> {
+    /// The receiver has dropped.
+    NoReceiver(T),
+    /// The queue has no free slots.
+    Full(T),
+}
 
 /// Storage for up to `N` messages, shared by cloned senders and one receiver.
 pub struct Channel<T, const N: usize> {
