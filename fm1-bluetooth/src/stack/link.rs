@@ -398,11 +398,10 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
     pub(crate) fn advertise_with(&mut self, interval: u16) {
         // One bit per primary channel. Always use channels 37, 38, and 39.
         self.state.link.state = State::Advertising;
+        let link = &self.state.link;
         self.radio.adv_start(
-            &self.state.link.adv,
-            self.state.link.adv_len,
-            &self.state.link.sr,
-            self.state.link.sr_len,
+            &link.adv[..usize::from(link.adv_len)],
+            &link.sr[..usize::from(link.sr_len)],
             interval,
             7,
         );
@@ -517,10 +516,10 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         }
     }
 
-    pub(crate) fn transmit(&mut self, pdu: &mut [u8; 257]) -> u16 {
+    pub(crate) fn transmit<'a>(&mut self, pdu: &'a mut [u8; 257]) -> Option<&'a [u8]> {
         let link = &mut self.state.link;
         if link.state != State::Connected {
-            return 0;
+            return None;
         }
         let [header, length, payload @ ..] = pdu;
         let (llid, n) = if let Some(control) = link.control.pop() {
@@ -531,27 +530,20 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
             }
             payload[..control.len()].copy_from_slice(control);
             (3, control.len())
-        } else if !link.tx_paused
-            && let Some(fragment) = link.data.fragment(&mut payload[..usize::from(link.max_tx)])
-        {
-            fragment
+        } else if link.tx_paused {
+            return None;
         } else {
-            return 0;
+            link.data
+                .fragment(&mut payload[..usize::from(link.max_tx)])?
         };
 
         // The MD bit (bit 4) asks for another exchange in this event.
         // The length includes the four-byte MIC on an encrypted link.
         *header = llid | (u8::from(link.pending()) << 4);
         let length_with_mic = if link.enc_tx {
-            let Some(encrypted) = payload.get_mut(..n.saturating_add(4)) else {
-                return 0;
-            };
-            if !link
-                .session
-                .as_mut()
-                .is_some_and(|s| s.encrypt(*header, encrypted))
-            {
-                return 0;
+            let encrypted = payload.get_mut(..n.saturating_add(4))?;
+            if !link.session.as_mut()?.encrypt(*header, encrypted) {
+                return None;
             }
             encrypted.len()
         } else {
@@ -563,7 +555,8 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         if llid != 3 {
             link.data.handed(link.handed);
         }
-        2 + u16::from(*length)
+        let total = 2 + usize::from(*length);
+        Some(&pdu[..total])
     }
 
     pub(crate) fn tx_acked(&mut self) {
@@ -918,6 +911,25 @@ mod tests {
             link.finish_event(87, false, deadline + 1_000_002),
             Some(BLE_ERR_CONN_TIMEOUT)
         );
+    }
+
+    #[test]
+    fn paused_transmit_keeps_data_queued_and_returns_only_the_written_bytes() {
+        let mut peer = super::super::simulation::Peer::new();
+        let mut scratch = [0xff; 257];
+        assert_eq!(peer.stack().transmit(&mut scratch), None);
+        let link = &mut peer.state.controller.link;
+        link.state = State::Connected;
+        link.max_tx = 27;
+        assert!(link.send(4, &[7]));
+        link.tx_paused = true;
+        assert_eq!(peer.stack().transmit(&mut scratch), None);
+
+        peer.state.controller.link.tx_paused = false;
+        let packet = peer.stack().transmit(&mut scratch).expect("queued frame");
+        peer.stack().tx_acked();
+        assert_eq!(packet, &[2, 5, 1, 0, 4, 0, 7]);
+        assert_eq!(peer.stack().transmit(&mut scratch), None);
     }
 
     #[test]

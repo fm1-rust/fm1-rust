@@ -12,7 +12,7 @@ use super::{fm1_ble_compiler_barrier, restore_interrupts, save_interrupts};
 use crate::Token;
 #[cfg(fm1)]
 use crate::bluetooth::StartError;
-use crate::bluetooth::{Connection, ConnectionUpdate, Handler};
+use crate::bluetooth::{Connection, ConnectionUpdate, Handler, Scan};
 use core::{cell::RefCell, fmt};
 
 /// The CPU0 radio. Startup, interrupt callbacks, and [`Foreground::with`]
@@ -30,6 +30,55 @@ impl fmt::Debug for Radio {
     }
 }
 
+impl ble_hw_adv {
+    fn new(adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8) -> Self {
+        // Both PDUs include the two-byte header and six-byte address.
+        // Derive the lengths from the slices copied into driver storage.
+        let mut config = Self {
+            adv: [0; 39],
+            adv_len: legacy_len(adv),
+            scan_rsp: [0; 39],
+            scan_rsp_len: legacy_len(scan_rsp),
+            interval,
+            channels,
+        };
+        config.adv[..adv.len()].copy_from_slice(adv);
+        config.scan_rsp[..scan_rsp.len()].copy_from_slice(scan_rsp);
+        config
+    }
+}
+
+fn legacy_len(pdu: &[u8]) -> u8 {
+    assert!((8..=39).contains(&pdu.len()));
+    u8::try_from(pdu.len()).expect("legacy advertising PDU fits in 39 bytes")
+}
+
+#[test]
+fn advertising_copies_only_the_supplied_bytes_of_each_pdu() {
+    let mut adv = [0x55; 39];
+    adv[..2].copy_from_slice(&[0x40, 37]);
+    let response = [0x44, 6, 1, 2, 3, 4, 5, 0xc0];
+    adv[2..8].copy_from_slice(&response[2..]);
+    let config = ble_hw_adv::new(&adv, &response, 160, 7);
+    assert_eq!(config.adv_len, 39);
+    assert_eq!(config.adv, adv);
+    assert_eq!(config.scan_rsp_len, 8);
+    assert_eq!(config.scan_rsp[..8], response);
+    assert_eq!(config.scan_rsp[8..], [0; 31]);
+}
+
+#[test]
+#[should_panic]
+fn advertising_rejects_a_truncated_address() {
+    ble_hw_adv::new(&[0; 7], &[0; 8], 160, 7);
+}
+
+#[test]
+#[should_panic]
+fn advertising_rejects_an_oversized_scan_response() {
+    ble_hw_adv::new(&[0; 8], &[0; 40], 160, 7);
+}
+
 impl Radio {
     /// Read a monotonic microsecond counter that wraps at 2^32.
     #[must_use]
@@ -45,31 +94,14 @@ impl Radio {
 
     /// Start or refresh legacy advertising at an interval in units of 625 us.
     ///
-    /// Each length counts valid bytes from the start of the corresponding
-    /// buffer, including the two-byte header. Bits 0, 1, and 2 of `channels`
+    /// Each slice is a complete PDU including the two-byte header and
+    /// six-byte advertiser address. Bits 0, 1, and 2 of `channels`
     /// select primary advertising channels 37, 38, and 39, respectively.
     ///
     /// # Panics
     /// Panics if either length is outside 8 through 39 bytes.
-    pub fn adv_start(
-        &mut self,
-        adv: &[u8; 39],
-        adv_len: u8,
-        scan_rsp: &[u8; 39],
-        scan_rsp_len: u8,
-        interval: u16,
-        channels: u8,
-    ) {
-        // Both legacy PDUs include a two-byte header and six-byte address.
-        assert!((8..=39).contains(&adv_len) && (8..=39).contains(&scan_rsp_len));
-        let config = ble_hw_adv {
-            adv: *adv,
-            adv_len,
-            scan_rsp: *scan_rsp,
-            scan_rsp_len,
-            interval,
-            channels,
-        };
+    pub fn adv_start(&mut self, adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8) {
+        let config = ble_hw_adv::new(adv, scan_rsp, interval, channels);
         // SAFETY: The driver owns copies for later advertising events.
         unsafe { driver::ble_hw_adv_start(self, &config) }
     }
@@ -80,20 +112,19 @@ impl Radio {
         unsafe { driver::ble_hw_adv_stop(self) }
     }
 
-    /// Scan for `window` out of every `interval`, both in units of 625 us.
-    ///
-    /// When `active` is nonzero, send scan requests using address `own`.
-    /// A nonzero `own_rand` identifies a random address and zero a public one.
-    pub fn scan_start(
-        &mut self,
-        interval: u16,
-        window: u16,
-        active: u8,
-        own_rand: u8,
-        own: &[u8; 6],
-    ) {
+    /// Start listening for advertisements with the selected scan policy.
+    pub fn scan_start(&mut self, scan: Scan) {
         // SAFETY: The radio copies all six address bytes during setup.
-        unsafe { driver::ble_hw_scan_start(self, interval, window, active, own_rand, own) }
+        unsafe {
+            driver::ble_hw_scan_start(
+                self,
+                scan.interval,
+                scan.window,
+                u8::from(scan.active),
+                u8::from(scan.random),
+                &scan.address,
+            )
+        }
     }
 
     /// Stop scanning for advertisements.

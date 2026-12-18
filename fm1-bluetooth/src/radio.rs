@@ -1,6 +1,71 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Radio scheduling and application callbacks for the BLE stack.
 
+use crate::{EventPacket, Received};
+
+/// The built-in MIDI host resumes this role after a disconnect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Role {
+    /// Scan for a peripheral and initiate connections.
+    Central,
+    /// Advertise the BLE MIDI service and accept connections.
+    Peripheral,
+}
+
+/// Address from a scan report. A private address can change between scans.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Peer {
+    /// Device address, least significant octet first.
+    pub address: [u8; 6],
+    /// True for a random address, false for a public one.
+    pub random: bool,
+}
+
+/// LE Legacy Pairing policy for the lifetime of the radio.
+///
+/// A central keeps one bond in RAM. All policies allow open links. A device
+/// name does not authenticate the peer. Treat incoming data as untrusted
+/// and keep it separate from firmware update handlers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Pairing {
+    /// Use open links only.
+    #[default]
+    Disabled,
+    /// Allow pairing when requested by the peer or required for discovery.
+    OnRequest,
+    /// As a central, request encryption before discovery when both devices
+    /// support it. As a peripheral, behave like [`Self::OnRequest`].
+    Proactive,
+}
+
+/// State reported by the built-in MIDI host to its radio and queues.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkEvent {
+    /// No link or pending attempt. Resume the selected role unless stopped.
+    Idle,
+    /// Waiting for the selected peripheral to advertise.
+    Connecting,
+    /// A link is up, but MIDI notifications are disabled.
+    Connected,
+    /// MIDI notifications are enabled.
+    Ready,
+}
+
+/// Legacy scan timing and the local address used for scan requests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Scan {
+    /// Time between scan windows in units of 625 us.
+    pub interval: u16,
+    /// Time spent listening per interval in units of 625 us.
+    pub window: u16,
+    /// Send scan requests to retrieve scan responses.
+    pub active: bool,
+    /// Local address, least significant octet first.
+    pub address: [u8; 6],
+    /// True for a random address, false for a public one.
+    pub random: bool,
+}
+
 /// Link parameters from a legacy `CONNECT_IND` packet.
 ///
 /// Timing fields retain their on-air units so the radio can schedule
@@ -54,27 +119,26 @@ pub struct ConnectionUpdate {
 /// back into the stack. Copy any packet or parameters the radio needs after
 /// a call returns into storage owned by the driver.
 pub trait Radio {
-    /// Report the connection, MIDI subscription, and outbound initiation state.
-    fn link(&mut self, connected: bool, subscribed: bool, initiating: bool);
+    /// Report a change in connection or MIDI subscription state.
+    fn link(&mut self, event: LinkEvent);
 
-    /// Deliver one USB-MIDI event packed in little-endian byte order.
-    ///
-    /// `time_ms` is the event's timestamp and `last_ms` is the final timestamp
-    /// in the same BLE-MIDI packet. Both use the peer's clock modulo 8192 ms.
-    fn midi_in(&mut self, packet: u32, time_ms: u16, last_ms: u16);
+    /// Deliver one decoded USB-MIDI event with the peer's timestamps.
+    fn midi_in(&mut self, event: Received);
 
     /// Peek at the next outgoing USB-MIDI event and its local time in ms.
     ///
-    /// Pack a cable-zero [`crate::EventPacket`] with [`u32::from_le_bytes`].
-    /// Use CIN 5 for Tune Request. Keep the event at
-    /// the head of the queue until [`Self::midi_pop`] removes it.
-    fn midi_peek(&self) -> Option<(u32, u32)>;
+    /// Use cable zero for all events and CIN 5 for Tune Request. The encoder
+    /// takes the timestamp modulo 8192 ms. Keep the event at the head of the
+    /// queue until [`Self::midi_pop`] removes it.
+    fn midi_peek(&self) -> Option<(EventPacket, u32)>;
 
     /// Remove the event returned by [`Self::midi_peek`].
     fn midi_pop(&mut self);
 
-    /// Return whether the application currently permits pairing.
-    fn pairing_allowed(&self) -> bool;
+    /// Select the built-in MIDI host's pairing policy.
+    fn pairing(&self) -> Pairing {
+        Pairing::Disabled
+    }
 
     /// Read a monotonic microsecond counter that wraps at 2^32.
     fn time_us(&self) -> u32;
@@ -84,27 +148,16 @@ pub trait Radio {
 
     /// Start or refresh legacy advertising at an interval in units of 625 us.
     ///
-    /// Each length counts valid bytes from the start of the corresponding
-    /// buffer, including the two-byte header. Bits 0, 1, and 2 of `channels`
+    /// Each slice is a complete PDU including the two-byte header and
+    /// six-byte advertiser address. Bits 0, 1, and 2 of `channels`
     /// select primary advertising channels 37, 38, and 39, respectively.
-    fn adv_start(
-        &mut self,
-        adv: &[u8; 39],
-        adv_len: u8,
-        scan_rsp: &[u8; 39],
-        scan_rsp_len: u8,
-        interval: u16,
-        channels: u8,
-    );
+    fn adv_start(&mut self, adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8);
 
     /// Stop advertising and responding to scan requests.
     fn adv_stop(&mut self);
 
-    /// Scan for `window` out of every `interval`, both in units of 625 us.
-    ///
-    /// When `active` is nonzero, send scan requests using address `own`.
-    /// A nonzero `own_rand` identifies a random address and zero a public one.
-    fn scan_start(&mut self, interval: u16, window: u16, active: u8, own_rand: u8, own: &[u8; 6]);
+    /// Start listening for advertisements with the selected scan policy.
+    fn scan_start(&mut self, scan: Scan);
 
     /// Stop scanning for advertisements.
     fn scan_stop(&mut self);

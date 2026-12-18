@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Change the development Bluetooth radio API to take a `Scan` configuration
+  and complete advertising slices. `Handler::transmit` returns the packet
+  slice or `None` when there is nothing to send.
 - Use the shared TIMER4 timebase and an interrupt-masked clock selector
   for WL82 radio startup and timing.
 - Encode and apply the 68-byte WL82 calibration record in safe Rust.

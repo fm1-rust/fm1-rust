@@ -245,7 +245,7 @@ impl<R: crate::Radio> Host<R> for MidiHost {
     }
 
     fn encryption_allowed(&self, radio: &R) -> bool {
-        radio.pairing_allowed()
+        radio.pairing() != crate::Pairing::Disabled
     }
 
     fn key(&self, rand: &[u8; 8], ediv: u16) -> Option<[u8; 16]> {
@@ -348,8 +348,8 @@ mod tests {
         second.stack().ble_host_rx(&b, true);
         first.stack().ble_host_rx(&[100], false);
         second.stack().ble_host_rx(&[90], false);
-        assert_eq!(first.events(), [Event::Midi([9, 0x90, 60, 100], 1, 1)]);
-        assert_eq!(second.events(), [Event::Midi([9, 0x90, 64, 90], 2, 2)]);
+        assert_eq!(first.events(), [Event::midi([9, 0x90, 60, 100], 1)]);
+        assert_eq!(second.events(), [Event::midi([9, 0x90, 64, 90], 2)]);
     }
 
     #[test]

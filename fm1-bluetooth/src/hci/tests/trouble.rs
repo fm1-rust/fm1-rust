@@ -287,17 +287,18 @@ fn cancel_connect_exchange_mtu_and_reconnect() {
         assert!(client.as_mut().poll(&mut cx).is_pending());
         drive();
         let mut packet = [0; 257];
-        assert_eq!(radio.transmit(&mut packet), 8);
-        assert_eq!((packet[0] & 3, packet[2]), (3, 0x0c));
+        let version = radio.transmit(&mut packet).expect("LL_VERSION_IND");
+        assert_eq!(version.len(), 8);
+        assert_eq!((version[0] & 3, version[2]), (3, 0x0c));
         radio.tx_acked();
         drive();
         assert_eq!(completed.0.get(), 0);
 
         // The 251-byte host buffer includes the four-byte L2CAP header.
         // Expect one header, the ATT request opcode, and a 247-byte MTU.
-        assert_eq!(radio.transmit(&mut packet), 9);
-        assert_eq!(packet[0] & 3, 2);
-        assert_eq!(&packet[1..9], &[7, 3, 0, 4, 0, 2, 247, 0]);
+        let request = radio.transmit(&mut packet).expect("MTU request");
+        assert_eq!(request[0] & 3, 2);
+        assert_eq!(&request[1..], &[7, 3, 0, 4, 0, 2, 247, 0]);
         drive();
         assert_eq!(completed.0.get(), 0);
         radio.tx_acked();

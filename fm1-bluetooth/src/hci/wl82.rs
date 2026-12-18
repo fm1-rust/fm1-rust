@@ -88,7 +88,7 @@ impl hw::Handler for State {
         self.receive(&mut controller_io(radio), pdu, plaintext);
     }
 
-    fn transmit(&mut self, radio: &mut hw::Radio, pdu: &mut [u8; 257]) -> u16 {
+    fn transmit<'a>(&mut self, radio: &mut hw::Radio, pdu: &'a mut [u8; 257]) -> Option<&'a [u8]> {
         self.transmit(&mut controller_io(radio), pdu)
     }
 

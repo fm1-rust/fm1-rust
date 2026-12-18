@@ -91,22 +91,24 @@ impl ScanQueue {
 }
 
 impl super::Stack {
-    /// Take a pending scan report. Returns its length and raw signal strength.
-    pub fn report(&mut self, pdu: &mut [u8; 39]) -> Option<(usize, u16)> {
-        self.controller.scan.take(pdu)
+    /// Copy the next report into caller storage. Return only the received
+    /// bytes, including the two-byte header, and the raw signal strength.
+    pub fn report<'a>(&mut self, pdu: &'a mut [u8; 39]) -> Option<(&'a [u8], u16)> {
+        let (len, rssi) = self.controller.scan.take(pdu)?;
+        Some((&pdu[..len], rssi))
     }
 }
 
 impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
     pub(super) fn scan(&mut self) {
         self.state.link.state = State::Scanning;
-        self.radio.scan_start(
-            INTERVAL,
-            WINDOW,
-            1,
-            self.state.link.addr_rand,
-            &self.state.link.addr,
-        );
+        self.radio.scan_start(crate::Scan {
+            interval: INTERVAL,
+            window: WINDOW,
+            active: true,
+            address: self.state.link.addr,
+            random: self.state.link.addr_rand != 0,
+        });
     }
 
     pub(super) fn advertisement(&mut self, packet: &[u8], rssi: u16) {
@@ -167,14 +169,17 @@ mod tests {
 
         // A valid report outside a scan window is ignored.
         peer.stack().advertisement(&packet, 0);
-        peer.stack().start(&Peer::ADDR, true);
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
         peer.stack().advertisement(&[], 1);
         peer.stack().advertisement(&packet[..7], 2);
         peer.stack().advertisement(&[0; 40], 3);
         peer.stack().advertisement(&[1; 8], 4);
         assert_eq!(peer.state.report(&mut output), None);
         peer.stack().advertisement(&packet, 5);
-        assert_eq!(peer.state.report(&mut output), Some((39, 5)));
-        assert_eq!(output, packet);
+        assert_eq!(peer.state.report(&mut output), Some((&packet[..], 5)));
+        // A shorter report must not expose the previous report's trailing bytes.
+        let short = [0x40, 6, 0, 1, 2, 3, 4, 0xc0];
+        peer.stack().advertisement(&short, 6);
+        assert_eq!(peer.state.report(&mut output), Some((&short[..], 6)));
     }
 }

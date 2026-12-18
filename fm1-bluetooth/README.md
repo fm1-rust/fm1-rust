@@ -209,9 +209,27 @@ keystrokes.
 Set `default-features = false` on the `fm1-bluetooth` dependency to use the
 protocols without the BSP. Create the link state with `Stack::new()`.
 Call `stack.bind(&mut radio)` with a `Radio` implementation to obtain a
-`Session` that borrows both the stack and the radio. Call `start()` on
-the first session. Bind the same radio again to deliver later packets
-and connection events. The stack retains its state between sessions.
+`Session` that borrows both the stack and the radio. Start the first
+session with `session.start(&address, Role::Central)` to scan or
+`Role::Peripheral` to advertise. Bind the same radio again to deliver
+later packets and connection events. The stack retains its state between
+sessions.
+
+For a central, use `stack.report(&mut scratch)` to take a received PDU
+and its raw signal strength. Pass the selected `Peer` to
+`session.connect(peer)`. Implement `Radio::pairing` to choose the
+pairing policy. The default is `Pairing::Disabled`. Read
+`stack.encryption()` for an `Encryption` snapshot and `stack.failure()`
+for an optional `(CentralFailure, reason)` pair. The failure discriminants
+retain their diagnostic numbers.
+
+Radio implementations receive a `Scan` configuration, complete advertising
+and scan response slices, and one `LinkEvent` per link update. Deliver
+`Received` values to the application and provide outgoing `EventPacket`
+values with their local timestamps. For both `Session::transmit` and the
+BSP's `Handler::transmit`, `Some(packet)` contains just the bytes to send,
+including the header. `None` leaves the transmit slot empty. Retain each
+packet for retransmission until the peer acknowledges it.
 
 Internally, the controller manages scanning, initiating, link control,
 and packet encryption. It passes plaintext fragments to the built-in

@@ -335,13 +335,10 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     pub(super) fn ble_att_midi_packet(&mut self, value: &[u8]) {
-        self.state.att.dec.decode(value, |event| {
-            self.radio.midi_in(
-                u32::from_le_bytes(event.packet),
-                event.timestamp_ms,
-                event.last_timestamp_ms,
-            );
-        });
+        self.state
+            .att
+            .dec
+            .decode(value, |event| self.radio.midi_in(event));
     }
 
     fn att_write(&mut self, handle: u16, value: &[u8]) -> Result<(), u8> {
@@ -442,8 +439,8 @@ impl<R: crate::Radio> super::Session<'_, R> {
             // Reserve the first three bytes for the opcode and little-endian handle.
             let buf = &mut self.state.att.buf;
             let mut packet = self.state.att.enc.begin(&mut buf[3..usize::from(mtu)]);
-            while let Some((event, time)) = self.radio.midi_peek() {
-                if packet.add(event.to_le_bytes(), time) == Encode::Deferred {
+            while let Some((event, timestamp_ms)) = self.radio.midi_peek() {
+                if packet.add(event, timestamp_ms) == Encode::Deferred {
                     break;
                 }
                 self.radio.midi_pop();
@@ -474,7 +471,7 @@ mod tests {
     }
 
     fn connect_at_interval(peer: &mut Peer, interval: u8) {
-        peer.stack().start(&Peer::ADDR, false);
+        peer.stack().start(&Peer::ADDR, crate::Role::Peripheral);
         let link = &peer.state.controller.link;
         assert_eq!(link.state, State::Advertising);
         // The advertisement lists the 128-bit MIDI service in wire order.
@@ -493,7 +490,7 @@ mod tests {
             0x34, 0x12, 2, 0, 0, interval, 0, 0, 0, 72, 0, 255, 255, 255, 255, 31, 7,
         ];
         assert!(peer.stack().connection_request(&request));
-        assert_eq!(peer.events(), [Event::Link(1, 0, 0)]);
+        assert_eq!(peer.events(), [Event::Link(crate::LinkEvent::Connected)]);
     }
 
     #[test]
@@ -509,7 +506,7 @@ mod tests {
         assert!(peer.events().is_empty());
         peer.rx(&tail);
         peer.rx(&tail);
-        assert_eq!(peer.events(), [Event::Midi([9, 0x90, 60, 100], 1, 1)]);
+        assert_eq!(peer.events(), [Event::midi([9, 0x90, 60, 100], 1)]);
     }
 
     #[test]
@@ -566,15 +563,20 @@ mod tests {
         assert_eq!(
             peer.events(),
             [
-                Event::Midi([11, 0xb0, 7, 64], 8191, 0),
-                Event::Midi([11, 0xb0, 7, 127], 0, 0)
+                Event::Midi(crate::Received {
+                    packet: [11, 0xb0, 7, 64],
+                    timestamp_ms: 8191,
+                    last_timestamp_ms: 0,
+                }),
+                Event::midi([11, 0xb0, 7, 127], 0)
             ]
         );
 
         // Enable notifications through the client configuration at handle 15.
         peer.rx(&[2, 9, 5, 0, 4, 0, 0x12, 15, 0, 1, 0]);
-        assert_eq!(peer.events(), [Event::Link(1, 1, 0)]);
-        peer.send([9, 0x90, 60, 100], 8191);
+        assert_eq!(peer.events(), [Event::Link(crate::LinkEvent::Ready)]);
+        // Only the low 13 bits of the local millisecond clock go on the wire.
+        peer.send([9, 0x90, 60, 100], u32::MAX);
         peer.stack().ble_att_event();
 
         // The write response sets the link's More Data bit because the MIDI
@@ -587,7 +589,7 @@ mod tests {
 
         peer.rx(&[3, 2, 2, 0x13]);
         peer.stack().event_end(0, true);
-        assert_eq!(peer.events(), [Event::Link(0, 0, 0)]);
+        assert_eq!(peer.events(), [Event::Link(crate::LinkEvent::Idle)]);
         assert_eq!(peer.state.controller.link.state, State::Advertising);
     }
 

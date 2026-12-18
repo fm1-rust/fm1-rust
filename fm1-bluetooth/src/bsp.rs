@@ -1,6 +1,6 @@
 //! BLE MIDI endpoints for the FM-1 board's WL82 radio.
 
-use crate::{EventPacket, PairingStage, Received};
+use crate::{Encryption, EventPacket, Pairing, Received, Role};
 use fm1::bluetooth::BluetoothPort;
 pub use fm1::bluetooth::StartError;
 
@@ -8,27 +8,10 @@ mod central;
 mod device;
 mod queues;
 
-pub use central::{Failure, MidiCentral, Peer, Report};
+pub use central::{Failure, MidiCentral, Report};
 #[cfg(feature = "hci")]
 pub(crate) use device::controller_io;
 use queues::Queues;
-
-/// LE Legacy Pairing policy for the lifetime of the radio.
-///
-/// A central keeps one bond in RAM. All policies allow open links. A device
-/// name does not authenticate the peer. Treat incoming data as untrusted
-/// and keep it separate from firmware update handlers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Pairing {
-    /// Use open links only.
-    #[default]
-    Disabled,
-    /// Allow pairing when requested by the peer or required for discovery.
-    OnRequest,
-    /// As a central, request encryption before discovery when both devices
-    /// support it. As a peripheral, behave like [`Self::OnRequest`].
-    Proactive,
-}
 
 /// State of the single radio link.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,18 +46,6 @@ pub enum ReceiveError {
     Disconnected,
     /// The receive queue filled. The backlog was discarded.
     Overrun,
-}
-
-/// Link-layer encryption state at one instant on the current connection.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Encryption {
-    /// Whether this link is currently encrypted.
-    pub active: bool,
-    /// Mutual LE Encryption support, if the local radio advertises it
-    /// and the peer supplied a valid feature octet.
-    pub supported: Option<bool>,
-    /// Current pairing or key reuse operation, if any.
-    pub stage: Option<PairingStage>,
 }
 
 /// Exclusive CPU0 BLE MIDI endpoint. Dropping it stops the radio and
@@ -114,24 +85,19 @@ pub trait BluetoothExt {
 
 impl BluetoothExt for BluetoothPort {
     fn start_midi(self, pairing: Pairing) -> Result<BleMidi, StartError> {
-        BleMidi::start(self, Link::Advertising, pairing)
+        BleMidi::start(self, Role::Peripheral, pairing)
     }
 
     fn start_midi_central(self, pairing: Pairing) -> Result<MidiCentral, StartError> {
-        let endpoint = BleMidi::start(self, Link::Scanning, pairing)?;
-        Ok(MidiCentral { endpoint, pairing })
+        let endpoint = BleMidi::start(self, Role::Central, pairing)?;
+        Ok(MidiCentral { endpoint })
     }
 }
 
 impl BleMidi {
-    fn start(port: BluetoothPort, idle: Link, pairing: Pairing) -> Result<Self, StartError> {
+    fn start(port: BluetoothPort, role: Role, pairing: Pairing) -> Result<Self, StartError> {
         let mut address = [0; 6];
-        let foreground = device::start(
-            port,
-            &mut address,
-            idle == Link::Scanning,
-            pairing != Pairing::Disabled,
-        )?;
+        let foreground = device::start(port, &mut address, role, pairing)?;
         Ok(Self {
             address,
             foreground,
@@ -162,12 +128,7 @@ impl BleMidi {
     /// Read both indicators without initiating pairing or feature exchange.
     #[must_use]
     pub fn encryption(&self) -> Encryption {
-        let (active, supported, stage) = self.foreground.encryption();
-        Encryption {
-            active,
-            supported,
-            stage,
-        }
+        self.foreground.encryption()
     }
 
     /// Queue a cable-zero event with the sender's wrapping millisecond

@@ -187,6 +187,7 @@ impl ControllerCmdSync<LeSetScanEnable> for Controller<'_> {
             window: p.window,
             active: p.active,
             address,
+            random: true,
         })))?;
         Ok(())
     }

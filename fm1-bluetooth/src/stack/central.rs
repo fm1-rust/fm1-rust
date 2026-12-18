@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Connection, pairing, discovery, and disconnect policy for a central.
 
-use super::PairingStage;
 use super::connection::Parameters;
 use super::gatt::AUTHENTICATION;
 use super::link::{BLE_ERR_MIC_FAILURE, BLE_ERR_PIN_KEY_MISSING, BLE_ERR_REMOTE_USER};
 use super::security::{AUTH_MITM, SMP_E_AUTH_REQ, SMP_E_UNSPEC};
+use super::{Encryption, PairingStage};
 
 // A missing feature report should not block an otherwise usable MIDI
 // connection. This bounds only the wait for features, never pairing.
@@ -26,7 +26,7 @@ enum Phase {
 // succeeds. The link layer separately tracks the actual cipher state.
 // Explicit tags keep the inactive variants zero even with bool payloads.
 #[repr(u8)]
-enum Encryption {
+enum KeyState {
     Open,
     Resuming,
     Encrypted { authenticated: bool },
@@ -41,26 +41,40 @@ enum Upgrade {
     Complete,
 }
 
-// Keep the diagnostic numbers returned by Stack::failure() stable.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Why the central failed to establish or keep a MIDI link.
+///
+/// The discriminants preserve the diagnostic IDs used by earlier firmware.
+/// Cast a variant to `u8` to record its ID alongside the reason returned by
+/// [`Stack::failure`](crate::Stack::failure).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u8)]
-pub(crate) enum Failure {
+pub enum CentralFailure {
+    /// The link ended through local or remote termination or a timeout.
     Lost = 1,
+    /// Discovery could not find the MIDI service, characteristic, or descriptor.
     NoMidi = 2,
+    /// Pairing or the initial encryption exchange failed or timed out.
     Pairing = 3,
+    /// Pairing or attribute access could not satisfy the authentication requirements.
     Auth = 4,
+    /// Discovery or subscription failed or timed out.
     Gatt = 5,
+    /// The attempt to upgrade to an authenticated key failed or timed out.
     NeedMitm = 6,
+    /// The link ended while resuming a bond with a missing key or invalid MIC.
     Key = 7,
+    /// The peer requested security while pairing was disabled.
     NeedPair = 8,
+    /// The link ended during pairing.
     PairLost = 9,
 }
 
 pub(super) struct CentralState {
     phase: Phase,
-    failure: Option<(Failure, u8)>,
+    failure: Option<(CentralFailure, u8)>,
     disconnect_requested_at: Option<u32>,
-    encryption: Encryption,
+    encryption: KeyState,
     pairing: bool,
     require_mitm: bool,
     upgrade: Upgrade,
@@ -84,7 +98,7 @@ pub(super) const INITIAL: CentralState = CentralState {
     phase: Phase::Idle,
     failure: None,
     disconnect_requested_at: None,
-    encryption: Encryption::Open,
+    encryption: KeyState::Open,
     pairing: false,
     require_mitm: false,
     upgrade: Upgrade::Available,
@@ -104,64 +118,66 @@ pub(super) const INITIAL: CentralState = CentralState {
 impl super::Stack {
     /// Return active encryption, mutual support, and the current pairing stage.
     #[must_use]
-    pub fn encryption(&self) -> (bool, Option<bool>, Option<PairingStage>) {
+    pub fn encryption(&self) -> Encryption {
         let stage = if !self.controller.connected() {
             None
         } else if self.host.central.pairing {
             self.host.pairing_stage()
         } else {
             match self.host.central.encryption {
-                Encryption::Resuming => Some(PairingStage::Resume),
-                Encryption::Open if matches!(self.host.central.phase, Phase::Deferred { .. }) => {
+                KeyState::Resuming => Some(PairingStage::Resume),
+                KeyState::Open if matches!(self.host.central.phase, Phase::Deferred { .. }) => {
                     Some(PairingStage::Features)
                 }
                 _ => None,
             }
         };
-        (
-            self.controller.encrypted(),
-            self.controller.encryption_support(),
+        Encryption {
+            active: self.controller.encrypted(),
+            supported: self.controller.encryption_support(),
             stage,
-        )
+        }
     }
 
-    pub(crate) fn central_failure(&self) -> Option<(Failure, u8)> {
-        self.host.central.failure
-    }
-
-    /// The last central failure and its protocol-specific reason, or zeros.
+    /// The first failure for the most recent central connection attempt.
+    ///
+    /// The second element is the link-layer, SMP, or ATT reason code when
+    /// available. Local failures without a protocol code use zero, and
+    /// local pairing and discovery timeouts use `0xff`.
+    /// Starting a new connection attempt clears the previous failure.
     #[must_use]
-    pub fn failure(&self) -> (u8, u8) {
-        self.central_failure()
-            .map_or((0, 0), |(failure, reason)| (failure as u8, reason))
+    pub fn failure(&self) -> Option<(CentralFailure, u8)> {
+        self.host.central.failure
     }
 }
 
 impl<R: crate::Radio> super::Session<'_, R> {
-    /// Start initiating from scan mode, optionally asking for encryption before discovery.
-    /// Returns false if the stack is busy. The address is least significant byte first.
-    pub fn connect(&mut self, addr: &[u8; 6], random: bool, prefer_encryption: bool) -> bool {
+    /// Start initiating from scan mode using the [radio's pairing policy](crate::Radio::pairing).
+    /// Returns false if the stack is busy.
+    #[must_use]
+    pub fn connect(&mut self, peer: crate::Peer) -> bool {
+        let crate::Peer { address, random } = peer;
         // A failed resume invalidates the saved bond. A different address
         // or address type only prevents us from using it for this attempt.
-        if matches!(self.state.central.failure, Some((Failure::Key, _))) {
+        if matches!(self.state.central.failure, Some((CentralFailure::Key, _))) {
             self.state.remembered = INITIAL.peer;
         }
-        if !self.controller.scanning() || !self.driver().initiate(addr, random) {
+        if !self.controller.scanning() || !self.driver().initiate(&address, random) {
             return false;
         }
         let saved = self.state.remembered;
-        let peer = if saved.bonded && saved.random == random && saved.addr == *addr {
+        let peer = if saved.bonded && saved.random == random && saved.addr == address {
             saved
         } else {
             Peer {
-                addr: *addr,
+                addr: address,
                 random,
                 ..INITIAL.peer
             }
         };
         self.state.central = CentralState {
             phase: Phase::Connecting {
-                prefer_encryption: prefer_encryption && self.radio.pairing_allowed(),
+                prefer_encryption: self.radio.pairing() == crate::Pairing::Proactive,
             },
             peer,
             ..INITIAL
@@ -181,7 +197,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         }
     }
 
-    pub(super) fn central_fail(&mut self, why: Failure, code: u8) {
+    pub(super) fn central_fail(&mut self, why: CentralFailure, code: u8) {
         // Keep the original reason and deadline if another failure arrives
         // while the final outgoing packets drain.
         self.state.central.failure.get_or_insert((why, code));
@@ -214,7 +230,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     fn start_bond_encryption(&mut self) {
-        self.state.central.encryption = Encryption::Resuming;
+        self.state.central.encryption = KeyState::Resuming;
         let Peer {
             ltk, rand, ediv, ..
         } = self.state.central.peer;
@@ -230,14 +246,14 @@ impl<R: crate::Radio> super::Session<'_, R> {
             // Only forget a saved key when resuming that particular bond
             // failed. A disconnect after successful encryption keeps it.
             let failure = if central.pairing {
-                Failure::PairLost
+                CentralFailure::PairLost
             } else if central.peer.bonded
-                && matches!(central.encryption, Encryption::Resuming)
+                && matches!(central.encryption, KeyState::Resuming)
                 && matches!(reason, BLE_ERR_MIC_FAILURE | BLE_ERR_PIN_KEY_MISSING)
             {
-                Failure::Key
+                CentralFailure::Key
             } else {
-                Failure::Lost
+                CentralFailure::Lost
             };
             central.failure.get_or_insert((failure, reason));
             central.phase = Phase::Idle;
@@ -253,9 +269,9 @@ impl<R: crate::Radio> super::Session<'_, R> {
             return;
         }
         match self.state.central.encryption {
-            Encryption::Resuming => return,
-            Encryption::Encrypted { .. } => {}
-            Encryption::Open => match self.controller.encryption_support() {
+            KeyState::Resuming => return,
+            KeyState::Encrypted { .. } => {}
+            KeyState::Open => match self.controller.encryption_support() {
                 Some(true) => {
                     // Share the Security Request path, including saved-key reuse.
                     self.secure(0);
@@ -276,14 +292,14 @@ impl<R: crate::Radio> super::Session<'_, R> {
 
     // Return true if the pending ATT request must wait for security.
     pub(super) fn secure(&mut self, code: u8) -> bool {
-        if !self.radio.pairing_allowed() {
-            self.central_fail(Failure::NeedPair, code);
+        if self.radio.pairing() == crate::Pairing::Disabled {
+            self.central_fail(CentralFailure::NeedPair, code);
             return false;
         }
         if self.state.central.pairing {
             return true;
         }
-        if let Encryption::Encrypted { authenticated } = self.state.central.encryption {
+        if let KeyState::Encrypted { authenticated } = self.state.central.encryption {
             // ATT Insufficient Authentication on an encrypted link can
             // require a new key generated with MITM protection.
             if code == AUTHENTICATION
@@ -299,7 +315,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
             return false;
         }
         if self.state.central.peer.bonded {
-            if matches!(self.state.central.encryption, Encryption::Open) {
+            if matches!(self.state.central.encryption, KeyState::Open) {
                 self.start_bond_encryption();
             }
         } else {
@@ -321,7 +337,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     pub(super) fn ble_central_encrypted(&mut self) {
-        self.state.central.encryption = Encryption::Encrypted {
+        self.state.central.encryption = KeyState::Encrypted {
             authenticated: self.state.central.peer.authenticated,
         };
         if !self.state.central.pairing {
@@ -333,11 +349,11 @@ impl<R: crate::Radio> super::Session<'_, R> {
         self.state.central.pairing = false;
         if !ok {
             let failure = if reason == SMP_E_AUTH_REQ {
-                Failure::Auth
+                CentralFailure::Auth
             } else if self.state.central.upgrade == Upgrade::Pairing && !authenticated {
-                Failure::NeedMitm
+                CentralFailure::NeedMitm
             } else {
-                Failure::Pairing
+                CentralFailure::Pairing
             };
             self.central_fail(failure, reason);
             return;
@@ -346,7 +362,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
             self.state.central.upgrade = Upgrade::Complete;
         }
         self.state.central.expect_late_failure = !authenticated;
-        self.state.central.encryption = Encryption::Encrypted { authenticated };
+        self.state.central.encryption = KeyState::Encrypted { authenticated };
         self.state.central.wait_for_keys = true;
     }
 
@@ -373,7 +389,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
         }
         if self.state.central.pairing {
             self.state.central.pairing = false;
-            self.central_fail(Failure::Pairing, err);
+            self.central_fail(CentralFailure::Pairing, err);
             return;
         }
         self.state.central.peer.bonded = false;
@@ -399,10 +415,10 @@ impl<R: crate::Radio> super::Session<'_, R> {
         }
         if self.state.central.upgrade == Upgrade::Pairing && self.smp_init_rsp_late(now) {
             self.state.central.pairing = false;
-            self.central_fail(Failure::NeedMitm, 0xff);
+            self.central_fail(CentralFailure::NeedMitm, 0xff);
         } else if self.smp_init_timed_out(now) {
             self.state.central.pairing = false;
-            self.central_fail(Failure::Pairing, 0xff);
+            self.central_fail(CentralFailure::Pairing, 0xff);
         } else if let Phase::Deferred { connected_at } = self.state.central.phase {
             // Check timeouts first. The send path samples the clock again,
             // so its timestamp can be newer than this event's snapshot.
@@ -421,25 +437,44 @@ impl<R: crate::Radio> super::Session<'_, R> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLE_ERR_PIN_KEY_MISSING, Failure, INITIAL};
-    use crate::stack::PairingStage;
+    use super::{BLE_ERR_PIN_KEY_MISSING, INITIAL};
     use crate::stack::simulation::{Event, Peer};
+    use crate::{CentralFailure, Encryption, PairingStage};
+
+    #[test]
+    fn central_failure_diagnostic_ids_are_stable() {
+        let failures = [
+            CentralFailure::Lost,
+            CentralFailure::NoMidi,
+            CentralFailure::Pairing,
+            CentralFailure::Auth,
+            CentralFailure::Gatt,
+            CentralFailure::NeedMitm,
+            CentralFailure::Key,
+            CentralFailure::NeedPair,
+            CentralFailure::PairLost,
+        ];
+        assert_eq!(
+            failures.map(|failure| failure as u8),
+            [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        );
+    }
 
     #[test]
     fn feature_deadline_survives_a_clock_wrap() {
         let mut peer = Peer::new();
-        peer.enable_pairing();
+        peer.set_pairing(crate::Pairing::Proactive);
         // Connect half a second before the 32-bit microsecond clock wraps.
         peer.central_event(u32::MAX - 1_500_000);
-        peer.stack().start(&Peer::ADDR, true);
-        assert!(peer.stack().connect(&Peer::REMOTE, true, true));
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
         peer.stack().central_connected();
 
         peer.central_event(1_999_999);
-        assert_eq!(peer.state.encryption().2, Some(PairingStage::Features));
+        assert_eq!(peer.state.encryption().stage, Some(PairingStage::Features));
         assert!(peer.tx().is_empty());
         peer.central_event(1);
-        assert_eq!(peer.state.encryption().2, None);
+        assert_eq!(peer.state.encryption().stage, None);
         // Discovery starts with an ATT Exchange MTU request.
         assert_eq!(peer.tx(), [2, 7, 3, 0, 4, 0, 0x02, 247, 0]);
     }
@@ -447,29 +482,29 @@ mod tests {
     #[test]
     fn first_failure_owns_the_disconnect_deadline_and_reason() {
         let mut peer = Peer::new();
-        peer.stack().start(&Peer::ADDR, true);
-        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
         peer.stack().central_connected();
 
         // Leave the MTU request queued. A second error while draining must
         // not postpone termination beyond one second from the first error.
-        peer.stack().central_fail(Failure::Gatt, 0x04);
+        peer.stack().central_fail(CentralFailure::Gatt, 0x04);
         peer.central_event(900_000);
-        peer.stack().central_fail(Failure::Auth, 0x05);
+        peer.stack().central_fail(CentralFailure::Auth, 0x05);
         peer.central_event(100_001);
         assert_eq!(peer.tx(), [3, 2, 2, 0x13]);
-        assert_eq!(peer.state.failure(), (5, 0x04));
+        assert_eq!(peer.state.failure(), Some((CentralFailure::Gatt, 0x04)));
 
-        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
-        assert_eq!(peer.state.failure(), (0, 0));
+        assert!(peer.stack().connect(Peer::TARGET));
+        assert_eq!(peer.state.failure(), None);
     }
 
     #[test]
     fn authentication_upgrade_ignores_at_most_one_late_pairing_failure() {
         let mut peer = Peer::new();
-        peer.enable_pairing();
-        peer.stack().start(&Peer::ADDR, true);
-        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        peer.set_pairing(crate::Pairing::OnRequest);
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
         peer.stack().central_connected();
 
         // Supply the result of Just Works. A protected characteristic
@@ -480,19 +515,23 @@ mod tests {
         // The first SMP Pairing Failed (Unspecified Reason) can belong
         // to the old exchange. The second must end this attempt.
         peer.stack().ble_smp_rx(&[5, 8]);
-        assert_eq!(peer.state.encryption().2, Some(PairingStage::Response));
-        assert_eq!(peer.state.failure(), (0, 0));
+        assert_eq!(peer.state.encryption().stage, Some(PairingStage::Response));
+        assert_eq!(peer.state.failure(), None);
         peer.stack().ble_smp_rx(&[5, 8]);
-        assert_eq!(peer.state.failure(), (6, 8));
+        assert_eq!(peer.state.failure(), Some((CentralFailure::NeedMitm, 8)));
     }
 
     #[test]
     fn missing_key_restarts_pairing_on_the_next_connection() {
         const ADDR: [u8; 6] = [1, 2, 3, 4, 5, 0xc6];
+        let target = crate::Peer {
+            address: ADDR,
+            random: true,
+        };
         const ENCRYPTION_SUPPORTED: [u8; 11] = [3, 9, 9, 0x21, 0, 0, 0, 0, 0, 0, 0];
 
         let mut peer = Peer::new();
-        peer.enable_pairing();
+        peer.set_pairing(crate::Pairing::Proactive);
         peer.state.host.remembered = super::Peer {
             addr: ADDR,
             random: true,
@@ -500,41 +539,58 @@ mod tests {
             ltk: [0x5a; 16],
             ..INITIAL.peer
         };
-        assert!(!peer.stack().connect(&ADDR, true, true));
-        peer.stack().start(&Peer::ADDR, true);
+        assert!(!peer.stack().connect(target));
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
 
         // The same octets in a public address belong to a different peer.
-        assert!(peer.stack().connect(&ADDR, false, true));
-        assert_eq!(peer.events(), [Event::Link(0, 0, 1)]);
+        assert!(peer.stack().connect(crate::Peer {
+            random: false,
+            ..target
+        }));
+        assert_eq!(peer.events(), [Event::Link(crate::LinkEvent::Connecting)]);
         assert!(!peer.state.host.central.peer.bonded);
         peer.stack().cancel();
 
-        assert!(peer.stack().connect(&ADDR, true, true));
+        assert!(peer.stack().connect(target));
         peer.stack().central_connected();
         assert_eq!(
             peer.state.encryption(),
-            (false, None, Some(PairingStage::Features))
+            Encryption {
+                stage: Some(PairingStage::Features),
+                ..Encryption::default()
+            }
         );
         peer.rx(&ENCRYPTION_SUPPORTED);
         peer.central_event(1);
         assert_eq!(
             peer.state.encryption(),
-            (false, Some(true), Some(PairingStage::Resume))
+            Encryption {
+                active: false,
+                supported: Some(true),
+                stage: Some(PairingStage::Resume),
+            }
         );
 
         // The remote terminates the link because it no longer has the key.
         peer.rx(&[3, 2, 2, BLE_ERR_PIN_KEY_MISSING]);
         peer.stack().event_end(0, true);
-        assert_eq!(peer.state.failure().0, Failure::Key as u8);
-        assert_eq!(peer.state.encryption(), (false, None, None));
+        assert_eq!(
+            peer.state.failure(),
+            Some((CentralFailure::Key, BLE_ERR_PIN_KEY_MISSING))
+        );
+        assert_eq!(peer.state.encryption(), Encryption::default());
 
-        assert!(peer.stack().connect(&ADDR, true, true));
+        assert!(peer.stack().connect(target));
         peer.stack().central_connected();
         peer.rx(&ENCRYPTION_SUPPORTED);
         peer.central_event(1);
         assert_eq!(
             peer.state.encryption(),
-            (false, Some(true), Some(PairingStage::Response))
+            Encryption {
+                active: false,
+                supported: Some(true),
+                stage: Some(PairingStage::Response),
+            }
         );
     }
 }

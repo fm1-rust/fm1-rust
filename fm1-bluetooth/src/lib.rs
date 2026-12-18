@@ -24,5 +24,5 @@ mod radio;
 mod stack;
 
 pub use midi::{EventPacket, Received};
-pub use radio::{Connection, ConnectionUpdate, Radio};
-pub use stack::{PairingStage, Session, Stack};
+pub use radio::{Connection, ConnectionUpdate, LinkEvent, Pairing, Peer, Radio, Role, Scan};
+pub use stack::{CentralFailure, Encryption, PairingStage, Session, Stack};
