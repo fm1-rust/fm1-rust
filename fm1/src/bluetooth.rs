@@ -27,7 +27,34 @@ pub struct BluetoothPort {
     #[cfg(fm1)]
     pub(super) baseband: wl82_pac::Baseband,
     #[cfg(fm1)]
+    pub(super) clock: RfClock,
+    #[cfg(fm1)]
     pub(super) rng: wl82_pac::Rng,
+}
+
+// The PAC block includes controls for other peripherals. Only the RF
+// selector is available to the radio. All CLK_CON1 users go through
+// the interrupt-masked register update in the BSP.
+pub(super) struct RfClock {
+    #[cfg(fm1)]
+    registers: wl82_pac::Clock,
+}
+
+impl RfClock {
+    #[cfg(fm1)]
+    pub(super) fn new(registers: wl82_pac::Clock) -> Self {
+        Self { registers }
+    }
+
+    fn select(&mut self) {
+        #[cfg(fm1)]
+        let addr = self.registers.clk_con1().as_ptr().addr();
+        #[cfg(not(fm1))]
+        let addr = 0x10010;
+        // Preserve the observed WL82 RF startup sequence. The meaning
+        // of the other three settings of bits 15:14 is unverified.
+        crate::registers::clear(addr, 3 << 14);
+    }
 }
 
 impl core::fmt::Debug for BluetoothPort {
@@ -163,6 +190,14 @@ mod tests {
     use super::*;
 
     struct Idle;
+
+    #[test]
+    fn rf_clock_preserves_uart_usb_and_other_clock_fields() {
+        use crate::registers::{read, write};
+        write(0x10010, 0x5aa5_ffff);
+        RfClock {}.select();
+        assert_eq!(read(0x10010), 0x5aa5_3fff);
+    }
 
     impl Handler for Idle {
         fn stop(&mut self, _: &mut Radio) {}

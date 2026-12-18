@@ -8,9 +8,10 @@ use super::calibration::{
     fm1_rfc_cal_att, fm1_rfc_is187, fm1_rfc_lut, fm1_rfc_scan_rc, fm1_rfc_scanned, fm1_rfc_trimmed,
     fm1_rfc_x187,
 };
-use super::registers::{fm1_delay_us, fm1_ticks};
+use super::registers::delay_us;
 use super::tables::{ble_rf_addr, ble_rf_fields, ble_rf_prog};
 use super::{restore_interrupts, save_interrupts};
+use crate::time::{Timers, cycles};
 pub(super) const FM1_BLE_STEP_ADV_STARTED: u32 = 10;
 
 #[derive(Copy, Clone)]
@@ -101,7 +102,7 @@ pub(super) unsafe fn fm1_ble_step(step: u32) {
     );
     if fm1_ble_step_at[(step & 15u32) as usize] == 0 {
         fm1_ble_step_at[(step & 15u32) as usize] =
-            1u32.wrapping_add(fm1_ticks().wrapping_div(1000u32.wrapping_mul(24)));
+            1u32.wrapping_add(cycles() / (Timers::CRYSTAL_HZ / 1000));
     }
 }
 
@@ -237,13 +238,13 @@ unsafe fn fm1_ble_vco_scan(fine0: u32) {
             fresh64,
             core::ptr::read_volatile::<u32>(fresh64 as *const u32) & !(1u32 << 24),
         );
-        fm1_delay_us(2);
+        delay_us(2);
         let fresh65 = 0x11938u32 as *mut u32;
         core::ptr::write_volatile(
             fresh65,
             core::ptr::read_volatile::<u32>(fresh65 as *const u32) | 1u32 << 16,
         );
-        fm1_delay_us(2);
+        delay_us(2);
         let fresh66 = 0x11934u32 as *mut u32;
         core::ptr::write_volatile(
             fresh66,
@@ -254,7 +255,7 @@ unsafe fn fm1_ble_vco_scan(fine0: u32) {
             fresh67,
             core::ptr::read_volatile::<u32>(fresh67 as *const u32) | 1u32 << 18,
         );
-        fm1_delay_us(50);
+        delay_us(50);
         let fresh68 = 0x11968u32 as *mut u32;
         core::ptr::write_volatile(
             fresh68,
@@ -601,7 +602,7 @@ unsafe fn fm1_ble_rf_exec(mut pc: u32, end: u32, rec: *const *const u8, depth: i
         } else if op == 0x8c {
             n = (*p.offset(pc.wrapping_add(1) as isize) as i32
                 | (*p.offset(pc.wrapping_add(2) as isize) as i32) << 8) as u32;
-            fm1_delay_us(n);
+            delay_us(n);
             fm1_ble_rf_stat.delay_us = fm1_ble_rf_stat.delay_us.wrapping_add(n);
             pc = pc.wrapping_add(3);
         } else if op == 0x8d {
