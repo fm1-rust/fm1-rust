@@ -5,9 +5,12 @@
 //! foreground masks both before borrowing the device and releases the borrow
 //! before unmasking. Only a scoped radio borrow can reach the driver.
 
-use super::baseband::ble_hw_adv;
-use super::driver;
+#[cfg(fm1)]
+use super::baseband;
+use super::baseband::Advertising;
 use super::registers::fm1_ble_irqs_hold;
+use super::state::{DriverState, Stats, Timing};
+use super::{advertising, connection, initiating, interrupts, scanning};
 use super::{fm1_ble_compiler_barrier, restore_interrupts, save_interrupts};
 use crate::Token;
 #[cfg(fm1)]
@@ -19,6 +22,9 @@ use core::{cell::RefCell, fmt};
 /// borrow the same peripheral handles for the life of the driver.
 pub struct Radio {
     _core: Token,
+    pub(super) state: DriverState,
+    pub(super) timing: Timing,
+    pub(super) stats: Stats,
     pub(super) clock: crate::bluetooth::RfClock,
     pub(super) baseband: wl82_pac::Baseband,
     pub(super) rng: wl82_pac::Rng,
@@ -30,7 +36,7 @@ impl fmt::Debug for Radio {
     }
 }
 
-impl ble_hw_adv {
+impl Advertising {
     fn new(adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8) -> Self {
         // Both PDUs include the two-byte header and six-byte address.
         // Derive the lengths from the slices copied into driver storage.
@@ -59,7 +65,7 @@ fn advertising_copies_only_the_supplied_bytes_of_each_pdu() {
     adv[..2].copy_from_slice(&[0x40, 37]);
     let response = [0x44, 6, 1, 2, 3, 4, 5, 0xc0];
     adv[2..8].copy_from_slice(&response[2..]);
-    let config = ble_hw_adv::new(&adv, &response, 160, 7);
+    let config = Advertising::new(&adv, &response, 160, 7);
     assert_eq!(config.adv_len, 39);
     assert_eq!(config.adv, adv);
     assert_eq!(config.scan_rsp_len, 8);
@@ -70,26 +76,28 @@ fn advertising_copies_only_the_supplied_bytes_of_each_pdu() {
 #[test]
 #[should_panic]
 fn advertising_rejects_a_truncated_address() {
-    ble_hw_adv::new(&[0; 7], &[0; 8], 160, 7);
+    Advertising::new(&[0; 7], &[0; 8], 160, 7);
 }
 
 #[test]
 #[should_panic]
 fn advertising_rejects_an_oversized_scan_response() {
-    ble_hw_adv::new(&[0; 8], &[0; 40], 160, 7);
+    Advertising::new(&[0; 8], &[0; 40], 160, 7);
 }
 
 impl Radio {
     /// Read a monotonic microsecond counter that wraps at 2^32.
     #[must_use]
     pub fn time_us(&self) -> u32 {
-        // SAFETY: Device access serializes updates to the extended clock.
-        unsafe { driver::ble_hw_time_us() }
+        self.timing.time_us(crate::time::cycles())
     }
 
     /// Fill all of `out` with fresh random bytes suitable for pairing.
     pub fn rand(&self, out: &mut [u8]) {
-        driver::ble_hw_rand(self, out)
+        for chunk in out.chunks_mut(4) {
+            let word = super::registers::fm1_ble_rng32(self).to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
     }
 
     /// Start or refresh legacy advertising at an interval in units of 625 us.
@@ -101,74 +109,55 @@ impl Radio {
     /// # Panics
     /// Panics if either length is outside 8 through 39 bytes.
     pub fn adv_start(&mut self, adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8) {
-        let config = ble_hw_adv::new(adv, scan_rsp, interval, channels);
-        // SAFETY: The driver owns copies for later advertising events.
-        unsafe { driver::ble_hw_adv_start(self, &config) }
+        let config = Advertising::new(adv, scan_rsp, interval, channels);
+        advertising::start(self, &config)
     }
 
     /// Stop advertising and responding to scan requests.
     pub fn adv_stop(&mut self) {
-        // SAFETY: Exclusive radio access during the state transition.
-        unsafe { driver::ble_hw_adv_stop(self) }
+        advertising::stop(self)
     }
 
     /// Start listening for advertisements with the selected scan policy.
     pub fn scan_start(&mut self, scan: Scan) {
-        // SAFETY: The radio copies all six address bytes during setup.
-        unsafe {
-            driver::ble_hw_scan_start(
-                self,
-                scan.interval,
-                scan.window,
-                u8::from(scan.active),
-                u8::from(scan.random),
-                &scan.address,
-            )
-        }
+        scanning::start(self, scan)
     }
 
     /// Stop scanning for advertisements.
     pub fn scan_stop(&mut self) {
-        // SAFETY: Exclusive radio access during the state transition.
-        unsafe { driver::ble_hw_scan_stop(self) }
+        scanning::stop(self)
     }
 
     /// Scan for the peer addressed by the complete `CONNECT_IND` PDU in
     /// `cind`. Transmit it on a match and use `conn` for the new central link.
     /// The scan interval and window are in units of 625 us.
     pub fn init_start(&mut self, interval: u16, window: u16, cind: &[u8; 36], conn: &Connection) {
-        // SAFETY: The driver copies the full CONNECT_IND and parameters.
-        unsafe { driver::ble_hw_init_start(self, interval, window, cind, conn) }
+        initiating::start(self, interval, window, cind, conn)
     }
 
     /// Cancel an outstanding connection attempt.
     pub fn init_stop(&mut self) {
-        // SAFETY: Exclusive radio access during the state transition.
-        unsafe { driver::ble_hw_init_stop(self) }
+        initiating::stop(self)
     }
 
     /// Schedule peripheral connection events after accepting a connection.
     pub fn conn_start(&mut self, conn: &Connection) {
-        // SAFETY: The radio consumes the parameters synchronously.
-        unsafe { driver::ble_hw_conn_start(self, conn) }
+        connection::start_peripheral(self, conn)
     }
 
     /// Stop scheduling events for the current connection.
     pub fn conn_stop(&mut self) {
-        // SAFETY: Exclusive radio access during the state transition.
-        unsafe { driver::ble_hw_conn_stop(self) }
+        connection::stop(self)
     }
 
     /// Schedule a timing change for the event specified by `update.instant`.
     pub fn conn_update(&mut self, update: &ConnectionUpdate) {
-        // SAFETY: The radio saves its own copy until the update instant.
-        unsafe { driver::ble_hw_conn_update(self, update) }
+        connection::update(self, update)
     }
 
     /// Apply a new [`Connection::chm`] when the event counter reaches `instant`.
     pub fn chmap_update(&mut self, map: &[u8; 5], instant: u16) {
-        // SAFETY: The radio copies all five bytes into its pending map.
-        unsafe { driver::ble_hw_chmap_update(self, map, instant) }
+        connection::update_channels(self, map, instant)
     }
 }
 
@@ -189,15 +178,23 @@ pub struct Storage<C>(RefCell<Slot<C>>);
 // radio at startup, before making either interrupt reachable.
 struct Slot<C> {
     device: Device<C>,
-    radio: Option<Radio>,
+    radio: Installation,
+}
+
+// The empty variant needs an explicit zero tag. Option<Radio> can encode
+// None as an invalid boolean (2) in the link state. That one nonzero byte
+// puts the entire zero-initialized handler and its buffers in flash.
+#[repr(u8)]
+enum Installation {
+    Empty,
+    Active(Radio),
 }
 
 impl<C> Slot<C> {
     fn parts(&mut self) -> (&mut Device<C>, &mut Radio) {
-        let radio = self
-            .radio
-            .as_mut()
-            .expect("radio installed before dispatch");
+        let Installation::Active(radio) = &mut self.radio else {
+            unreachable!("radio installed before dispatch")
+        };
         (&mut self.device, radio)
     }
 }
@@ -216,7 +213,7 @@ impl<C> Storage<C> {
                 packet: [0; 257],
                 plaintext: [0; 251],
             },
-            radio: None,
+            radio: Installation::Empty,
         }))
     }
 }
@@ -240,9 +237,9 @@ impl<C: Handler> Dispatch for Storage<C> {
         // SAFETY: Called from the matching vector with exclusive CPU0 access.
         unsafe {
             if rx {
-                driver::hw_rx_irq(radio, device);
+                interrupts::receive(radio, device);
             } else {
-                driver::hw_event_irq(radio, device);
+                interrupts::event(radio, device);
             }
         }
         // A waker belongs to the executor. Do not call it with the
@@ -297,12 +294,6 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
     use super::registers::{FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX};
     use super::rf::{ble_rf_trims, fm1_ble_rf_stat};
 
-    let mut radio = Radio {
-        _core: port.core,
-        clock: port.clock,
-        baseband: port.baseband,
-        rng: port.rng,
-    };
     let addr = &mut [0; 6];
     static TRIMS: ble_rf_trims = ble_rf_trims {
         x106: [11, 11],
@@ -323,10 +314,29 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
             restore_interrupts(saved);
             return Err(StartError::InterruptInUse);
         }
-        driver::ble_hw_wl82_attach();
+        interrupts::attach();
         restore_interrupts(saved);
+    }
+
+    // Build the radio in its permanent slot so the caller's stack need
+    // not retain a second copy of the link state. Neither vector can see
+    // this slot until startup publishes ACTIVE below.
+    let mut slot = storage.0.borrow_mut();
+    slot.radio = Installation::Active(Radio {
+        _core: port.core,
+        state: DriverState::new(),
+        timing: Timing::default(),
+        stats: Stats::default(),
+        clock: port.clock,
+        baseband: port.baseband,
+        rng: port.rng,
+    });
+    let (device, radio) = slot.parts();
+    // SAFETY: CPU0 owns the radio, both vectors are masked, and only
+    // this startup sequence reads the calibration results.
+    unsafe {
         fm1_rf_cal_on = 1;
-        driver::ble_hw_wl82_start(&mut radio, &TRIMS);
+        baseband::start(radio, &TRIMS);
         if fm1_ble_rf_stat.ran == 0
             || fm1_ble_rf_stat.burst == 0
             || fm1_ble_rf_stat.bad_op != 0
@@ -337,6 +347,7 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
             || fm1_rfc_scan_rc != 0
             || fm1_rfc_trim_rc != 0
         {
+            slot.radio = Installation::Empty;
             return Err(StartError::Calibration);
         }
     }
@@ -349,11 +360,8 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
         if *addr == [0, 0, 0, 0, 0, 0xc0] || *addr == [0xff; 6] {
             continue;
         }
-        {
-            let mut slot = storage.0.borrow_mut();
-            init(&mut slot.device.stack, &mut radio, *addr);
-            slot.radio = Some(radio);
-        }
+        init(&mut device.stack, radio, *addr);
+        drop(slot);
         // SAFETY: Both vectors are still masked and init's borrow has ended.
         // Publish the permanent storage before enabling either interrupt.
         unsafe {
@@ -366,6 +374,7 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
             _core: Token::new(),
         });
     }
+    slot.radio = Installation::Empty;
     Err(StartError::Address)
 }
 

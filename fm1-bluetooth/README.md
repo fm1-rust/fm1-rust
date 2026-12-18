@@ -3,14 +3,17 @@
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
-This `no_std` crate implements a Bluetooth Low Energy MIDI central and
-peripheral in Rust. Each `Stack` owns the protocol state for one link.
-The crate enforces `#![forbid(unsafe_code)]`.
+A Bluetooth Low Energy stack written entirely in safe, `no_std` Rust, with
+a Rust implementation of the WL82 radio driver provided by the [FM-1 BSP][bsp].
+
+`fm1-bluetooth` supports both BLE MIDI central and peripheral roles. Each
+`Stack` owns the protocol state for one link. The crate enforces
+`#![forbid(unsafe_code)]`.
 
 ## On the FM-1
 
-The default `fm1` feature enables the [BSP's WL82 radio driver][bsp].
-This crate supplies MIDI queues and the `BluetoothExt` trait for the
+The default `fm1` feature connects the stack to the radio driver and
+provides MIDI queues and the `BluetoothExt` trait for the
 BSP's `BluetoothPort`. Choose a role and pairing policy during CPU0
 startup, before launching CPU1. For example, start a central with
 proactive pairing.

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! WL82 driver and CPU0 interrupt boundary for the FM-1.
+//!
+//! The adapter serializes access to the radio and its software state. The
+//! baseband control block and DMA slots stay in the fixed WL82 memory window.
+//! Interrupts dispatch to advertising, scanning, initiating, or a connection.
+//! Each role can change during a handler callback.
+//!
 //! See the BSP README for the origin of the translated radio code.
 
 #![allow(nonstandard_style, dead_code, unused_assignments, unused_variables)]
@@ -14,16 +20,23 @@
 #![warn(clippy::unnecessary_cast)]
 
 pub(super) mod adapter;
+mod advertising;
 mod baseband;
 mod calibration;
-mod driver;
+mod connection;
+mod dma;
+mod initiating;
+mod interrupts;
 mod registers;
 mod rf;
+mod scanning;
+mod state;
 mod tables;
 
 use crate::registers::csync as sync_peripherals;
 use adapter::Radio;
 use core::sync::atomic::{AtomicU32, Ordering, compiler_fence};
+use state::Mode;
 
 unsafe extern "C" {
     #[link_name = "fm1_ble_irq_save"]
@@ -50,12 +63,12 @@ fn cpu1_active() -> bool {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ble_wl82_event_irq() {
     // SAFETY: Startup initializes the radio before enabling this vector.
-    unsafe { driver::ble_wl82_event_irq() }
+    unsafe { adapter::dispatch(false) }
 }
 
 #[cfg(fm1)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ble_wl82_rx_irq() {
     // SAFETY: Startup initializes the radio before enabling this vector.
-    unsafe { driver::ble_wl82_rx_irq() }
+    unsafe { adapter::dispatch(true) }
 }
