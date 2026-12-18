@@ -2,7 +2,7 @@
 
 A partial, community-maintained peripheral access crate for the JieLi WL82
 (AC791N) in the M-VAVE FM-1. It covers the BLE baseband, RNG, timers,
-GPIO, SPI, UART, ALNK0, and the DMA and DCP blocks. Firmware builds use
+clocks, pin routing, GPIO, SPI, UART, ALNK0, DMA, and DCP. Firmware builds use
 the checked-in Rust code and depend only on `vcell`.
 
 ## Ownership
@@ -79,6 +79,58 @@ so individual GPIO banks have no interrupt entries here.
 [wl82-irqs]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/include_lib/driver/cpu/wl82/asm/hwi.h#L42-L109
 [wl82-wakeup]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/cpu/wl82/port_waked_up.c#L110-L120
 
+### Clock selection, pin routing, and UART reception
+
+The SDK maps [CLOCK][wl82-clock-map] at `0x10000`. Its first word is
+also called `JL_POWER.CON`, so the PAC exposes that register once as
+`CLOCK.PWR_CON`. The gap at offset 4 is reserved. [IOMAP][wl82-iomap]
+starts at `0x5101c`, after the USB I/O and wakeup registers in group
+`0x10`. The BSP protects updates to shared words against preemption.
+
+The [AC7911B datasheet][wl82-datasheet] (v1.4, Table 1-1, p. 6) lists
+PH7 and PH8 on the same QFN48 pad, with `UART1_RXA` on PH7. The table
+describes that package's pin functions. It does not specify register
+encodings or establish the FM-1 wiring. The [FM-1 UART setup][felucca-uart]
+routes PH8 through programmable input channel 1. JieLi's [UART guide][wl82-uart-guide]
+describes fixed and remapped inputs. The [SDK CPU archive][wl82-cpu] contains
+LLVM bitcode that independently explains the register values.
+
+- In `spec_uart.c.o`, `uartx_select_clk_src` sets `CLK_CON1[11:10]` to 1
+  for 48 MHz. The [driver enum][wl82-uart-clock] uses 2 for this choice.
+- In `gpio.c.o`, `gpio_uart_rx_input` subtracts 71 from the [GPIO
+  number][wl82-ph8] for PH0 through PH9. PH8 is `7 * 16 + 8 = 120`,
+  so input channel 1 takes `120 - 71 = 49` in `IOMAP.CON2[13:8]`.
+  UART1 selects that channel with `4 + 1 = 5` in `IOMAP.CON3[6:4]`.
+  The SDK's `uartx_init` clears the whole UART1 nibble during remapping.
+  The SVD leaves bit 7 unspecified.
+
+In `spec_uart.c.o`, `uartx_isr` tests receive and timeout status before
+latching the count with `RDC`, executing `csync`, acknowledging both events, and reading
+`HRXCNT`. The [FM-1 driver][bsp-capture] polls the same events with
+interrupts disabled. The two clear commands use a combined mask of
+`0x1400` in both implementations. The individual clear-bit assignments
+follow the [emulator's model][emu-uart]. They have not been tested
+individually on the board. Acknowledgements and pending flags occupy
+different bits. Write a complete command without replaying status bits.
+
+To inspect the driver with the pi32v2 toolchain, run these commands in
+the SDK's `cpu/wl82/liba` directory.
+
+```sh
+llvm-ar p cpu.a spec_uart.c.o | clang --target=pi32v2 -mcpu=ac791n -x ir -S -emit-llvm -o - -
+llvm-ar p cpu.a gpio.c.o | clang --target=pi32v2 -mcpu=ac791n -x ir -S -emit-llvm -o - -
+```
+
+[wl82-clock-map]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/include_lib/driver/cpu/wl82/asm/WL82.h#L339-L358
+[wl82-iomap]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/include_lib/driver/cpu/wl82/asm/WL82.h#L287-L320
+[wl82-cpu]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/cpu/wl82/liba/cpu.a
+[wl82-uart-guide]: https://doc.zh-jieli.com/AC79/zh-cn/release_v1.0.3/module_example/peripherals/uart.html
+[wl82-datasheet]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/doc/datasheet/AC791N%E8%A7%84%E6%A0%BC%E4%B9%A6/datasheet/AC7911B_Datasheet_V1.4.pdf
+[wl82-uart-clock]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/include_lib/driver/device/uart.h#L25-L32
+[wl82-ph8]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/include_lib/driver/cpu/wl82/asm/gpio.h#L136
+[felucca-uart]: https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/chip/fm1_uart.h#L15-L51
+[emu-uart]: https://github.com/joakimeriksson/fm1-emu/blob/3e94cf0170479ca49b8d6a2228c84d41cfb4cf0f/crates/fm1-soc/src/periph.rs#L26-L32
+
 ### DMA, serial ports, and audio
 
 The [WL82 SDK header][wl82-slots] places registers in four-byte slots.
@@ -94,8 +146,8 @@ accesses and do not establish reset values or every legal bus transaction.
   own DMA address and count registers. The [display][bsp-spi] uses SPI1.
   The SDK gives `CON0`, `CON1`, `BAUD`, and `HRXCNT` a 16-bit width on UART.
   The [TRS MIDI driver][bsp-uart] and its [capture routine][bsp-capture]
-  use 32-bit transactions on UART1. Test the narrower accesses on hardware
-  before switching that driver to the PAC.
+  use 32-bit transactions on UART1. Preserve the distinction between the
+  register width and the bus access width when migrating code to the PAC.
 - [ALNK0][wl82-alnk] has 16-bit `CON0`, `CON1`, and `LEN`, 8-bit `CON2`
   and `CON3`, and four 32-bit DMA buffer addresses. The [audio driver][bsp-alnk]
   calls `CON2` the status register and uses channel 3 for stereo output.

@@ -191,6 +191,106 @@
         </register>
       </registers>
     </peripheral>
+    <!-- WL82.h: JL_POWER.CON aliases JL_CLOCK.PWR_CON. Keep one owner. -->
+    <peripheral>
+      <name>CLOCK</name>
+      <description>Power and clock selection</description>
+      <baseAddress>0x10000</baseAddress>
+      <access>read-write</access>
+      <registers>
+        <register>
+          <name>PWR_CON</name>
+          <description>Power control (also known as JL_POWER.CON)</description>
+          <addressOffset>0x00</addressOffset>
+        </register>
+        <register>
+          <name>SYS_DIV</name>
+          <description>System clock divider</description>
+          <addressOffset>0x08</addressOffset>
+        </register>
+        <register>
+          <name>CLK_CON0</name>
+          <description>Clock control 0</description>
+          <addressOffset>0x0c</addressOffset>
+        </register>
+        <register>
+          <name>CLK_CON1</name>
+          <description>Peripheral clock selection</description>
+          <addressOffset>0x10</addressOffset>
+          <fields>
+            <field>
+              <name>UART_CLK</name>
+              <description>UART clock source (1 selects the 48 MHz PLL)</description>
+              <bitOffset>10</bitOffset>
+              <bitWidth>2</bitWidth>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>CLK_CON2</name>
+          <description>Clock control 2</description>
+          <addressOffset>0x14</addressOffset>
+        </register>
+        <register>
+          <name>CLK_CON3</name>
+          <description>Clock control 3</description>
+          <addressOffset>0x18</addressOffset>
+        </register>
+      </registers>
+    </peripheral>
+    <!-- JL_IOMAP begins seven slots into group 0x10 of the port SFRs. -->
+    <peripheral>
+      <name>IOMAP</name>
+      <description>Peripheral pin routing</description>
+      <baseAddress>0x5101c</baseAddress>
+      <access>read-write</access>
+      <registers>
+        <register>
+          <name>CON0</name>
+          <description>Routing control 0</description>
+          <addressOffset>0x00</addressOffset>
+        </register>
+        <register>
+          <name>CON1</name>
+          <description>Routing control 1</description>
+          <addressOffset>0x04</addressOffset>
+        </register>
+        <register>
+          <name>CON2</name>
+          <description>Input channel routing</description>
+          <addressOffset>0x08</addressOffset>
+          <fields>
+            <field>
+              <name>INPUT1</name>
+              <description>Input channel 1 source (49 selects PH8)</description>
+              <bitOffset>8</bitOffset>
+              <bitWidth>6</bitWidth>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>CON3</name>
+          <description>UART routing</description>
+          <addressOffset>0x0c</addressOffset>
+          <fields>
+            <field>
+              <name>UART1_RX</name>
+              <description>UART1 receive source (5 selects input channel 1)</description>
+              <bitOffset>4</bitOffset>
+              <bitWidth>3</bitWidth>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <dim>5</dim>
+          <dimIncrement>4</dimIncrement>
+          <dimIndex>4-8</dimIndex>
+          <name>CON%s</name>
+          <description>Routing control %s</description>
+          <addressOffset>0x10</addressOffset>
+        </register>
+      </registers>
+    </peripheral>
     <!-- WL82.h defines six JL_TIMER blocks. IRQ values come from hwi.h. -->
     <peripheral>
       <name>TIMER0</name>
@@ -477,6 +577,87 @@
           <addressOffset>0x00</addressOffset>
           <size>16</size>
           <access>read-write</access>
+          <fields>
+            <field>
+              <name>ENABLE</name>
+              <description>Enable the UART</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+            </field>
+            <field>
+              <name>TX_IE</name>
+              <description>Transmit interrupt enable</description>
+              <bitOffset>2</bitOffset>
+              <bitWidth>1</bitWidth>
+            </field>
+            <field>
+              <name>RX_IE</name>
+              <description>Receive interrupt enable</description>
+              <bitOffset>3</bitOffset>
+              <bitWidth>1</bitWidth>
+            </field>
+            <field>
+              <name>TIMEOUT_IE</name>
+              <description>Receive timeout interrupt enable</description>
+              <bitOffset>5</bitOffset>
+              <bitWidth>1</bitWidth>
+            </field>
+            <field>
+              <name>RX_DMA</name>
+              <description>Receive into the DMA ring</description>
+              <bitOffset>6</bitOffset>
+              <bitWidth>1</bitWidth>
+            </field>
+            <field>
+              <name>RDC</name>
+              <description>Write one to latch the receive count into HRXCNT and restart counting</description>
+              <bitOffset>7</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>write-only</access>
+            </field>
+            <field>
+              <name>CLEAR_TIMEOUT</name>
+              <description>Write one to acknowledge the receive timeout</description>
+              <bitOffset>10</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>write-only</access>
+            </field>
+            <field>
+              <name>TIMEOUT_PENDING</name>
+              <description>Receive timeout pending</description>
+              <bitOffset>11</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>CLEAR_RX</name>
+              <description>Write one to acknowledge reception</description>
+              <bitOffset>12</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>write-only</access>
+            </field>
+            <field>
+              <name>CLEAR_TX</name>
+              <description>Write one to acknowledge transmission</description>
+              <bitOffset>13</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>write-only</access>
+            </field>
+            <field>
+              <name>RX_PENDING</name>
+              <description>Receive threshold reached</description>
+              <bitOffset>14</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>TX_PENDING</name>
+              <description>Transmit pending</description>
+              <bitOffset>15</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+          </fields>
         </register>
         <register>
           <name>CON1</name>
@@ -526,19 +707,19 @@
         </register>
         <register>
           <name>RXEADR</name>
-          <description>Receive buffer end address</description>
+          <description>Exclusive end address of the receive buffer</description>
           <addressOffset>0x20</addressOffset>
           <access>read-write</access>
         </register>
         <register>
           <name>RXCNT</name>
-          <description>Receive count</description>
+          <description>Receive event threshold in bytes</description>
           <addressOffset>0x24</addressOffset>
           <access>read-write</access>
         </register>
         <register>
           <name>HRXCNT</name>
-          <description>Hardware receive count</description>
+          <description>Receive byte count latched by RDC</description>
           <addressOffset>0x28</addressOffset>
           <size>16</size>
           <access>read-only</access>
