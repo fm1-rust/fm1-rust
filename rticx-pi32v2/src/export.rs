@@ -173,12 +173,12 @@ pub unsafe fn with_ceiling<R>(mask: &SourceMask, flag: &BorrowFlag, f: impl FnOn
 
 struct Cpu0;
 critical_section::set_impl!(Cpu0);
-// SAFETY: only CPU0 executes code using this backend or its protected state.
-// The CPU1 diagnostics link a fixed SRAM worker with no path to either.
-// The shims mask CPU0 IRQs and restore the full prior ICFG on nested release.
+// SAFETY: __rticx_irq_save checks CNUM on every acquisition and parks any
+// other core before it can enter the critical section. On CPU0 the shims
+// mask interrupts and restore the full prior ICFG on each nested release.
 unsafe impl critical_section::Impl for Cpu0 {
     unsafe fn acquire() -> u32 {
-        // SAFETY: this shim saves the current ICFG before masking IRQs on the active CPU.
+        // SAFETY: the shim returns only on CPU0 with IRQs masked and the old ICFG saved.
         unsafe { __rticx_irq_save() }
     }
     unsafe fn release(state: u32) {

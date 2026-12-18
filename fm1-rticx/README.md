@@ -470,8 +470,9 @@ tasks. A generic CPU1 executor would also need its own wake/dispatch
 mechanism and an audit of every global synchronization backend reachable
 from a submitted future. Construct and poll core-local futures on the core
 that owns their state. A remote spawn handle could enqueue owned `Send`
-commands. A `Send + 'static` future can still access a static protected by
-the current CPU0-only critical section.
+commands. A `Send + 'static` future can still try to access a static protected
+by the CPU0-only critical section. Attempting to enter that section on CPU1
+parks the worker with its interrupts disabled.
 
 ## Application setup
 

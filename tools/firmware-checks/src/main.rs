@@ -1,6 +1,7 @@
 //! Checks on the linked pi32v2 instructions and flash-off relocations.
 #![forbid(unsafe_code)]
 
+mod critical_section;
 mod machine;
 mod mixer;
 mod storage;
@@ -24,7 +25,9 @@ fn symbol(elf: &Elf<'_>, name: &str) -> Result<u32> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [check, path] = args.as_slice() else {
-        return Err("usage: fm1-firmware-checks storage|checkpoint|mixer ELF".into());
+        return Err(
+            "usage: fm1-firmware-checks storage|checkpoint|mixer|critical-section ELF".into(),
+        );
     };
     let bytes = fs::read(path)?;
     let elf = Elf::minimal_parse(&bytes)?;
@@ -32,6 +35,7 @@ fn main() -> Result<()> {
         Some("storage") => storage::image(&elf),
         Some("checkpoint") => storage::checkpoint(&elf),
         Some("mixer") => mixer::check(&elf),
+        Some("critical-section") => critical_section::check(&elf),
         _ => Err("unknown firmware check".into()),
     }
 }

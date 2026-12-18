@@ -42,6 +42,7 @@ if [[ $package == fm1 ]]; then
 fi
 
 if [[ $package == fm1-rticx ]]; then
+    ./fm1/scripts/host-tool.sh checks critical-section "${FM1_OUT:-target/firmware}/rticx-cpu1-audio.elf"
     # Exercise the native mixer from a downstream firmware binary.
     ./fm1/scripts/build-example.sh mix-bench
     ./fm1/scripts/host-tool.sh checks mixer "${FM1_OUT:-target/firmware}/mix-bench.elf"

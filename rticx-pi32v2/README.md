@@ -21,7 +21,10 @@ interrupt handler uses completed blocks to refill the audio DMA buffer.
 
 RTICX task attributes accept only `core = 0`. Shared-resource locks and async
 channels are local to CPU0 because the runtime implements critical sections
-by masking interrupts on that core.
+by masking interrupts on that core. The global `critical-section` backend
+checks the core ID on every acquisition. If CPU1 tries to enter, the backend
+disables interrupts on CPU1 and parks it until reset. Use the SRAM mailbox
+for communication between cores.
 
 ## Interrupts and priorities
 
