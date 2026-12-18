@@ -27,16 +27,14 @@ pub mod executor {
     }
 }
 
-// Each by-value receiver wins over an implicit borrow of an Installed handle.
-// Wrong arities make any unqualified call fail in the target build.
+// Wrong arities make unqualified by-value calls fail in the target build.
 #[allow(dead_code)]
 trait ExecutorMethods: Sized {
-    fn set_pending(self, _: ()) {}
-    fn try_allocate(self, _: ()) {}
-    fn spawn(self) {}
-    fn poll(self) {}
+    fn install(self) {}
+    fn try_start(self) {}
+    fn poll(self, _: ()) {}
 }
-impl<F: Future<Output = ()> + 'static> ExecutorMethods for rticx_pi32v2::executor::Installed<F> {}
+impl<T, I> ExecutorMethods for rticx_pi32v2::executor::Binding<T, I> {}
 
 #[rticx_pi32v2::app(device = crate, dispatchers = [SOFT0])]
 mod app {
@@ -99,7 +97,19 @@ mod app {
 
     #[cfg(replace_slot)]
     fn replace_slot() {
-        let other = rticx_pi32v2::executor::ExecSlot::new_from_witness(__rticx_async_Work);
-        __rticx_internal__Work__PTR.install(&other);
+        let other = rticx_pi32v2::executor::Slot::new(__rticx_async_Work);
+        rticx_pi32v2::executor::Binding::install(&__rticx_internal__Work__BINDING, &other);
+    }
+
+    #[cfg(wrong_task)]
+    fn wrong_task() {
+        // Same SpawnInput and output, different task.
+        let other = rticx_pi32v2::executor::Slot::new(__rticx_async_Background);
+        rticx_pi32v2::executor::Binding::install(&__rticx_internal__Work__BINDING, &other);
+    }
+
+    #[cfg(call_poll)]
+    fn call_poll() {
+        rticx_pi32v2::executor::Binding::poll(&__rticx_internal__Work__BINDING);
     }
 }

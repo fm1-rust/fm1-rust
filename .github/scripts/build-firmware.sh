@@ -140,13 +140,14 @@ if [[ $package == fm1-rticx ]]; then
     dispatch=(cargo rustc --color never --locked -p rticx-pi32v2 --example dispatcher-access
         --profile firmware --target "$PI32V2_TARGET" -Zjson-target-spec -Zbuild-std=core,compiler_builtins
         -Zbuild-std-features=compiler-builtins-mem --)
-    cases=(forge_irq forge_idle call_installer replace_slot forge_facade forge_token)
+    cases=(forge_irq forge_idle call_installer replace_slot call_poll wrong_task forge_facade forge_token)
     for flag in "${cases[@]}"; do dispatch+=(--check-cfg "cfg($flag)"); done
     "${dispatch[@]}"
     for flag in "${cases[@]}"; do
         case "$flag" in
             forge_irq|forge_idle) expect=E0423 ;;
             forge_facade) expect=E0308 ;;
+            wrong_task) expect=E0277 ;;
             forge_token) expect=E0603 ;;
             *) expect=E0133 ;;
         esac

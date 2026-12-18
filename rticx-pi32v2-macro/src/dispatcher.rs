@@ -1,12 +1,23 @@
 //! Harden the receiver and installer emitted by rticx-async-pass 0.2.1.
 //! Its dispatcher and idle executor otherwise have safe unit constructors.
 use proc_macro2::Ident;
-use quote::format_ident;
-use rticx_sw_pass::common::codegen::{dispatcher_ident, priority_ty_ident};
+use quote::{format_ident, quote};
+use rticx_async_pass::analyze::SubAnalysis;
+use rticx_sw_pass::common::codegen::{
+    dispatcher_ident, ident_uppercase, priority_ty_ident, sw_task_inputs_ident,
+};
 use std::collections::{HashMap, HashSet};
 use syn::{Expr, Fields, Item, ItemMod, Type, ext::IdentExt, parse_quote, visit_mut::VisitMut};
 
-pub(super) fn protect(module: &mut ItemMod, tasks: &[(Ident, u16)]) -> syn::Result<()> {
+pub(super) fn binding_ident(task: &Ident) -> Ident {
+    format_ident!("__rticx_internal__{task}__BINDING")
+}
+
+fn wake_ident(task: &Ident) -> Ident {
+    format_ident!("__rticx_internal__{task}__wake")
+}
+
+pub(super) fn protect(module: &mut ItemMod, model: &SubAnalysis) -> syn::Result<()> {
     let Some((_, items)) = &mut module.content else {
         return Err(syn::Error::new(
             module.ident.span(),
@@ -14,11 +25,13 @@ pub(super) fn protect(module: &mut ItemMod, tasks: &[(Ident, u16)]) -> syn::Resu
         ));
     };
     let mut dispatchers = HashSet::new();
-    let mut installers = Vec::new();
-    let priorities: HashSet<_> = tasks.iter().map(|&(_, p)| p).collect();
-    for priority in priorities {
-        let group = priority_ty_ident(priority, 0);
-        installers.push(format_ident!("__rticx_internal__{group}__try_install"));
+    // Use the async pass's analyzed groups for every part of a binding,
+    // including the idle tasks. Preserve the upstream queue drain order.
+    let mut groups = model.tasks_priority_map.clone();
+    if !model.prio_0_tasks.is_empty() {
+        groups.insert(0, model.prio_0_tasks.clone());
+    }
+    for (&priority, tasks) in &groups {
         let dispatcher = if priority == 0 {
             format_ident!("__RticxAsyncPrio0ExecutorCore0")
         } else {
@@ -59,7 +72,19 @@ pub(super) fn protect(module: &mut ItemMod, tasks: &[(Ident, u16)]) -> syn::Resu
                     }
                     let (_, path, _) = i.trait_.as_mut().expect("matched dispatcher trait");
                     *path = parse_quote!(self::rticx_traits::#path);
-                    DispatcherBody.visit_item_impl_mut(i);
+                    let mut polls = Polls(
+                        tasks
+                            .iter()
+                            .map(|(t, _, _)| (wake_ident(t), binding_ident(t)))
+                            .collect(),
+                    );
+                    polls.visit_item_impl_mut(i);
+                    if !polls.0.is_empty() {
+                        return Err(syn::Error::new(
+                            dispatcher.span(),
+                            "missing RTICX task poll",
+                        ));
+                    }
                     saw_dispatch = true;
                 }
                 _ => {}
@@ -108,32 +133,65 @@ pub(super) fn protect(module: &mut ItemMod, tasks: &[(Ident, u16)]) -> syn::Resu
             _ => {}
         }
     }
-    for name in installers {
+    let mut startup_tasks = Vec::new();
+    for (priority, tasks) in groups {
+        let group = priority_ty_ident(priority, 0);
+        let name = format_ident!("__rticx_internal__{group}__try_install");
         let f = required(&mut functions, &name)?;
         f.sig.unsafety = Some(parse_quote!(unsafe));
         f.attrs.push(parse_quote! {
             #[doc = "# Safety\nThe owning dispatcher must serialize calls after the task \
                      and its slot are initialized. The selected task must have a queued input."]
         });
-        DispatcherBody.visit_block_mut(&mut f.block);
-    }
-    for (task, _) in tasks {
-        let name = format_ident!("__rticx_internal__{task}__wake");
-        let f = required(&mut functions, &name)?;
-        DispatcherBody.visit_block_mut(&mut f.block);
+        let mut arms = Vec::new();
+        for (task, _, _) in tasks {
+            let binding = binding_ident(&task);
+            let wake = wake_ident(&task);
+            let slot = required(
+                &mut statics,
+                &format_ident!("__rticx_internal__{task}__PTR"),
+            )?;
+            slot.ident = binding.clone();
+            slot.ty = parse_quote!(__rticx_backend::executor::Binding<#task, <#task as self::RticAsyncTask>::SpawnInput>);
+            slot.expr = parse_quote!(__rticx_backend::executor::Binding::new(self::#wake));
+
+            // Wakers set their own pending bit. Only interrupt dispatchers
+            // need an extra notification. The idle loop already polls.
+            let callback = required(&mut functions, &wake)?;
+            callback.block = if priority == 0 {
+                parse_quote!({})
+            } else {
+                let irq = &model.dispatcher_priority_map[&priority];
+                parse_quote!({ __rticx_backend::export::pend(__rticx_backend::Interrupt::#irq); })
+            };
+
+            let storage = ident_uppercase(&task);
+            let inputs = sw_task_inputs_ident(&task);
+            arms.push(quote! {
+                #group::#task => unsafe {
+                    __rticx_backend::executor::Binding::try_start(&self::#binding, || {
+                        let input = __rticx_backend::export::Queue::take_input(&self::#inputs);
+                        (__rticx_backend::export::TaskStorage::assume_init_mut(&mut self::#storage), input)
+                    })
+                }
+            });
+            startup_tasks.push(task);
+        }
+        f.block = parse_quote!({ match task { #(#arms),* } });
     }
     let entry = required(&mut functions, &format_ident!("main"))?;
-    if !entry.attrs.iter().any(|a| {
+    let Some(attr) = entry.attrs.iter_mut().find(|a| {
         a.path()
             .segments
             .last()
             .is_some_and(|s| s.ident == "__entry")
-    }) {
+    }) else {
         return Err(syn::Error::new(
             entry.sig.ident.span(),
             "missing RTICX startup attribute",
         ));
-    }
+    };
+    *attr = parse_quote!(#[__rticx_backend::__entry(#(#startup_tasks),*)]);
     let mut startup = Startup {
         dispatchers: &dispatchers,
         storage: HashSet::new(),
@@ -230,31 +288,22 @@ impl VisitMut for Startup<'_> {
     }
 }
 
-// The async pass uses method syntax where the app's extension traits are in scope.
-// A by-value trait method can take the handle before Rust borrows it for an
-// inherent method. In particular, a wake caller must never gain authority to poll.
-struct DispatcherBody;
-impl VisitMut for DispatcherBody {
+// Replace just the per-task poll blocks in the pinned async pass. Keep
+// scheduling, overflow handling, and re-pending in the upstream dispatcher.
+struct Polls(HashMap<Ident, Ident>);
+impl VisitMut for Polls {
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
-        if let Expr::MethodCall(call) = expr
-            && let Expr::Path(exec) = call.receiver.as_ref()
-            && exec.path.is_ident("exec")
-            && matches!(
-                call.method.to_string().as_str(),
-                "set_pending" | "try_allocate" | "spawn" | "poll"
-            )
+        if let Expr::Block(block) = expr
+            && let [
+                syn::Stmt::Local(_),
+                syn::Stmt::Expr(Expr::MethodCall(call), _),
+            ] = block.block.stmts.as_slice()
+            && call.method == "poll"
+            && let Some(Expr::Path(wake)) = call.args.first()
+            && let Some(binding) = wake.path.get_ident().and_then(|w| self.0.remove(w))
         {
-            let method = &call.method;
-            let args = &call.args;
-            *expr = parse_quote!(__rticx_backend::executor::Installed::#method(&#exec, #args));
-            return;
-        }
-        if let Expr::MethodCall(call) = expr
-            && call.method == "assume_init_mut"
-            && call.args.is_empty()
-        {
-            let slot = &call.receiver;
-            *expr = parse_quote!(__rticx_backend::export::TaskStorage::assume_init_mut(&mut #slot));
+            *expr =
+                parse_quote!(unsafe { __rticx_backend::executor::Binding::poll(&self::#binding) });
             return;
         }
         syn::visit_mut::visit_expr_mut(self, expr);

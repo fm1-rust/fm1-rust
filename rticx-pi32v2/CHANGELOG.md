@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- [BREAKING] Replace the hidden executor pointer and recovery API with a
+  binding typed by task and spawn input. Use the matching application
+  macro. The public `Task::spawn` interface is unchanged.
 - [BREAKING] Import `ReceiveError` and `TrySendError` from
   `rticx_pi32v2::asynchronous::channel`. The channel now defines its own
   errors and no longer depends on `rtic-sync`. The variants are unchanged.

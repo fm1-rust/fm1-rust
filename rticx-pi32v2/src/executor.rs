@@ -1,141 +1,162 @@
 //! Private ABI between the CPU0 application macro and its dispatcher.
 use core::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{OnceCell, RefCell},
+    fmt,
     future::Future,
     pin::Pin,
     ptr,
-    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
     task::{Context, RawWaker, RawWakerVTable, Waker},
 };
 
-/// Storage allocated in the non-returning CPU0 entry frame.
+/// The non-returning entry frame holds the anonymous future and its factory
+/// together. The generated function item is zero-sized.
 #[derive(Debug)]
-pub struct ExecSlot<F: Future<Output = ()> + 'static> {
+pub struct Slot<F, M> {
     future: RefCell<Option<F>>,
-    occupied: Cell<bool>,
-    pending: AtomicBool,
-    wake: OnceCell<fn()>,
+    make: M,
 }
 
-impl<F: Future<Output = ()> + 'static> ExecSlot<F> {
-    pub fn new_from_witness<T, I>(_: fn(T, I) -> F) -> Self {
+impl<F, M> Slot<F, M> {
+    pub const fn new(make: M) -> Self {
         Self {
             future: RefCell::new(None),
-            occupied: Cell::new(false),
-            pending: AtomicBool::new(false),
-            wake: OnceCell::new(),
+            make,
         }
     }
 }
 
-/// A single assignment, type-erased slot address in the generated application.
-#[derive(Debug, Default)]
-pub struct ExecSlotPtr(AtomicPtr<()>);
-impl ExecSlotPtr {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self(AtomicPtr::new(ptr::null_mut()))
-    }
-
-    /// # Safety
-    /// Keep the slot live at this address for the rest of the firmware's lifetime.
-    /// After installation, access it only through the generated dispatcher and
-    /// its wake callback. Every recovery must use the same concrete future type.
-    pub unsafe fn install<F: Future<Output = ()> + 'static>(&self, slot: &ExecSlot<F>) {
-        let address = ptr::from_ref(slot).cast_mut().cast();
-        assert!(
-            self.0
-                .compare_exchange(
-                    ptr::null_mut(),
-                    address,
-                    Ordering::Release,
-                    Ordering::Relaxed
-                )
-                .is_ok(),
-            "executor slot already installed"
-        );
-    }
+// An async fn's return type cannot be named in a static. Coerce the slot to
+// this interface once, while rustc still knows F. Both operations then use
+// that same F without recovering it from a pointer or a second witness.
+trait Driver<T: 'static, I> {
+    fn try_start(&self, take: fn() -> (&'static mut T, I)) -> bool;
+    fn poll(&'static self, signal: &'static Signal);
 }
 
-/// Only a dispatcher that owns the task may reserve, initialize or poll it.
-/// A waker may only signal the pending flag.
-#[derive(Debug)]
-pub struct Installed<F: Future<Output = ()> + 'static>(&'static ExecSlot<F>);
-
-/// # Safety
-/// Use the witness for this slot. Only its designated, non-reentrant CPU0
-/// dispatcher may drive the future. Other contexts may only call `set_pending`.
-pub unsafe fn recover_slot<F: Future<Output = ()> + 'static, T, I>(
-    _: fn(T, I) -> F,
-    ptr: &'static ExecSlotPtr,
-) -> Installed<F> {
-    let address = ptr.0.load(Ordering::Acquire).cast::<ExecSlot<F>>();
-    assert!(!address.is_null(), "executor accessed before startup");
-    // SAFETY: install published permanent storage. Its concrete type is
-    // established by the generated witness, including for stale wakeups.
-    Installed(unsafe { &*address })
-}
-
-impl<F: Future<Output = ()> + 'static> Installed<F> {
-    pub fn set_pending(&self) {
-        self.0.pending.store(true, Ordering::Release);
-    }
-
-    #[must_use]
-    pub fn try_allocate(&self) -> bool {
-        !self.0.occupied.replace(true)
-    }
-
-    /// # Safety
-    /// The generated installer reserved the slot before borrowing its task.
-    pub unsafe fn spawn(&self, future: F) {
-        let mut storage = self.0.future.borrow_mut();
-        assert!(
-            self.0.occupied.get() && storage.is_none(),
-            "slot is not reserved"
-        );
-        *storage = Some(future);
-        self.set_pending();
-    }
-
-    pub fn poll(&self, wake: fn()) -> bool {
-        let slot = self.0;
-        if !slot.occupied.get() {
+impl<T: 'static, I, F, M> Driver<T, I> for Slot<F, M>
+where
+    F: Future<Output = ()> + 'static,
+    M: Fn(&'static mut T, I) -> F,
+{
+    fn try_start(&self, take: fn() -> (&'static mut T, I)) -> bool {
+        let Ok(mut storage) = self.future.try_borrow_mut() else {
+            return false;
+        };
+        if storage.is_some() {
             return false;
         }
-        // The dispatcher visits every task at its priority. A sleeping task
-        // needs no storage borrow or atomic read-modify-write. A racing wake
-        // leaves pending set and schedules another dispatcher pass.
-        if !slot.pending.load(Ordering::Relaxed) {
-            return true;
-        }
-        let Ok(mut storage) = slot.future.try_borrow_mut() else {
-            // A wake during poll stays pending for the next dispatcher pass.
-            return true;
+        // Reserve the empty slot before dequeuing or borrowing the task.
+        // The same borrow excludes re-entry until construction finishes.
+        let (task, input) = take();
+        *storage = Some((self.make)(task, input));
+        true
+    }
+
+    fn poll(&'static self, signal: &'static Signal) {
+        let Ok(mut storage) = self.future.try_borrow_mut() else {
+            return;
         };
-        if slot.pending.swap(false, Ordering::AcqRel) {
-            // SAFETY: install keeps the slot at this address forever. Spawn
-            // writes only into None. Pin::set below drops a completed future
-            // in place while the RefCell borrow still excludes re-entry.
-            let mut pinned = unsafe { Pin::new_unchecked(&mut *storage) };
-            if let Some(future) = pinned.as_mut().as_pin_mut() {
-                let callback: &'static fn() = slot.wake.get_or_init(|| wake);
-                // SAFETY: WAKER reads an immutable function pointer at a
-                // permanent address. Clones share it and require no destructor.
-                let waker = unsafe { Waker::new(ptr::from_ref(callback).cast(), &WAKER) };
-                if future.poll(&mut Context::from_waker(&waker)).is_ready() {
-                    pinned.set(None);
-                    slot.occupied.set(false);
-                }
+        if !signal.pending.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        // SAFETY: install pins the slot permanently. Only try_start writes
+        // into None. Keep the borrow until Pin::set has dropped F in place.
+        let mut pinned = unsafe { Pin::new_unchecked(&mut *storage) };
+        if let Some(future) = pinned.as_mut().as_pin_mut() {
+            let waker = signal.waker();
+            if future.poll(&mut Context::from_waker(&waker)).is_ready() {
+                pinned.set(None);
             }
         }
-        slot.occupied.get()
     }
 }
 
-// Waker::will_wake compares both the data pointer (unique to each slot)
-// and the vtable address. A const can give poll and clone_waker different
-// copies, making Embassy wake the task on every repeat registration.
+/// One static per task. Only its dispatcher can reach the installed driver.
+pub struct Binding<T: 'static, I: 'static> {
+    driver: OnceCell<&'static dyn Driver<T, I>>,
+    signal: Signal,
+}
+
+// SAFETY: only startup and the owning CPU0 dispatcher may access driver,
+// through unsafe methods. Wakers share only the separate Sync signal.
+unsafe impl<T, I> Sync for Binding<T, I> {}
+
+impl<T, I> fmt::Debug for Binding<T, I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Binding").finish_non_exhaustive()
+    }
+}
+
+impl<T, I> Binding<T, I> {
+    pub const fn new(pend: fn()) -> Self {
+        Self {
+            driver: OnceCell::new(),
+            signal: Signal {
+                pending: AtomicBool::new(false),
+                pend,
+            },
+        }
+    }
+
+    /// # Safety
+    /// Install once on CPU0 before enabling dispatch. Keep the slot at this
+    /// address forever, accessible only to this binding's dispatcher. The
+    /// factory may borrow the task only for the lifetime of its future.
+    pub unsafe fn install<F, M>(&'static self, slot: &Slot<F, M>)
+    where
+        F: Future<Output = ()> + 'static,
+        M: Fn(&'static mut T, I) -> F + 'static,
+    {
+        // SAFETY: the non-returning entry keeps this exact slot live. Only
+        // its lifetime changes here. Rust builds the vtable for Slot<F, M>.
+        let permanent = unsafe { &*ptr::from_ref(slot) };
+        assert!(
+            self.driver.set(permanent).is_ok(),
+            "executor already installed"
+        );
+    }
+
+    /// # Safety
+    /// Only the owning CPU0 dispatcher may call this after installation.
+    /// When the slot is free, take must supply the initialized task and the
+    /// next queued input for this binding.
+    pub unsafe fn try_start(&'static self, take: fn() -> (&'static mut T, I)) -> bool {
+        let driver = self.driver.get().expect("executor accessed before startup");
+        if !driver.try_start(take) {
+            return false;
+        }
+        self.signal.pending.store(true, Ordering::Release);
+        true
+    }
+
+    /// # Safety
+    /// Only the owning CPU0 dispatcher may call this after installation.
+    pub unsafe fn poll(&'static self) {
+        // A sleeping task needs no virtual call or atomic read-modify-write.
+        // A racing wake sets pending and requests another dispatcher pass.
+        if self.signal.pending.load(Ordering::Relaxed) {
+            let driver = self.driver.get().expect("executor accessed before startup");
+            driver.poll(&self.signal);
+        }
+    }
+}
+
+struct Signal {
+    pending: AtomicBool,
+    pend: fn(),
+}
+
+impl Signal {
+    fn waker(&'static self) -> Waker {
+        // SAFETY: every clone points only to this permanent Sync signal.
+        // Sharing it requires neither a reference count nor a destructor.
+        unsafe { Waker::new(ptr::from_ref(self).cast(), &WAKER) }
+    }
+}
+
+// Waker::will_wake compares both the per-task signal and the vtable address.
+// A static keeps clones and repeated registrations identical across crates.
 static WAKER: RawWakerVTable = RawWakerVTable::new(clone_waker, wake, wake, |_| {});
 
 fn clone_waker(data: *const ()) -> RawWaker {
@@ -143,14 +164,12 @@ fn clone_waker(data: *const ()) -> RawWaker {
 }
 
 /// # Safety
-/// `data` must point to an aligned, initialized `fn()` value that stays live
-/// and immutable while any waker using it exists. The callback must be safe
-/// to invoke from any thread that can wake the task.
+/// `data` must point to the permanent signal supplied by `Signal::waker`.
 unsafe fn wake(data: *const ()) {
-    // SAFETY: only poll creates these wakers, with a permanent, initialized
-    // fn() as data. The generated callback only signals the slot and its IRQ.
-    let callback = unsafe { *data.cast::<fn()>() };
-    callback();
+    // SAFETY: Signal::waker and its clones supply a permanent Signal.
+    let signal = unsafe { &*data.cast::<Signal>() };
+    signal.pending.store(true, Ordering::Release);
+    (signal.pend)();
 }
 
 #[cfg(test)]
@@ -159,10 +178,10 @@ mod tests {
     extern crate std;
     use super::*;
     use alloc::boxed::Box;
-    use core::{marker::PhantomPinned, sync::atomic::AtomicUsize, task::Poll};
+    use core::{cell::Cell, marker::PhantomPinned, sync::atomic::AtomicUsize, task::Poll};
     use std::sync::Mutex;
 
-    static PTR: ExecSlotPtr = ExecSlotPtr::new();
+    static TASK: Binding<(), ()> = Binding::new(|| {});
     static POLLS: AtomicUsize = AtomicUsize::new(0);
     static DROPS: AtomicUsize = AtomicUsize::new(0);
     static SAVED: Mutex<Option<Waker>> = Mutex::new(None);
@@ -173,27 +192,28 @@ mod tests {
         _pin: PhantomPinned,
     }
 
-    fn make((): (), (): ()) -> Check {
+    fn make(_: &'static mut (), (): ()) -> Check {
         Check {
             address: Cell::new(ptr::null()),
             _pin: PhantomPinned,
         }
     }
 
-    fn signal() {
-        // SAFETY: PTR permanently holds the slot for make; waking only sets the flag.
-        unsafe { recover_slot(make, &PTR) }.set_pending();
+    fn poll() {
+        // SAFETY: the test thread owns the installed dispatcher.
+        unsafe { TASK.poll() }
     }
 
-    fn owner() -> Installed<Check> {
-        // SAFETY: the test runs all dispatcher operations on this test thread.
-        unsafe { recover_slot(make, &PTR) }
+    fn check_busy() {
+        // SAFETY: same dispatcher. A live reservation must leave inputs alone.
+        assert!(!unsafe { TASK.try_start(|| unreachable!("busy task consumed an input")) });
     }
 
     impl Future for Check {
         type Output = ();
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
             let address = ptr::from_ref(&*self);
+            POLLS.fetch_add(1, Ordering::Relaxed);
             if self.address.get().is_null() {
                 self.address.set(address);
                 *SAVED.lock().expect("waker lock") = Some(cx.waker().clone());
@@ -203,12 +223,10 @@ mod tests {
                 std::thread::spawn(move || waker.wake())
                     .join()
                     .expect("wake during poll");
-                assert!(owner().poll(signal)); // nested poll cannot acquire the future
-                POLLS.fetch_add(1, Ordering::Relaxed);
+                poll(); // nested poll must leave the wake pending
                 Poll::Pending
             } else {
                 assert_eq!(self.address.get(), address);
-                POLLS.fetch_add(1, Ordering::Relaxed);
                 Poll::Ready(())
             }
         }
@@ -217,26 +235,30 @@ mod tests {
     impl Drop for Check {
         fn drop(&mut self) {
             assert_eq!(self.address.get(), ptr::from_ref(self));
-            assert!(!owner().try_allocate());
+            check_busy();
             DROPS.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     #[test]
     fn stale_wake_reservation_reentry_and_pinned_drop() {
-        let slot = Box::leak(Box::new(ExecSlot::new_from_witness(make)));
-        // SAFETY: PTR roots this allocation for the program lifetime.
-        unsafe { PTR.install(slot) };
-        let exec = owner();
-        assert!(exec.try_allocate());
-        exec.set_pending();
-        assert!(exec.poll(signal)); // the original safe reproducer
-        assert_eq!(POLLS.load(Ordering::Relaxed), 0);
+        let slot = Box::leak(Box::new(Slot::new(make)));
+        // SAFETY: TASK exclusively owns this allocation for the program lifetime.
+        unsafe { TASK.install(slot) };
         for n in 1..=2 {
-            // SAFETY: this dispatcher owns the preceding reservation.
-            unsafe { exec.spawn(make((), ())) };
-            assert!(exec.poll(signal));
-            assert!(!exec.poll(signal));
+            // SAFETY: this thread owns TASK and supplies a fresh unit task.
+            assert!(unsafe {
+                TASK.try_start(|| {
+                    TASK.signal.waker().wake();
+                    poll(); // a reservation is not yet an initialized future
+                    check_busy();
+                    (Box::leak(Box::new(())), ())
+                })
+            });
+            check_busy();
+            poll();
+            check_busy();
+            poll();
             assert_eq!(POLLS.load(Ordering::Relaxed), 2 * n);
             assert_eq!(DROPS.load(Ordering::Relaxed), n);
             let waker = SAVED
@@ -247,10 +269,8 @@ mod tests {
             std::thread::spawn(move || waker.wake())
                 .join()
                 .expect("wake returned");
-            assert!(!exec.poll(signal)); // stale wake on empty slot
-            if n == 1 {
-                assert!(exec.try_allocate());
-            }
+            poll(); // stale wake on empty slot
+            assert_eq!(POLLS.load(Ordering::Relaxed), 2 * n);
         }
     }
 }
