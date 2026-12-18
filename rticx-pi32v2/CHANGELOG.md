@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rticx_pi32v2::asynchronous::channel`. The channel now defines its own
   errors and no longer depends on `rtic-sync`. The variants are unchanged.
 
+### Fixed
+
+- Require `rticx-pi32v2-macro` 0.3.0-pre for the fixes to async task
+  bindings, executor slot initialization, and startup hook calls.
+
 ## 0.2.1 (2026-12-18)
 
 ### Changed

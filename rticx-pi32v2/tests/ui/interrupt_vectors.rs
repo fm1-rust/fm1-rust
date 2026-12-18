@@ -20,7 +20,7 @@ impl Alias for rticx_pi32v2::Interrupt {
 }
 
 macro_rules! bind {
-    ($source:ident) => {
+    ($source:ident $(, $irq:ident)?) => {
         #[rticx_pi32v2::app(device = crate, dispatchers = [])]
         mod app {
             #[cfg(forge_vector)]
@@ -39,11 +39,28 @@ macro_rules! bind {
             impl RticTask for Handler {
                 fn exec(&mut self) {}
             }
+
+            #[async_task(init = generated $(, binds = $irq)?)]
+            struct Work;
+            impl RticAsyncTask for Work {
+                type SpawnInput = ();
+                async fn exec(&mut self, _: ()) {}
+            }
+
+            // A second impl can live outside the core pass's impl collection.
+            mod hardware {
+                use super::*;
+                impl RticTask for Work {
+                    fn exec(&mut self) {}
+                }
+            }
         }
     };
 }
 
-#[cfg(not(forge_vector))]
+#[cfg(not(any(forge_vector, async_binding)))]
 bind!(USB0);
 #[cfg(forge_vector)]
 bind!(TIMER2);
+#[cfg(async_binding)]
+bind!(USB0, SOFT1);

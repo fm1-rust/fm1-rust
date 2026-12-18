@@ -31,18 +31,25 @@ impl SlotPtr {
 static FIRST: SlotPtr = SlotPtr::new();
 static SECOND: SlotPtr = SlotPtr::new();
 
+fn witness() -> u32 {
+    0
+}
+
 // The async pass emits one such block per task. Only compare addresses while
 // entry is running. The target entry lives for the lifetime of the application.
 #[__entry]
 fn distinct_slots() -> bool {
     {
-        let __s = core::mem::ManuallyDrop::new(0u32);
+        let __s = core::mem::ManuallyDrop::new(witness());
         FIRST.store(ptr::from_ref(&*__s).cast_mut(), Relaxed);
     }
     {
-        let __s = core::mem::ManuallyDrop::new(0u32);
+        let __s = core::mem::ManuallyDrop::new(witness());
         SECOND.store(ptr::from_ref(&*__s).cast_mut(), Relaxed);
     }
+    // A nested post_init item must not change the witness used above.
+    fn witness() {}
+    witness();
     FIRST.0.load(Relaxed) != SECOND.0.load(Relaxed)
 }
 

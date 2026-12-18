@@ -146,6 +146,14 @@ fn validate_cores(module: &syn::ItemMod) -> syn::Result<Vec<(Ident, u16)>> {
                 ));
             }
             if name == "async_task" {
+                // The async pass forwards binds to the core pass. Its IRQ handler
+                // would borrow the task while a future still owns &mut self.
+                if let Some(irq) = args.get_expr("binds") {
+                    return Err(syn::Error::new_spanned(
+                        irq,
+                        "an async task cannot bind an interrupt",
+                    ));
+                }
                 async_tasks.push((ident.clone(), args.take_u16("priority")?.unwrap_or(0)));
             }
         }
@@ -197,7 +205,24 @@ pub fn __entry(_: TokenStream, item: TokenStream) -> TokenStream {
     // Keep its local in the scope of the non-returning entry so IRQs can
     // keep using the address and LLVM cannot reuse it for another slot.
     let mut entry = vec![parse_quote!(unsafe { __rticx_backend::export::reset() };)];
-    for stmt in f.block.stmts {
+    let mut stmts = f.block.stmts.into_iter();
+    while let Some(stmt) = stmts.next() {
+        // The core pass places post_init and its call in the entry block.
+        // An attribute on the hook can expand to additional items, shadowing
+        // the witness used to select a slot's concrete future type. Confine
+        // those names to the hook itself, including its invocation.
+        if let syn::Stmt::Item(syn::Item::Fn(hook)) = &stmt {
+            if let Some(syn::Stmt::Expr(Expr::Call(call), Some(_))) = stmts.next()
+                && matches!(call.func.as_ref(), Expr::Path(p) if p.path.is_ident(&hook.sig.ident))
+                && call.args.is_empty()
+            {
+                entry.push(parse_quote!({ #hook #call; }));
+                continue;
+            }
+            return syn::Error::new_spanned(hook, "unexpected RTICX post_init call")
+                .into_compile_error()
+                .into();
+        }
         if let syn::Stmt::Expr(Expr::Block(block), None) = &stmt
             && let [
                 syn::Stmt::Local(slot),
@@ -232,7 +257,16 @@ pub fn __entry(_: TokenStream, item: TokenStream) -> TokenStream {
             entry.push(stmt);
         }
     }
-    f.block.stmts = entry;
+    // A cfg-disabled init or post_init can leave its call resolving to
+    // an imported unsafe function. A separate const item checks the body
+    // in a safe context. Coerce the closure to an unsafe function pointer
+    // so user code nested in it cannot call startup again.
+    let output = &f.sig.output;
+    f.block = parse_quote!({
+        const __RTICX_START: unsafe fn() #output = || { #(#entry)* };
+        // SAFETY: the assembly entry invokes startup exactly once on CPU0.
+        unsafe { __RTICX_START() }
+    });
     quote!(#f).into()
 }
 
@@ -438,6 +472,27 @@ impl AsyncPassBackend for Cpu0 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_interrupt_bound_async_tasks() {
+        for attr in [
+            quote!(#[async_task(binds = SOFT1)]),
+            quote!(#[async_task(priority = 1, binds = TIMER5)]),
+        ] {
+            let app = parse_quote!(
+                mod app {
+                    #attr
+                    struct Work;
+                }
+            );
+            assert_eq!(
+                validate_cores(&app)
+                    .expect_err("interrupt binding on an async task")
+                    .to_string(),
+                "an async task cannot bind an interrupt"
+            );
+        }
+    }
 
     #[test]
     fn rejects_unsupported_controller_bindings() {

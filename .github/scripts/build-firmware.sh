@@ -99,7 +99,7 @@ if [[ $package == fm1-rticx ]]; then
 
     vectors=(cargo rustc --color never --locked -p rticx-pi32v2 --example interrupt-vectors
         --profile firmware --target "$PI32V2_TARGET" -Zjson-target-spec -Zbuild-std=core,compiler_builtins
-        -Zbuild-std-features=compiler-builtins-mem -- --check-cfg 'cfg(forge_vector)')
+        -Zbuild-std-features=compiler-builtins-mem -- --check-cfg 'cfg(forge_vector)' --check-cfg 'cfg(async_binding)')
     "${vectors[@]}"
     if "${vectors[@]}" --cfg forge_vector >"$log" 2>&1; then
         echo "application trait constant accepted as an interrupt vector" >&2
@@ -107,11 +107,18 @@ if [[ $package == fm1-rticx ]]; then
     fi
     grep -F 'no `TIMER2` in `Interrupt`' "$log" || { cat "$log" >&2; exit 1; }
 
+    if "${vectors[@]}" --cfg async_binding >"$log" 2>&1; then
+        echo "async task accepted an interrupt binding" >&2
+        exit 1
+    fi
+    grep -F 'error: an async task cannot bind an interrupt' "$log" || { cat "$log" >&2; exit 1; }
+
     names=(cargo rustc --color never --locked -p rticx-pi32v2 --example generated-names
         --profile firmware --target "$PI32V2_TARGET" -Zjson-target-spec -Zbuild-std=core,compiler_builtins
         -Zbuild-std-features=compiler-builtins-mem --)
     cases=(duplicate_entry duplicate_wake duplicate_storage duplicate_installer)
     for flag in "${cases[@]}"; do names+=(--check-cfg "cfg($flag)"); done
+    names+=(--check-cfg 'cfg(unsafe_init)' --check-cfg 'cfg(unsafe_post_init)')
     "${names[@]}"
     for flag in "${cases[@]}"; do
         if "${names[@]}" --cfg "$flag" >"$log" 2>&1; then
@@ -119,6 +126,14 @@ if [[ $package == fm1-rticx ]]; then
             exit 1
         fi
         grep -F 'error: ambiguous generated RTICX item' "$log" || { cat "$log" >&2; exit 1; }
+    done
+
+    for flag in unsafe_init unsafe_post_init; do
+        if "${names[@]}" --cfg "$flag" >"$log" 2>&1; then
+            echo "unsafe startup hook compiled: $flag" >&2
+            exit 1
+        fi
+        grep -F 'error[E0133]' "$log" || { cat "$log" >&2; exit 1; }
     done
 
     dispatch=(cargo rustc --color never --locked -p rticx-pi32v2 --example dispatcher-access
