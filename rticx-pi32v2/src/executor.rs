@@ -133,7 +133,11 @@ impl<F: Future<Output = ()> + 'static> Installed<F> {
     }
 }
 
-const WAKER: RawWakerVTable = RawWakerVTable::new(clone_waker, wake, wake, |_| {});
+// Waker::will_wake compares both the data pointer (unique to each slot)
+// and the vtable address. A const can give poll and clone_waker different
+// copies, making Embassy wake the task on every repeat registration.
+static WAKER: RawWakerVTable = RawWakerVTable::new(clone_waker, wake, wake, |_| {});
+
 fn clone_waker(data: *const ()) -> RawWaker {
     RawWaker::new(data, &WAKER)
 }
