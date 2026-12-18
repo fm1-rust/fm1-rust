@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `DeadlineClock::start` and `start_with_slots` now return a copyable
+  `embedded_hal_async::delay::DelayNs` handle. Drivers share the timer
+  queue, which retains ownership of TIMER2.
+
 ### Changed
 
 - Re-export `fm1` 0.3 as `bsp`. The `Timer5` interrupt handle owns the

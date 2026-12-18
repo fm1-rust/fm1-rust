@@ -5,8 +5,12 @@ use super::{
 };
 use core::cell::RefCell;
 use critical_section::Mutex;
-use fm1::time::{Alarm, Timers, cycles};
-use rtic_time::fugit::{Duration, WrappingInstant};
+use fm1::time::{Alarm, Timers, cycles, ns_to_cycles};
+use rtic_time::{
+    Timebase,
+    embedded_hal_async::delay::DelayNs,
+    fugit::{Duration, WrappingInstant},
+};
 use static_cell::ConstStaticCell;
 
 const HZ: u64 = Timers::CRYSTAL_HZ as u64;
@@ -30,6 +34,9 @@ static COMPARE: Mutex<RefCell<Option<Compare>>> = Mutex::new(RefCell::new(None))
 /// Keep deadlines less than 2³¹ cycles (about 89 seconds) ahead. Absolute
 /// periodic deadlines can continue across any number of counter rollovers.
 ///
+/// Both start methods return a copyable [`DelayNs`] handle. Each driver can
+/// own a copy while the queue retains exclusive access to TIMER2.
+///
 /// A new pending wait panics on poll if all slots are occupied. A slot becomes
 /// available when its wait completes or is dropped. See [`Self::start_with_slots`].
 #[derive(Clone, Copy, Debug)]
@@ -43,17 +50,20 @@ impl DeadlineClock {
     ///
     /// # Panics
     /// Panics if this clock has already started.
-    pub fn start<const PRIORITY: u8>(alarm: Alarm) {
+    pub fn start<const PRIORITY: u8>(alarm: Alarm) -> Self {
         static SLOTS: ConstStaticCell<[TimerSlot; 16]> =
             ConstStaticCell::new([const { TimerSlot::EMPTY }; 16]);
-        Self::start_with_slots::<PRIORITY>(alarm, SLOTS.take());
+        Self::start_with_slots::<PRIORITY>(alarm, SLOTS.take())
     }
 
     /// Start TIMER2 with one caller-supplied slot per outstanding delay or timeout.
     ///
     /// # Panics
     /// Panics if the storage is empty or this clock has already started.
-    pub fn start_with_slots<const PRIORITY: u8>(alarm: Alarm, slots: &'static mut [TimerSlot]) {
+    pub fn start_with_slots<const PRIORITY: u8>(
+        alarm: Alarm,
+        slots: &'static mut [TimerSlot],
+    ) -> Self {
         const {
             assert!(
                 PRIORITY >= 1 && PRIORITY <= 8,
@@ -70,10 +80,22 @@ impl DeadlineClock {
                 rticx_pi32v2::export::install_timer2(u16::from(PRIORITY))
             };
         });
+        Self(())
     }
 }
 
 queue::impl_timebase!(DeadlineClock, DeadlineInstant, DeadlineDuration, QUEUE);
+
+impl DelayNs for DeadlineClock {
+    // The trait's default microsecond and millisecond delays split long
+    // waits into u32 nanosecond chunks. Each spans at most 4.3 seconds,
+    // well inside TIMER4's 89-second comparison horizon.
+    async fn delay_ns(&mut self, ns: u32) {
+        // Round up once. Timebase::delay already adds a tick for the
+        // unknown counter phase on each nonzero wait.
+        Self::delay(DeadlineDuration::from_ticks(ns_to_cycles(ns))).await;
+    }
+}
 
 // Positive differences in the wrapping half range are future deadlines.
 // An already due deadline needs only the minimum nonzero hardware period.
@@ -120,7 +142,45 @@ unsafe extern "C" fn interrupt() {
 
 #[cfg(test)]
 mod tests {
-    use super::period;
+    use super::{ConstStaticCell, DeadlineClock, DelayNs, QUEUE, TimerSlot, period};
+    use core::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+
+    #[test]
+    fn async_hal_delays_round_up_and_release_the_slot_on_cancel() {
+        // Host TIMER4 stays at zero. Observe each scheduled deadline, then
+        // cancel the future and reuse the only slot without touching MMIO.
+        static SLOT: ConstStaticCell<[TimerSlot; 1]> = ConstStaticCell::new([TimerSlot::EMPTY]);
+        QUEUE.initialize(SLOT.take());
+        let mut clock = DeadlineClock(());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(pin!(clock.delay_ns(0)).poll(&mut cx).is_ready());
+
+        fn scheduled(delay: impl Future<Output = ()>) -> u32 {
+            let mut delay = pin!(delay);
+            assert!(
+                delay
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            QUEUE.next_deadline().expect("delay armed")
+        }
+
+        // At 24 MHz the final value is ceil((2^32 - 1) * 3 / 125) + 1.
+        for (ns, ticks) in [(1, 2), (41, 2), (42, 3), (125, 4), (u32::MAX, 103_079_217)] {
+            assert_eq!(scheduled(clock.delay_ns(ns)), ticks);
+            assert_eq!(QUEUE.next_deadline(), None);
+        }
+
+        // Each of these waits exceeds the half-range of the hardware counter.
+        // The first chunk must still fit in the delay_ns input range.
+        assert!((1..=103_079_217).contains(&scheduled(clock.delay_us(u32::MAX))));
+        assert!((1..=103_079_217).contains(&scheduled(clock.delay_ms(u32::MAX))));
+    }
 
     #[test]
     fn alarm_period_crosses_wrap_and_handles_an_elapsed_deadline() {

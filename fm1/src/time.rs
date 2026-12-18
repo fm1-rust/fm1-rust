@@ -227,11 +227,16 @@ pub(crate) fn wait_cycles(span: u32) {
     let start = cycles();
     while cycles().wrapping_sub(start) < span {}
 }
+
+/// Convert nanoseconds to whole 24 MHz crystal cycles, rounding up.
+/// A relative wait that samples a running counter must also allow one
+/// cycle for uncertainty about when the next tick will occur.
+#[must_use]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "The result is at most ceil(u32::MAX * 3 / 125)."
 )]
-fn ns_to_cycles(ns: u32) -> u32 {
+pub const fn ns_to_cycles(ns: u32) -> u32 {
     // 24 MHz = 3 cycles per 125 ns. Split before multiplying to fit a u32.
     (ns / 125) * 3 + ((ns % 125) * 3).div_ceil(125)
 }
