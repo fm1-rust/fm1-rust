@@ -5,20 +5,32 @@
 //! Two peers can exchange packets in a test without sharing any state.
 
 use super::{Session, Stack};
-use crate::{Connection, ConnectionUpdate};
+use crate::{Connection, ConnectionUpdate, EventPacket, LinkEvent, Pairing, Received, Scan};
 use alloc::vec::Vec;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Event {
-    Link(u32, u32, u32),
-    Midi([u8; 4], u16, u16),
+    Link(LinkEvent),
+    Midi(Received),
+}
+
+impl Event {
+    /// A message with the final timestamp of its BLE-MIDI packet.
+    pub(super) fn midi(packet: EventPacket, timestamp_ms: u16) -> Self {
+        Self::Midi(Received {
+            packet,
+            timestamp_ms,
+            last_timestamp_ms: timestamp_ms,
+        })
+    }
 }
 
 pub(crate) struct Radio {
     events: Vec<Event>,
+    scan: Option<Scan>,
     request: Option<[u8; 36]>,
-    outgoing: Option<(u32, u32)>,
-    pairing: bool,
+    outgoing: Option<(EventPacket, u32)>,
+    pairing: Pairing,
     time_us: u32,
 }
 
@@ -26,9 +38,10 @@ impl Radio {
     pub(crate) fn new() -> Self {
         Self {
             events: Vec::new(),
+            scan: None,
             request: None,
             outgoing: None,
-            pairing: false,
+            pairing: Pairing::Disabled,
             time_us: 1_000_000,
         }
     }
@@ -43,6 +56,10 @@ pub(crate) struct Peer {
 impl Peer {
     pub(super) const ADDR: [u8; 6] = [0xcd, 0xab, 3, 4, 5, 0xc0];
     pub(super) const REMOTE: [u8; 6] = [0x37, 0x37, 0x4b, 0x65, 0x79, 0xc4];
+    pub(super) const TARGET: crate::Peer = crate::Peer {
+        address: Self::REMOTE,
+        random: true,
+    };
 
     pub(crate) fn new() -> Self {
         Self {
@@ -62,8 +79,8 @@ impl Peer {
             .receive(packet, &mut self.plaintext);
     }
 
-    pub(crate) fn enable_pairing(&mut self) {
-        self.radio.pairing = true;
+    pub(crate) fn set_pairing(&mut self, policy: Pairing) {
+        self.radio.pairing = policy;
     }
 
     #[cfg(feature = "hci-pairing")]
@@ -74,6 +91,10 @@ impl Peer {
         assert!(link.tx_paused);
         assert!(link.send(4, &[2, 185, 0]));
         assert!(link.send(5, &[0x12, 0x45, 8, 0, 9, 0, 12, 0, 0, 0, 200, 0]));
+    }
+
+    pub(super) fn scan(&self) -> Option<Scan> {
+        self.radio.scan
     }
 
     /// CONNECT_IND queued by the central for the selected advertiser.
@@ -92,39 +113,34 @@ impl Peer {
     pub(crate) fn tx(&mut self) -> Vec<u8> {
         // Two link header octets plus at most 255 payload and MIC octets.
         let mut packet = [0; 257];
-        let n = self.stack().transmit(&mut packet);
-        if n != 0 {
-            self.stack().tx_acked();
-        }
-        packet[..usize::from(n)].to_vec()
+        let Some(pdu) = self.stack().transmit(&mut packet) else {
+            return Vec::new();
+        };
+        self.stack().tx_acked();
+        pdu.to_vec()
     }
 
     pub(super) fn events(&mut self) -> Vec<Event> {
         core::mem::take(&mut self.radio.events)
     }
 
-    pub(crate) fn send(&mut self, message: [u8; 4], timestamp_ms: u32) {
+    pub(crate) fn send(&mut self, packet: EventPacket, timestamp_ms: u32) {
         let slot = &mut self.radio.outgoing;
         assert!(slot.is_none());
-        *slot = Some((u32::from_le_bytes(message), timestamp_ms));
+        *slot = Some((packet, timestamp_ms));
     }
 }
 
 impl crate::Radio for Radio {
-    fn link(&mut self, connected: bool, subscribed: bool, initiating: bool) {
-        self.events.push(Event::Link(
-            connected.into(),
-            subscribed.into(),
-            initiating.into(),
-        ));
+    fn link(&mut self, event: LinkEvent) {
+        self.events.push(Event::Link(event));
     }
 
-    fn midi_in(&mut self, packet: u32, time_ms: u16, last_ms: u16) {
-        self.events
-            .push(Event::Midi(packet.to_le_bytes(), time_ms, last_ms));
+    fn midi_in(&mut self, event: Received) {
+        self.events.push(Event::Midi(event));
     }
 
-    fn midi_peek(&self) -> Option<(u32, u32)> {
+    fn midi_peek(&self) -> Option<(EventPacket, u32)> {
         self.outgoing
     }
 
@@ -132,7 +148,7 @@ impl crate::Radio for Radio {
         assert!(self.outgoing.take().is_some());
     }
 
-    fn pairing_allowed(&self) -> bool {
+    fn pairing(&self) -> Pairing {
         self.pairing
     }
 
@@ -149,10 +165,14 @@ impl crate::Radio for Radio {
     }
 
     // The test supplies connection events explicitly.
-    fn adv_start(&mut self, _: &[u8; 39], _: u8, _: &[u8; 39], _: u8, _: u16, _: u8) {}
+    fn adv_start(&mut self, _: &[u8], _: &[u8], _: u16, _: u8) {}
     fn adv_stop(&mut self) {}
-    fn scan_start(&mut self, _: u16, _: u16, _: u8, _: u8, _: &[u8; 6]) {}
-    fn scan_stop(&mut self) {}
+    fn scan_start(&mut self, scan: Scan) {
+        self.scan = Some(scan);
+    }
+    fn scan_stop(&mut self) {
+        self.scan = None;
+    }
     fn init_start(&mut self, _: u16, _: u16, request: &[u8; 36], _: &Connection) {
         self.request = Some(*request);
     }

@@ -169,13 +169,7 @@ impl State {
         self.link.scan.clear();
         self.reports.configure(config);
         if let Some(scan) = config {
-            io.scan_start(
-                scan.interval,
-                scan.window,
-                u8::from(scan.active),
-                1,
-                &scan.address,
-            );
+            io.scan_start(scan);
         }
     }
 
@@ -232,7 +226,11 @@ impl State {
         self.events.establish(&self.link);
     }
 
-    pub(super) fn transmit(&mut self, io: &mut impl Radio, pdu: &mut [u8; 257]) -> u16 {
+    pub(super) fn transmit<'a>(
+        &mut self,
+        io: &mut impl Radio,
+        pdu: &'a mut [u8; 257],
+    ) -> Option<&'a [u8]> {
         self.link.bind(io, &mut self.events).transmit(pdu)
     }
 

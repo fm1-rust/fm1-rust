@@ -6,8 +6,8 @@
 //! send without restarting discovery. The parser borrows only the response
 //! and the client. It releases both before calling back into the stack.
 
+use super::CentralFailure as Failure;
 use super::att::MAX_MTU;
-use super::central::Failure;
 use super::host::L2CAP_CID_ATT;
 use crate::midi::{MIDI_IO, MIDI_SERVICE};
 
@@ -381,7 +381,7 @@ mod tests {
 
     mod trouble;
 
-    use crate::stack::central::Failure;
+    use super::Failure;
     use crate::stack::simulation::{Event, Peer};
 
     // L2CAP on the ATT and SMP fixed channels, respectively.
@@ -389,28 +389,32 @@ mod tests {
     const PAIR_REQUEST: [u8; 13] = [2, 11, 7, 0, 6, 0, 1, 0, 0, 5, 16, 3, 3];
     const ENCRYPTION_SUPPORTED: [u8; 11] = [3, 9, 9, 0x21, 0, 0, 0, 0, 0, 0, 0];
 
-    fn start(prefer_encryption: bool, allow_pairing: bool) -> Peer {
+    fn start(pairing: crate::Pairing) -> Peer {
         let mut peer = Peer::new();
-        if allow_pairing {
-            peer.enable_pairing();
-        }
-        peer.stack().start(&Peer::ADDR, true);
-        assert!(peer.stack().connect(&Peer::REMOTE, true, prefer_encryption));
+        peer.set_pairing(pairing);
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
         peer.stack().central_connected();
-        assert_eq!(peer.events(), [Event::Link(0, 0, 1), Event::Link(1, 0, 0)]);
+        assert_eq!(
+            peer.events(),
+            [
+                Event::Link(crate::LinkEvent::Connecting),
+                Event::Link(crate::LinkEvent::Connected)
+            ]
+        );
         peer
     }
 
     fn connect() -> Peer {
-        let mut peer = start(false, false);
+        let mut peer = start(crate::Pairing::Disabled);
         assert_eq!(peer.tx(), EXCHANGE_MTU);
         peer
     }
 
     #[test]
-    fn proactive_pairing_requires_opt_in_and_local_support() {
-        for (prefer, allowed) in [(false, true), (true, false)] {
-            let mut peer = start(prefer, allowed);
+    fn only_proactive_pairing_can_delay_discovery() {
+        for policy in [crate::Pairing::OnRequest, crate::Pairing::Disabled] {
+            let mut peer = start(policy);
             assert_eq!(peer.tx(), EXCHANGE_MTU);
             peer.rx(&ENCRYPTION_SUPPORTED);
             peer.central_event(1);
@@ -420,7 +424,7 @@ mod tests {
 
     #[test]
     fn pair_once_before_discovery_and_keep_the_rejection_code() {
-        let mut peer = start(true, true);
+        let mut peer = start(crate::Pairing::Proactive);
         assert!(peer.tx().is_empty());
         peer.rx(&ENCRYPTION_SUPPORTED);
         peer.central_event(1);
@@ -434,19 +438,19 @@ mod tests {
         peer.rx(&[2, 6, 2, 0, 6, 0, 5, 5]);
         peer.central_event(1);
         assert_eq!(peer.tx(), [3, 2, 2, 0x13]);
-        assert_eq!(peer.state.failure().1, 5);
+        assert_eq!(peer.state.failure(), Some((Failure::Pairing, 5)));
     }
 
     #[test]
     fn early_security_request_takes_precedence_over_feature_timeout() {
-        let mut peer = start(true, true);
+        let mut peer = start(crate::Pairing::Proactive);
         peer.rx(&[2, 6, 2, 0, 6, 0, 0x0b, 1]);
         assert_eq!(peer.tx(), PAIR_REQUEST);
         peer.central_event(2_000_000);
         assert!(peer.tx().is_empty());
         peer.rx(&ENCRYPTION_SUPPORTED);
         peer.central_event(28_000_001);
-        assert_eq!(peer.state.failure().1, 0xff);
+        assert_eq!(peer.state.failure(), Some((Failure::Pairing, 0xff)));
         peer.central_event(1);
         assert_eq!(peer.tx(), [3, 2, 2, 0x13]);
     }
@@ -454,7 +458,7 @@ mod tests {
     #[test]
     fn unsupported_or_missing_features_allow_open_discovery_once() {
         for mask in [Some(0x20), None] {
-            let mut peer = start(true, true);
+            let mut peer = start(crate::Pairing::Proactive);
             if let Some(features) = mask {
                 peer.rx(&[3, 9, 9, features, 0, 0, 0, 0, 0, 0, 0]);
             } else {
@@ -472,16 +476,16 @@ mod tests {
     fn encryption_support_is_independent_of_link_encryption() {
         for (features, supported) in [(0x00, false), (0x20, false), (0x21, true)] {
             let mut peer = connect();
-            assert_eq!(peer.state.encryption().1, None);
+            assert_eq!(peer.state.encryption().supported, None);
             // LL_FEATURE_RSP, including all eight feature octets.
             peer.rx(&[3, 9, 9, features, 0, 0, 0, 0, 0, 0, 0]);
-            assert_eq!(peer.state.encryption().1, Some(supported));
-            assert!(!peer.state.encryption().0);
+            assert_eq!(peer.state.encryption().supported, Some(supported));
+            assert!(!peer.state.encryption().active);
 
             // LL_TERMINATE_IND takes effect at the end of the event.
             peer.rx(&[3, 2, 2, 0x13]);
             peer.stack().event_end(0, true);
-            assert_eq!(peer.state.encryption().1, None);
+            assert_eq!(peer.state.encryption().supported, None);
         }
     }
 
@@ -491,13 +495,13 @@ mod tests {
         // A short LL_FEATURE_RSP and an LL_UNKNOWN_RSP to a peripheral
         // feature request supply no usable feature mask.
         peer.rx(&[3, 2, 9, 1]);
-        assert_eq!(peer.state.encryption().1, None);
+        assert_eq!(peer.state.encryption().supported, None);
         peer.rx(&[3, 2, 7, 14]);
-        assert_eq!(peer.state.encryption().1, None);
+        assert_eq!(peer.state.encryption().supported, None);
 
         // A later LL_PERIPHERAL_FEATURE_REQ supplies the peer's mask.
         peer.rx(&[3, 9, 14, 1, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(peer.state.encryption().1, Some(true));
+        assert_eq!(peer.state.encryption().supported, Some(true));
     }
 
     fn exchange_mtu(peer: &mut Peer) {
@@ -522,10 +526,10 @@ mod tests {
         // is waiting for the MIDI service. Only the second clock advances.
         let mut stalled = connect();
         stalled.central_event(30_000_001);
-        assert_eq!(stalled.state.failure().0, Failure::Gatt as u8);
+        assert_eq!(stalled.state.failure(), Some((Failure::Gatt, 0xff)));
 
         active.central_event(1);
-        assert_eq!(active.state.failure().0, 0);
+        assert_eq!(active.state.failure(), None);
         active.rx(&[2, 9, 5, 0, 4, 0, 7, 7, 0, 11, 0]);
         assert_eq!(active.tx(), [2, 11, 7, 0, 4, 0, 8, 7, 0, 11, 0, 3, 0x28]);
     }
@@ -604,14 +608,14 @@ mod tests {
         let mut peer = Peer::new();
         let now = peer.stack().radio.time_us();
         peer.central_event(0u32.wrapping_sub(now));
-        peer.stack().start(&Peer::ADDR, true);
-        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
         peer.stack().central_connected();
         assert_eq!(peer.tx(), EXCHANGE_MTU);
         peer.central_event(30_000_000);
-        assert_eq!(peer.state.failure().0, 0);
+        assert_eq!(peer.state.failure(), None);
         peer.central_event(1);
-        assert_eq!(peer.state.failure(), (Failure::Gatt as u8, 0xff));
+        assert_eq!(peer.state.failure(), Some((Failure::Gatt, 0xff)));
     }
 
     #[test]
@@ -637,7 +641,7 @@ mod tests {
         assert_eq!(peer.tx(), [2, 9, 5, 0, 4, 0, 0x12, 10, 0, 1, 0]);
         assert!(peer.events().is_empty());
         peer.rx(&[2, 5, 1, 0, 4, 0, 0x13]);
-        assert_eq!(peer.events(), [Event::Link(1, 1, 0)]);
+        assert_eq!(peer.events(), [Event::Link(crate::LinkEvent::Ready)]);
 
         // Ignore a notification from another characteristic. Deliver the
         // original smoke test's Note On exactly once from the discovered one.
@@ -646,7 +650,7 @@ mod tests {
         assert!(peer.events().is_empty());
         note[7] = 9;
         peer.rx(&note);
-        assert_eq!(peer.events(), [Event::Midi([0x09, 0x90, 60, 100], 0, 0)]);
+        assert_eq!(peer.events(), [Event::midi([0x09, 0x90, 60, 100], 0)]);
 
         // In the other direction a central writes without response.
         peer.send([0x09, 0x90, 64, 80], 0);
@@ -665,8 +669,8 @@ mod tests {
         peer.rx(&[3, 2, 2, 0x13]);
         peer.stack().event_end(0, true);
         assert!(peer.state.controller.scanning());
-        assert_eq!(peer.state.failure().1, 0x13);
-        assert_eq!(peer.events(), [Event::Link(0, 0, 0)]);
+        assert_eq!(peer.state.failure(), Some((Failure::Lost, 0x13)));
+        assert_eq!(peer.events(), [Event::Link(crate::LinkEvent::Idle)]);
         peer.rx(&[2, 7, 3, 0, 4, 0, 0x03, 185, 0]);
         assert!(peer.tx().is_empty());
         assert!(peer.events().is_empty());
@@ -677,7 +681,7 @@ mod tests {
         let mut peer = connect();
         exchange_mtu(&mut peer);
         peer.rx(&[2, 9, 5, 0, 4, 0, 1, 6, 1, 0, 0x0a]);
-        assert_eq!(peer.state.failure().0, Failure::NoMidi as u8);
+        assert_eq!(peer.state.failure(), Some((Failure::NoMidi, 0x0a)));
     }
 
     #[test]
@@ -692,7 +696,7 @@ mod tests {
             [2, 11, 7, 0, 4, 0, 0x10, 1, 0, 0xff, 0xff, 0, 0x28]
         );
         peer.rx(&[2, 6, 2, 0, 4, 0, 0x11, 0]);
-        assert_eq!(peer.state.failure().0, Failure::Gatt as u8);
+        assert_eq!(peer.state.failure(), Some((Failure::Gatt, 0)));
     }
 
     #[test]
@@ -701,9 +705,8 @@ mod tests {
         peer.rx(&[2, 6, 2, 0, 4, 0, 0x0b, 0]);
         // Advance to the 30-second deadline and one microsecond beyond it.
         peer.central_event(30_000_000);
-        assert_eq!(peer.state.failure().0, 0);
+        assert_eq!(peer.state.failure(), None);
         peer.central_event(1);
-        assert_eq!(peer.state.failure().0, Failure::Gatt as u8);
-        assert_eq!(peer.state.failure().1, 0xff);
+        assert_eq!(peer.state.failure(), Some((Failure::Gatt, 0xff)));
     }
 }

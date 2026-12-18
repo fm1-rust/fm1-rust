@@ -46,8 +46,9 @@ fn discover_midi_and_receive_the_first_notification() {
         let mut new = pin!(GattClient::<_, _, 2>::new(&stack, &conn));
         assert!(new.as_mut().poll(&mut cx).is_pending());
         drive();
-        let mut version = [0; 257];
-        assert_eq!(radio.transmit(&mut version), 8);
+        let mut packet = [0; 257];
+        let version = radio.transmit(&mut packet).expect("LL_VERSION_IND");
+        assert_eq!(version.len(), 8);
         assert_eq!(version[2], 0x0c);
         radio.tx_acked();
         expect_request(&radio, &[2, 247, 0]);

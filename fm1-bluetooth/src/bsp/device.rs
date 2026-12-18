@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! Bind the BLE stack and MIDI queues to the FM-1 radio for each operation.
 
-use super::{Link, Queues, Received, StartError};
-use crate::{Connection, ConnectionUpdate, PairingStage, Radio, Session, Stack};
+use super::{EventPacket, Link, Queues, Received, StartError};
+use crate::{
+    CentralFailure, Connection, ConnectionUpdate, Encryption, LinkEvent, Pairing, Peer, Radio,
+    Role, Scan, Session, Stack,
+};
 use core::fmt;
 use fm1::bluetooth as hw;
 
@@ -11,13 +14,13 @@ use fm1::bluetooth as hw;
 struct Controller {
     stack: Stack,
     queues: Queues,
-    pairing: bool,
+    pairing: Pairing,
 }
 
 struct Io<'a> {
     radio: &'a mut hw::Radio,
     queues: Option<&'a mut Queues>,
-    pairing: bool,
+    pairing: Pairing,
 }
 
 // An HCI host owns its own queues and pairing policy. Borrow the same
@@ -27,7 +30,7 @@ pub(crate) fn controller_io(radio: &mut hw::Radio) -> impl Radio + '_ {
     Io {
         radio,
         queues: None,
-        pairing: false,
+        pairing: Pairing::Disabled,
     }
 }
 
@@ -53,23 +56,23 @@ impl fmt::Debug for Foreground {
 pub(super) fn start(
     port: hw::BluetoothPort,
     addr: &mut [u8; 6],
-    central: bool,
-    pairing: bool,
+    role: Role,
+    pairing: Pairing,
 ) -> Result<Foreground, StartError> {
     static STORAGE: hw::Storage<Controller> = hw::Storage::new(Controller {
         stack: Stack::new(),
         queues: Queues::new(),
-        pairing: false,
+        pairing: Pairing::Disabled,
     });
 
     port.start(&STORAGE, |controller, radio, address| {
         *addr = address;
         controller.pairing = pairing;
-        if central {
+        if role == Role::Central {
             controller.queues.idle = Link::Scanning;
             controller.queues.transition(Link::Scanning);
         }
-        controller.with(radio, |mut session| session.start(&address, central));
+        controller.with(radio, |mut session| session.start(&address, role));
     })
     .map(Foreground)
 }
@@ -83,21 +86,15 @@ impl Foreground {
         self.0.read(|c| c.queues.link)
     }
 
-    pub(super) fn report(&mut self, pdu: &mut [u8; 39]) -> usize {
-        self.0.poll(|c| c.stack.report(pdu)).map_or(0, |(n, _)| n)
+    pub(super) fn report<'a>(&mut self, pdu: &'a mut [u8; 39]) -> Option<&'a [u8]> {
+        self.0
+            .poll(|c| c.stack.report(pdu))
+            .map(|(packet, _)| packet)
     }
 
-    pub(super) fn connect(
-        &mut self,
-        addr: &[u8; 6],
-        random: bool,
-        prefer_encryption: bool,
-    ) -> bool {
-        self.0.with(|controller, radio| {
-            controller.with(radio, |mut session| {
-                session.connect(addr, random, prefer_encryption)
-            })
-        })
+    pub(super) fn connect(&mut self, peer: Peer) -> bool {
+        self.0
+            .with(|controller, radio| controller.with(radio, |mut session| session.connect(peer)))
     }
 
     pub(super) fn cancel(&mut self) {
@@ -106,11 +103,11 @@ impl Foreground {
         });
     }
 
-    pub(super) fn failure(&self) -> Option<(crate::stack::CentralFailure, u8)> {
-        self.0.read(|c| c.stack.central_failure())
+    pub(super) fn failure(&self) -> Option<(CentralFailure, u8)> {
+        self.0.read(|c| c.stack.failure())
     }
 
-    pub(super) fn encryption(&self) -> (bool, Option<bool>, Option<PairingStage>) {
+    pub(super) fn encryption(&self) -> Encryption {
         self.0.read(|c| c.stack.encryption())
     }
 
@@ -136,7 +133,7 @@ impl hw::Handler for Controller {
         self.with(radio, |mut session| session.central_connected());
     }
 
-    fn transmit(&mut self, radio: &mut hw::Radio, pdu: &mut [u8; 257]) -> u16 {
+    fn transmit<'a>(&mut self, radio: &mut hw::Radio, pdu: &'a mut [u8; 257]) -> Option<&'a [u8]> {
         self.with(radio, |mut session| session.transmit(pdu))
     }
 
@@ -173,22 +170,22 @@ fn connection(conn: &Connection) -> hw::Connection {
 }
 
 impl Radio for Io<'_> {
-    fn pairing_allowed(&self) -> bool {
+    fn pairing(&self) -> Pairing {
         self.pairing
     }
 
-    fn link(&mut self, connected: bool, subscribed: bool, initiating: bool) {
+    fn link(&mut self, event: LinkEvent) {
         if let Some(queues) = &mut self.queues {
-            queues.transition(match (connected, subscribed, initiating) {
-                (false, _, false) => queues.idle,
-                (false, _, true) => Link::Connecting,
-                (true, false, _) => Link::Connected,
-                (true, true, _) => Link::Ready,
+            queues.transition(match event {
+                LinkEvent::Idle => queues.idle,
+                LinkEvent::Connecting => Link::Connecting,
+                LinkEvent::Connected => Link::Connected,
+                LinkEvent::Ready => Link::Ready,
             });
         }
     }
 
-    fn midi_peek(&self) -> Option<(u32, u32)> {
+    fn midi_peek(&self) -> Option<(EventPacket, u32)> {
         self.queues.as_deref().and_then(Queues::peek)
     }
 
@@ -198,13 +195,9 @@ impl Radio for Io<'_> {
         }
     }
 
-    fn midi_in(&mut self, packet: u32, timestamp_ms: u16, last_timestamp_ms: u16) {
+    fn midi_in(&mut self, event: Received) {
         if let Some(queues) = &mut self.queues {
-            queues.incoming(Received {
-                packet: packet.to_le_bytes(),
-                timestamp_ms,
-                last_timestamp_ms,
-            });
+            queues.incoming(event);
         }
     }
 
@@ -216,26 +209,22 @@ impl Radio for Io<'_> {
         self.radio.rand(out);
     }
 
-    fn adv_start(
-        &mut self,
-        adv: &[u8; 39],
-        adv_len: u8,
-        scan_rsp: &[u8; 39],
-        scan_rsp_len: u8,
-        interval: u16,
-        channels: u8,
-    ) {
-        self.radio
-            .adv_start(adv, adv_len, scan_rsp, scan_rsp_len, interval, channels);
+    fn adv_start(&mut self, adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8) {
+        self.radio.adv_start(adv, scan_rsp, interval, channels);
     }
 
     fn adv_stop(&mut self) {
         self.radio.adv_stop();
     }
 
-    fn scan_start(&mut self, interval: u16, window: u16, active: u8, own_rand: u8, own: &[u8; 6]) {
-        self.radio
-            .scan_start(interval, window, active, own_rand, own);
+    fn scan_start(&mut self, scan: Scan) {
+        self.radio.scan_start(hw::Scan {
+            interval: scan.interval,
+            window: scan.window,
+            active: scan.active,
+            address: scan.address,
+            random: scan.random,
+        });
     }
 
     fn scan_stop(&mut self) {

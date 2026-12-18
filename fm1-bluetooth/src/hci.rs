@@ -29,6 +29,7 @@ pub use wl82::PreparedController;
 #[cfg(all(test, not(target_os = "none")))]
 mod tests;
 
+use crate::Scan;
 #[cfg(feature = "hci-pairing")]
 pub use crate::stack::{SetupError, SetupReport};
 use bt_hci::{ControllerToHostPacket, data, param::Error as Status};
@@ -115,15 +116,6 @@ impl Radio<'_> {
             }
         }
     }
-}
-
-/// Scan timing in units of 625 us. Only active scans send our address.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Scan {
-    interval: u16,
-    window: u16,
-    active: bool,
-    address: [u8; 6],
 }
 
 /// A single-link [`bt_hci::controller::Controller`] with one async reader.

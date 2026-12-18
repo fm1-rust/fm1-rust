@@ -105,6 +105,22 @@ pub enum StartError {
     /// There is no FM-1 radio on the host.
     Unavailable,
 }
+
+/// Legacy scan timing and the local address used for scan requests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Scan {
+    /// Time between scan windows in units of 625 us.
+    pub interval: u16,
+    /// Time spent listening per interval in units of 625 us.
+    pub window: u16,
+    /// Send scan requests to retrieve scan responses.
+    pub active: bool,
+    /// Local address, least significant octet first.
+    pub address: [u8; 6],
+    /// True for a random address, false for a public one.
+    pub random: bool,
+}
+
 /// Link parameters from a legacy `CONNECT_IND` packet.
 ///
 /// Timing fields retain their on-air units so the radio can schedule
@@ -175,8 +191,9 @@ pub trait Handler: Send + 'static {
     fn central_connected(&mut self, radio: &mut Radio);
     /// A new data PDU, including its header, and private decryption scratch.
     fn receive(&mut self, radio: &mut Radio, pdu: &[u8], plaintext: &mut [u8; 251]);
-    /// Write a data PDU with its two-byte header. Return its length or zero.
-    fn transmit(&mut self, radio: &mut Radio, pdu: &mut [u8; 257]) -> u16;
+    /// Write the next data PDU into `pdu` and return the written slice,
+    /// including its two-byte header. Return `None` if no packet is ready.
+    fn transmit<'a>(&mut self, radio: &mut Radio, pdu: &'a mut [u8; 257]) -> Option<&'a [u8]>;
     /// Whether there is more data after the outstanding transmission.
     fn tx_pending(&mut self, radio: &mut Radio) -> bool;
     /// The last transmission was acknowledged by the peer.
@@ -207,8 +224,8 @@ mod tests {
         }
         fn central_connected(&mut self, _: &mut Radio) {}
         fn receive(&mut self, _: &mut Radio, _: &[u8], _: &mut [u8; 251]) {}
-        fn transmit(&mut self, _: &mut Radio, _: &mut [u8; 257]) -> u16 {
-            0
+        fn transmit<'a>(&mut self, _: &mut Radio, _: &'a mut [u8; 257]) -> Option<&'a [u8]> {
+            None
         }
         fn tx_pending(&mut self, _: &mut Radio) -> bool {
             false

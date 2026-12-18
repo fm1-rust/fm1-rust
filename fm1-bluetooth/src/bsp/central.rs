@@ -1,15 +1,7 @@
-use super::{BleMidi, Link, Pairing};
+use super::{BleMidi, Link};
+use crate::Peer;
 use crate::midi::MIDI_SERVICE;
 use heapless::Vec;
-
-/// Address from a scan report. A private address can change between scans.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Peer {
-    /// Device address, least significant octet first.
-    pub address: [u8; 6],
-    /// True for a random address, false for a public one.
-    pub random: bool,
-}
 
 /// One advertisement or scan response. A peripheral may put the MIDI
 /// service and local name in separate reports with the same [`Peer`].
@@ -70,7 +62,7 @@ pub enum Failure {
     Disconnected(u8),
     /// MIDI service, characteristic, or notification descriptor absent.
     NoMidi,
-    /// Peer requested pairing or encryption with [`Pairing::Disabled`].
+    /// Peer requested pairing or encryption with [`crate::Pairing::Disabled`].
     PairingRequired,
     /// Pairing, authentication, or key exchange failed, with the peer or stack code.
     Pairing(u8),
@@ -86,7 +78,6 @@ pub enum Failure {
 #[derive(Debug)]
 pub struct MidiCentral {
     pub(super) endpoint: BleMidi,
-    pub(super) pairing: Pairing,
 }
 
 impl MidiCentral {
@@ -105,8 +96,7 @@ impl MidiCentral {
     /// malformed one. Reports can repeat and are dropped if the ring fills.
     pub fn try_scan(&mut self) -> Option<Report> {
         let mut pdu = [0; 39];
-        let len = self.endpoint.foreground.report(&mut pdu);
-        Report::parse(pdu.get(..len)?)
+        Report::parse(self.endpoint.foreground.report(&mut pdu)?)
     }
 
     /// Start connecting to this peripheral. Returns false if already busy.
@@ -116,11 +106,7 @@ impl MidiCentral {
     /// [`Self::cancel`] if the peer stops advertising while connecting.
     #[must_use]
     pub fn connect(&mut self, peer: Peer) -> bool {
-        self.endpoint.foreground.connect(
-            &peer.address,
-            peer.random,
-            self.pairing == Pairing::Proactive,
-        )
+        self.endpoint.foreground.connect(peer)
     }
 
     /// Cancel initiation or request disconnection. Stopping initiation may
@@ -132,7 +118,7 @@ impl MidiCentral {
 
     /// Passkey for a peer with a keyboard. Display all six digits, including
     /// leading zeros, only while present. Just Works and
-    /// [`Pairing::Disabled`] have no passkey.
+    /// [`crate::Pairing::Disabled`] have no passkey.
     #[must_use]
     pub fn passkey(&self) -> Option<u32> {
         self.endpoint.foreground.passkey()
@@ -141,7 +127,7 @@ impl MidiCentral {
     /// Why the previous connection ended, if known.
     #[must_use]
     pub fn failure(&self) -> Option<Failure> {
-        use crate::stack::CentralFailure as Cause;
+        use crate::CentralFailure as Cause;
         let (failure, code) = self.endpoint.foreground.failure()?;
         Some(match failure {
             Cause::Lost => Failure::Disconnected(code),

@@ -57,9 +57,9 @@ impl Queues {
         }
     }
 
-    pub(crate) fn peek(&self) -> Option<(u32, u32)> {
+    pub(crate) fn peek(&self) -> Option<(EventPacket, u32)> {
         let &(packet, ms) = self.tx.front()?;
-        Some((u32::from_le_bytes(packet), u32::from(ms)))
+        Some((packet, u32::from(ms)))
     }
 
     pub(crate) fn pop(&mut self) {
@@ -131,10 +131,10 @@ mod tests {
         assert_eq!(q.receive(), Ok(None));
         assert_eq!(q.send(NOTE, u32::MAX), Ok(()));
         assert_eq!(q.send(CLOCK, 8192), Ok(()));
-        assert_eq!(q.peek(), Some((u32::from_le_bytes(NOTE), 8191)));
-        assert_eq!(q.peek(), Some((u32::from_le_bytes(NOTE), 8191)));
+        assert_eq!(q.peek(), Some((NOTE, 8191)));
+        assert_eq!(q.peek(), Some((NOTE, 8191)));
         q.pop();
-        assert_eq!(q.peek(), Some((u32::from_le_bytes(CLOCK), 0)));
+        assert_eq!(q.peek(), Some((CLOCK, 0)));
         q.pop();
         assert_eq!(q.peek(), None);
     }

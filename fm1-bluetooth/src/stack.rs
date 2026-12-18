@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! BLE link, host, and application state for a single radio.
 
-use crate::Radio;
+use crate::{LinkEvent, Radio, Role};
 use controller::{Bound, Controller};
 use host::MidiHost;
 
-#[cfg(feature = "fm1")]
-pub(crate) use central::Failure as CentralFailure;
+pub use central::CentralFailure;
 
 mod att;
 mod central;
@@ -44,6 +43,18 @@ pub enum PairingStage {
     Keys,
     /// Encryption using an existing bond.
     Resume,
+}
+
+/// Link-layer encryption state at one instant on the current connection.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Encryption {
+    /// Whether this link is currently encrypted.
+    pub active: bool,
+    /// Mutual LE Encryption support, if the local radio advertises it
+    /// and the peer supplied a valid feature octet.
+    pub supported: Option<bool>,
+    /// Current pairing or key reuse operation, if any.
+    pub stage: Option<PairingStage>,
 }
 
 /// A single BLE link with its own protocol state, buffers, and volatile bond.
@@ -128,11 +139,18 @@ impl<R: Radio> Session<'_, R> {
     }
 
     fn ble_app_state(&mut self) {
-        self.radio.link(
-            self.controller.connected(),
-            self.ble_midi_ready(),
-            self.controller.initiating(),
-        );
+        let event = if self.controller.connected() {
+            if self.ble_midi_ready() {
+                LinkEvent::Ready
+            } else {
+                LinkEvent::Connected
+            }
+        } else if self.controller.initiating() {
+            LinkEvent::Connecting
+        } else {
+            LinkEvent::Idle
+        };
+        self.radio.link(event);
     }
 
     // The stack retains just the central's last bond, in RAM. It does
@@ -148,11 +166,13 @@ impl<R: Radio> Session<'_, R> {
         };
     }
 
-    /// Start with a static random address. Scan as a central when
-    /// `central` is true, otherwise advertise as a MIDI peripheral.
-    pub fn start(&mut self, addr: &[u8; 6], central: bool) {
+    /// Start scanning or advertising with a static random address.
+    pub fn start(&mut self, addr: &[u8; 6], role: Role) {
         self.ble_init(addr, 1);
-        self.state.idle = if central { Idle::Scan } else { Idle::Advertise };
+        self.state.idle = match role {
+            Role::Central => Idle::Scan,
+            Role::Peripheral => Idle::Advertise,
+        };
         self.resume();
     }
 
@@ -192,9 +212,10 @@ impl<R: Radio> Session<'_, R> {
         self.driver().receive(pdu, plaintext);
     }
 
-    /// Write the next link PDU including its header, returning its length.
+    /// Write the next link PDU into `pdu` and return its bytes including
+    /// the header, or `None` when no packet is ready.
     /// The radio retains the bytes for retransmission until acknowledged.
-    pub fn transmit(&mut self, pdu: &mut [u8; 257]) -> u16 {
+    pub fn transmit<'a>(&mut self, pdu: &'a mut [u8; 257]) -> Option<&'a [u8]> {
         self.driver().transmit(pdu)
     }
 

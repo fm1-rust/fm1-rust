@@ -121,7 +121,7 @@ fn discover_by_group_and_subscribe_across_a_handle_carry() {
     );
     assert!(peer.events().is_empty());
     reply(&mut peer, AttRsp::Write);
-    assert_eq!(peer.events(), [Event::Link(1, 1, 0)]);
+    assert_eq!(peer.events(), [Event::Link(crate::LinkEvent::Ready)]);
 
     let note = [0x80, 0x81, 0x90, 60, 100];
     peer.rx(&encode(Att::Server(AttServer::Unsolicited(
@@ -130,7 +130,7 @@ fn discover_by_group_and_subscribe_across_a_handle_carry() {
             data: &note,
         },
     ))));
-    assert_eq!(peer.events(), [Event::Midi([9, 0x90, 60, 100], 1, 1)]);
+    assert_eq!(peer.events(), [Event::midi([9, 0x90, 60, 100], 1)]);
 
     // In the reverse direction the central must write without response.
     peer.send([9, 0x90, 60, 100], 1);

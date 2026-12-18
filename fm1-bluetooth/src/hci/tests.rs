@@ -35,11 +35,11 @@ const ADV: &[u8] = &[0x40, 6, 1, 2, 3, 4, 5, 6];
 ))]
 fn tx(radio: &SimulatedRadio) -> alloc::vec::Vec<u8> {
     let mut pdu = [0; 257];
-    let n = usize::from(radio.transmit(&mut pdu));
-    if n != 0 {
-        radio.tx_acked();
-    }
-    pdu[..n].to_vec()
+    let Some(packet) = radio.transmit(&mut pdu) else {
+        return alloc::vec::Vec::new();
+    };
+    radio.tx_acked();
+    packet.to_vec()
 }
 
 fn ready<F: Future>(f: F) -> F::Output {
@@ -397,11 +397,25 @@ mod connected {
             DisconnectReason::RemoteUserTerminatedConn,
         );
         ready(stop.exec(&c)).expect("disconnect");
-        assert_eq!(radio.transmit(&mut [0; 257]), 4);
+        assert_eq!(radio.transmit(&mut [0; 257]), Some(&[3, 2, 2, 0x13][..]));
         radio.tx_acked();
         event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x16]);
         empty(&c);
         enable(&c, true);
+    }
+
+    #[test]
+    fn transmit_does_not_reuse_previous_packet_when_the_queue_is_empty() {
+        let radio = SimulatedRadio::new();
+        let c = idle(&radio);
+        let mut pdu = [0; 257];
+        assert_eq!(radio.transmit(&mut pdu), None);
+        let handle = connect(&radio, &c);
+        ready(c.write_acl_data(&acl(handle, &[0, 0, 4, 0]))).expect("ACL credit");
+        assert_eq!(radio.transmit(&mut pdu), Some(&[2, 4, 0, 0, 4, 0][..]));
+        assert_eq!(radio.transmit(&mut pdu), None);
+        radio.tx_acked();
+        assert_eq!(radio.transmit(&mut pdu), None);
     }
 
     #[test]
@@ -420,18 +434,19 @@ mod connected {
         }
         assert_eq!(ready(c.write_acl_data(&packet)), Err(Error::NoCredits));
         for _ in 0..2 {
-            assert_eq!(radio.transmit(&mut pdu), 29);
+            assert_eq!(radio.transmit(&mut pdu).expect("first fragment").len(), 29);
             radio.tx_acked();
-            assert_eq!(radio.transmit(&mut pdu), 3);
-            assert_eq!(pdu[0] & 3, 1);
+            let tail = radio.transmit(&mut pdu).expect("continuation");
+            assert_eq!(tail.len(), 3);
+            assert_eq!(tail[0] & 3, 1);
             assert_eq!(ready(c.write_acl_data(&packet)), Err(Error::NoCredits));
             radio.tx_acked();
         }
         event(&c, EventKind::NumberOfCompletedPackets, &[1, 1, 0, 2, 0]);
         ready(c.write_acl_data(&packet)).expect("returned credit");
-        assert_eq!(radio.transmit(&mut pdu), 29);
+        assert_eq!(radio.transmit(&mut pdu).expect("first fragment").len(), 29);
         radio.tx_acked();
-        assert_eq!(radio.transmit(&mut pdu), 3);
+        assert_eq!(radio.transmit(&mut pdu).expect("continuation").len(), 3);
         radio.tx_acked();
         radio.receive(&[2, 4, 0, 0, 4, 0]);
         radio.receive(&[3, 2, 2, 0x13]);
@@ -449,8 +464,7 @@ mod connected {
             Err(cmd::Error::Hci(Status::UNKNOWN_CONN_IDENTIFIER))
         ));
         ready(disconnect(new).exec(&c)).expect("disconnect");
-        assert_eq!(radio.transmit(&mut pdu), 4);
-        assert_eq!(&pdu[2..4], &[2, 0x13]);
+        assert_eq!(radio.transmit(&mut pdu), Some(&[3, 2, 2, 0x13][..]));
         empty(&c);
         radio.tx_acked();
         event(&c, EventKind::DisconnectionComplete, &[0, 2, 0, 0x16]);
@@ -466,8 +480,7 @@ mod connected {
             radio.receive(&[1, 1, 0]);
         }
         let mut tx = [0; 257];
-        assert_eq!(radio.transmit(&mut tx), 4);
-        assert_eq!(&tx[2..4], &[2, 0x13]);
+        assert_eq!(radio.transmit(&mut tx), Some(&[3, 2, 2, 0x13][..]));
         radio.tx_acked();
         event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x16]);
         let new = connect(&radio, &c);
@@ -523,8 +536,8 @@ mod connected {
 
         fn failed(radio: &SimulatedRadio, c: &Controller<'_>) {
             let mut pdu = [0; 257];
-            assert_eq!(radio.transmit(&mut pdu), 4);
-            assert_eq!(&pdu[..4], &[3, 2, 2, 5]); // LL_TERMINATE_IND, authentication failure
+            // LL_TERMINATE_IND, authentication failure.
+            assert_eq!(radio.transmit(&mut pdu), Some(&[3, 2, 2, 5][..]));
             empty(c);
             radio.tx_acked();
             next(c, |data| {
@@ -803,8 +816,9 @@ mod connected {
             let report = core::cell::Cell::new(None);
             let c = controller(&radio).with_setup_report(&report);
             let mut peer = Peer::new();
-            peer.enable_pairing();
-            peer.stack().start(&[1, 2, 3, 4, 5, 0xc0], false);
+            peer.set_pairing(crate::Pairing::OnRequest);
+            peer.stack()
+                .start(&[1, 2, 3, 4, 5, 0xc0], crate::Role::Peripheral);
             ready(create(9, 9).exec(&c)).expect("create");
             assert!(
                 peer.stack()
@@ -857,8 +871,9 @@ mod connected {
             let radio = SimulatedRadio::new();
             let c = controller(&radio);
             let mut peer = Peer::new();
-            peer.enable_pairing();
-            peer.stack().start(&[1, 2, 3, 4, 5, 0xc0], false);
+            peer.set_pairing(crate::Pairing::OnRequest);
+            peer.stack()
+                .start(&[1, 2, 3, 4, 5, 0xc0], crate::Role::Peripheral);
             exchange_mtu(&radio, &c, &mut peer, 1);
 
             let stop = Disconnect::new(

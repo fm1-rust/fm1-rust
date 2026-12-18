@@ -90,8 +90,8 @@ fn peer_initiated_setup_then_encrypted_gatt_on_pairing_and_resume() {
     let remote = Address::random(peer_address);
     let config = connect_config(&remote);
     let mut peer = Peer::new();
-    peer.enable_pairing();
-    peer.stack().start(&peer_address, false);
+    peer.set_pairing(crate::Pairing::OnRequest);
+    peer.stack().start(&peer_address, crate::Role::Peripheral);
     let completed = Completions::default();
     let mut runner = stack.runner();
     let wake = Arc::new(Notification::default());

@@ -398,13 +398,14 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack::link::LL_CONNECTION_PARAM_REQ;
+    use crate::CentralFailure;
+    use crate::stack::link::{BLE_ERR_MIC_FAILURE, LL_CONNECTION_PARAM_REQ};
     use crate::stack::simulation::{Event, Peer};
 
     #[test]
     fn encryption_defers_only_the_latest_well_formed_unrelated_control_packet() {
         let mut peer = Peer::new();
-        peer.enable_pairing();
+        peer.set_pairing(crate::Pairing::OnRequest);
         let link = &mut peer.state.controller.link;
         link.state = State::Connected;
         link.central = true;
@@ -434,35 +435,51 @@ mod tests {
     fn stopping_a_midi_connection_keeps_the_radio_idle() {
         let mut peer = Peer::new();
         let mut session = peer.stack();
-        session.start(&Peer::ADDR, true);
-        assert!(session.connect(&Peer::REMOTE, true, false));
+        session.start(&Peer::ADDR, crate::Role::Central);
+        assert!(session.connect(Peer::TARGET));
         session.central_connected();
         session.stop();
         assert_eq!(session.controller.link.state, State::Off);
-        assert!(!session.connect(&Peer::REMOTE, true, false));
+        assert!(!session.connect(Peer::TARGET));
     }
 
     #[test]
     fn cancelled_initiation_ignores_a_late_connection_event() {
         let mut peer = Peer::new();
-        peer.stack().start(&Peer::ADDR, true);
-        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        let scan = crate::Scan {
+            interval: 64,
+            window: 60,
+            active: true,
+            address: Peer::ADDR,
+            random: true,
+        };
+        assert_eq!(peer.scan(), Some(scan));
+        assert!(peer.stack().connect(Peer::TARGET));
+        assert_eq!(peer.scan(), None);
         assert!(peer.connection_request().is_some());
-        assert!(!peer.stack().connect(&Peer::REMOTE, true, false));
+        assert!(!peer.stack().connect(Peer::TARGET));
         peer.stack().cancel();
+        assert_eq!(peer.scan(), Some(scan));
         assert_eq!(peer.connection_request(), None);
         peer.stack().central_connected();
 
-        assert_eq!(peer.events(), [Event::Link(0, 0, 1), Event::Link(0, 0, 0)]);
+        assert_eq!(
+            peer.events(),
+            [
+                Event::Link(crate::LinkEvent::Connecting),
+                Event::Link(crate::LinkEvent::Idle)
+            ]
+        );
         assert!(peer.state.controller.scanning());
-        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        assert!(peer.stack().connect(Peer::TARGET));
     }
 
     #[test]
     fn deferred_interval_update_takes_effect_across_event_counter_wrap() {
         let mut peer = Peer::new();
-        peer.stack().start(&Peer::ADDR, true);
-        assert!(peer.stack().connect(&Peer::REMOTE, true, false));
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
         peer.stack().central_connected();
         peer.tx(); // Consume the initial ATT MTU request.
 
@@ -511,16 +528,21 @@ mod tests {
     #[test]
     fn two_peers_pair_and_exchange_encrypted_midi() {
         let mut peripheral = Peer::new();
-        peripheral.enable_pairing();
-        peripheral.stack().start(&Peer::REMOTE, false);
+        peripheral.set_pairing(crate::Pairing::OnRequest);
+        peripheral
+            .stack()
+            .start(&Peer::REMOTE, crate::Role::Peripheral);
 
         // Deliver the central's CONNECT_IND to the advertiser so that
         // both sides use the same addresses when checking SMP confirms.
         let mut central = Peer::new();
-        central.enable_pairing();
-        central.stack().start(&Peer::ADDR, true);
-        assert!(central.stack().connect(&Peer::REMOTE, true, true));
-        assert_eq!(central.events(), [Event::Link(0, 0, 1)]);
+        central.set_pairing(crate::Pairing::Proactive);
+        central.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(central.stack().connect(Peer::TARGET));
+        assert_eq!(
+            central.events(),
+            [Event::Link(crate::LinkEvent::Connecting)]
+        );
         let request = central.connection_request().expect("radio initiation");
         assert!(peripheral.stack().connection_request(request));
         central.stack().central_connected();
@@ -536,11 +558,14 @@ mod tests {
                 break;
             }
         }
-        let ready = [Event::Link(1, 0, 0), Event::Link(1, 1, 0)];
+        let ready = [
+            Event::Link(crate::LinkEvent::Connected),
+            Event::Link(crate::LinkEvent::Ready),
+        ];
         assert_eq!(central.events(), ready);
         assert_eq!(peripheral.events(), ready);
-        assert!(central.state.encryption().0);
-        assert!(peripheral.state.encryption().0);
+        assert!(central.state.encryption().active);
+        assert!(peripheral.state.encryption().active);
         let bond = central.state.host.remembered;
         assert_eq!(bond.addr, Peer::REMOTE);
         assert!(bond.bonded);
@@ -555,8 +580,8 @@ mod tests {
         peripheral.stack().ble_att_event();
         peripheral.rx(&central.tx());
         central.rx(&peripheral.tx());
-        assert_eq!(peripheral.events(), [Event::Midi(note_on, 123, 123)]);
-        assert_eq!(central.events(), [Event::Midi(note_off, 456, 456)]);
+        assert_eq!(peripheral.events(), [Event::midi(note_on, 123)]);
+        assert_eq!(central.events(), [Event::midi(note_off, 456)]);
 
         // A damaged MIC must close the link before any MIDI is delivered.
         peripheral.send(note_on, 457);
@@ -564,10 +589,10 @@ mod tests {
         let mut damaged = peripheral.tx();
         *damaged.last_mut().expect("encrypted notification") ^= 1;
         central.rx(&damaged);
-        assert_eq!(central.events(), [Event::Link(0, 0, 0)]);
+        assert_eq!(central.events(), [Event::Link(crate::LinkEvent::Idle)]);
         assert_eq!(
-            central.state.failure().1,
-            crate::stack::link::BLE_ERR_MIC_FAILURE
+            central.state.failure(),
+            Some((CentralFailure::Lost, BLE_ERR_MIC_FAILURE))
         );
     }
 }

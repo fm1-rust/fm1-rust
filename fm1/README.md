@@ -224,6 +224,13 @@ The BSP handles calibration, DMA, and CPU0 interrupts 29 and 45. Protocol
 implementations supply a `Handler` and use `Storage` for its state.
 The BSP has no dependency on a Bluetooth protocol stack.
 
+For a custom handler, pass a `Scan` configuration to `Radio::scan_start`.
+Pass complete advertising and scan response packets to `Radio::adv_start`.
+Each slice includes the two-byte header and six-byte address. Return
+`Some(&scratch[..len])` from `Handler::transmit` for a complete data packet
+or `None` if the queue is empty. The driver checks the header length before
+copying the payload into DMA storage.
+
 Radio delays and timestamps use the free-running 24 MHz TIMER4 counter.
 They are independent of the TIMER5 panel scan rate. At startup the radio
 clears bits 15 and 14 of `CLOCK.CLK_CON1` with the same interrupt-masked

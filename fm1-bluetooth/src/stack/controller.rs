@@ -191,23 +191,22 @@ mod tests {
         assert!(driver.state.send_acl(false, &[0x66; 28]));
 
         let mut pdu = [0; 257];
-        assert_eq!(driver.transmit(&mut pdu), 29);
-        assert_eq!(&pdu[..6], &[0x12, 27, 52, 0, 4, 0]);
+        let packet = driver.transmit(&mut pdu).expect("first fragment");
+        assert_eq!(packet.len(), 29);
+        assert_eq!(&packet[..6], &[0x12, 27, 52, 0, 4, 0]);
         driver.receive(&[3, 1, 0x12], &mut [0; 251]); // LL_PING_REQ
-        assert_eq!(driver.transmit(&mut pdu), 3);
-        assert_eq!(&pdu[..3], &[0x13, 1, 0x13]); // LL_PING_RSP
+        assert_eq!(driver.transmit(&mut pdu), Some(&[0x13, 1, 0x13][..])); // LL_PING_RSP
         driver.tx_acked();
-        assert_eq!(driver.transmit(&mut pdu), 3);
-        assert_eq!(&pdu[..3], &[0x11, 1, 0x55]);
+        assert_eq!(driver.transmit(&mut pdu), Some(&[0x11, 1, 0x55][..]));
         driver.tx_acked();
         assert_eq!(driver.host.0.len(), 2);
 
-        assert_eq!(driver.transmit(&mut pdu), 29);
-        assert_eq!(&pdu[..3], &[0x11, 27, 0x66]);
+        let packet = driver.transmit(&mut pdu).expect("second ACL packet");
+        assert_eq!(packet.len(), 29);
+        assert_eq!(&packet[..3], &[0x11, 27, 0x66]);
         driver.tx_acked(); // Last fragment of the first ACL packet.
         assert_eq!(driver.host.0.len(), 1);
-        assert_eq!(driver.transmit(&mut pdu), 3);
-        assert_eq!(&pdu[..3], &[1, 1, 0x66]);
+        assert_eq!(driver.transmit(&mut pdu), Some(&[1, 1, 0x66][..]));
         driver.tx_acked();
         assert_eq!(driver.host.0.len(), 1);
         driver.tx_acked(); // Last fragment of the second ACL packet.

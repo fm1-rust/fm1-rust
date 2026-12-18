@@ -1532,6 +1532,13 @@ unsafe fn hw_tx_read() -> u32 {
             << 2;
 }
 
+// A handler can return any slice. Only accept a complete link header and
+// exactly the number of payload bytes it declares, at most 255.
+fn tx_parts(pdu: &[u8]) -> Option<(u8, u8, &[u8])> {
+    let (&[header, len], payload) = pdu.split_first_chunk::<2>()?;
+    (payload.len() == usize::from(len)).then_some((header, len, payload))
+}
+
 unsafe fn hw_tx_empty(radio: &mut Radio, device: &mut Device<impl Handler>, b: u32) {
     if drv.tx_rec[b as usize] != 0 {
         drv.tx_rec[b as usize] = 0;
@@ -1544,30 +1551,25 @@ unsafe fn hw_tx_empty(radio: &mut Radio, device: &mut Device<impl Handler>, b: u
     // A handler can stop or restart the radio while constructing a packet.
     // Lend it CPU storage and check the slot still belongs to this connection
     // before touching any DMA memory or control registers.
-    let n = device.stack.transmit(radio, &mut device.packet);
+    let packet = device.stack.transmit(radio, &mut device.packet);
     if drv.reconfigured {
         return;
     }
-    let header = device.packet[0];
-    let len = device.packet[1];
-    // A zero return means no packet. Treat malformed lengths the same way.
-    // A matching count includes both header bytes and at most 255 data bytes.
-    if usize::from(n) != usize::from(len) + 2 {
+    // A missing or malformed packet must clear the pending frame request.
+    let Some((header, len, payload)) = packet.and_then(tx_parts) else {
         core::ptr::write_volatile(
             &raw mut bb_storage.0.block.cb.intframe,
             (core::ptr::read_volatile::<u16>(&raw const bb_storage.0.block.cb.intframe) as i32
                 & !0x40u32 as u16 as i32) as u16,
         );
         return;
-    }
+    };
     // The hardware reads the payload from offset 20 of the 276-byte slot.
     // It gets the header from txdhdr and owns the slot once we clear bit 0.
     let slot = &raw mut bb_storage.0.block.tx[b as usize].buf;
-    core::ptr::copy_nonoverlapping(
-        device.packet.as_ptr().add(2),
-        slot.cast::<u8>().add(20),
-        usize::from(len),
-    );
+    // The handler has no access to the private DMA slots. The validated
+    // payload fits in the 256 bytes available after the slot prefix.
+    core::ptr::copy_nonoverlapping(payload.as_ptr(), slot.cast::<u8>().add(20), payload.len());
     let md = (header >> 4) & 1;
     core::ptr::write_volatile(&raw mut bb_storage.0.block.cb.txahdr[b as usize], 0u16);
     core::ptr::write_volatile(
@@ -2213,6 +2215,17 @@ pub(super) unsafe fn ble_hw_wl82_start(radio: &mut Radio, t: *const ble_rf_trims
         size_of::<ble_bb>() as u32,
     );
     drv.state = HW_OFF as u8;
+}
+
+#[test]
+fn transmit_requires_a_complete_header_and_exact_payload() {
+    assert_eq!(tx_parts(&[]), None);
+    assert_eq!(tx_parts(&[1]), None);
+    assert_eq!(tx_parts(&[1, 1]), None);
+    assert_eq!(tx_parts(&[1, 0, 7]), None);
+    assert_eq!(tx_parts(&[1, 0]), Some((1, 0, &[][..])));
+    let full = [0xff; 257];
+    assert_eq!(tx_parts(&full), Some((0xff, 255, &full[2..])));
 }
 
 #[test]

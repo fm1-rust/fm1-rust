@@ -2,7 +2,7 @@
 //! Synchronous radio callbacks for host-side HCI tests.
 
 use super::{Action, State};
-use crate::{Connection, ConnectionUpdate};
+use crate::{Connection, ConnectionUpdate, EventPacket, LinkEvent, Received, Scan};
 use bt_hci::param::Error as Status;
 use core::cell::{Cell, RefCell};
 use core::fmt;
@@ -137,9 +137,10 @@ impl SimulatedRadio {
         self.state.borrow().tx_pending()
     }
 
-    /// Take the next packet, returning its length including the link header.
+    /// Write the next packet into `pdu` and return its bytes including the
+    /// link header, or `None` when the controller has nothing to send.
     /// Retain the bytes for retransmission until the peer acknowledges them.
-    pub fn transmit(&self, pdu: &mut [u8; 257]) -> u16 {
+    pub fn transmit<'a>(&self, pdu: &'a mut [u8; 257]) -> Option<&'a [u8]> {
         self.with(|state, io| state.transmit(io, pdu))
     }
 
@@ -165,15 +166,12 @@ struct Io {
 }
 
 impl crate::Radio for Io {
-    fn link(&mut self, _: bool, _: bool, _: bool) {}
-    fn midi_in(&mut self, _: u32, _: u16, _: u16) {}
-    fn midi_peek(&self) -> Option<(u32, u32)> {
+    fn link(&mut self, _: LinkEvent) {}
+    fn midi_in(&mut self, _: Received) {}
+    fn midi_peek(&self) -> Option<(EventPacket, u32)> {
         None
     }
     fn midi_pop(&mut self) {}
-    fn pairing_allowed(&self) -> bool {
-        false
-    }
     fn time_us(&self) -> u32 {
         self.now
     }
@@ -186,13 +184,16 @@ impl crate::Radio for Io {
     }
 
     // The test supplies connection events explicitly.
-    fn adv_start(&mut self, adv: &[u8; 39], _: u8, response: &[u8; 39], _: u8, _: u16, _: u8) {
-        self.advertising = Some((*adv, *response));
+    fn adv_start(&mut self, adv: &[u8], response: &[u8], _: u16, _: u8) {
+        let mut packets = ([0; 39], [0; 39]);
+        packets.0[..adv.len()].copy_from_slice(adv);
+        packets.1[..response.len()].copy_from_slice(response);
+        self.advertising = Some(packets);
     }
     fn adv_stop(&mut self) {
         self.advertising = None;
     }
-    fn scan_start(&mut self, _: u16, _: u16, _: u8, _: u8, _: &[u8; 6]) {}
+    fn scan_start(&mut self, _: Scan) {}
     fn scan_stop(&mut self) {}
     fn init_start(&mut self, _: u16, _: u16, request: &[u8; 36], _: &Connection) {
         self.request = Some(*request);

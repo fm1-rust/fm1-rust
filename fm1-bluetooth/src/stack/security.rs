@@ -604,10 +604,10 @@ impl<R: crate::Radio> super::Session<'_, R> {
     pub(super) fn ble_smp_rx(&mut self, packet: &[u8]) {
         let Some(&op) = packet.first() else { return };
         let central = self.controller.central();
-        if !self.radio.pairing_allowed() {
+        if self.radio.pairing() == crate::Pairing::Disabled {
             if central && op == SMP_SEC_REQ {
                 self.smp_fail(SMP_E_NOT_SUPP);
-                self.central_fail(super::central::Failure::NeedPair, 0);
+                self.central_fail(super::CentralFailure::NeedPair, 0);
             } else if !central && op == SMP_PAIR_REQ {
                 self.smp_fail(SMP_E_NOT_SUPP);
             }
@@ -657,9 +657,9 @@ mod tests {
     #[test]
     fn responder_uses_the_short_term_key_only_while_starting_encryption() {
         let mut peer = Peer::new();
-        peer.enable_pairing();
+        peer.set_pairing(crate::Pairing::OnRequest);
         let mut link = peer.stack();
-        link.start(&Peer::ADDR, false);
+        link.start(&Peer::ADDR, crate::Role::Peripheral);
 
         // Feed the responder directly at the SMP boundary. This peer uses
         // Just Works and does not request a bond or key distribution.
@@ -684,10 +684,10 @@ mod tests {
     #[test]
     fn initiator_deadlines_survive_clock_wrap_and_expire_once() {
         let mut peer = Peer::new();
-        peer.enable_pairing();
+        peer.set_pairing(crate::Pairing::OnRequest);
         let mut link = peer.stack();
-        link.start(&Peer::ADDR, true);
-        assert!(link.connect(&Peer::REMOTE, true, false));
+        link.start(&Peer::ADDR, crate::Role::Central);
+        assert!(link.connect(Peer::TARGET));
         link.central_connected();
 
         // A re-pair can give up waiting for the response after five
@@ -712,15 +712,15 @@ mod tests {
     #[test]
     fn passkey_is_local_to_the_pairing_link() {
         let mut peer = Peer::new();
-        peer.enable_pairing();
-        peer.stack().start(&Peer::ADDR, true);
-        assert!(peer.stack().connect(&Peer::REMOTE, true, true));
+        peer.set_pairing(crate::Pairing::Proactive);
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
         peer.stack().central_connected();
 
         // A keyboard requesting authenticated pairing needs a passkey
         // displayed by the central while it waits for Pairing Confirm.
         peer.rx(&[2, 6, 2, 0, 6, 0, SMP_SEC_REQ, 5]);
-        assert_eq!(peer.state.encryption().2, Some(PairingStage::Response));
+        assert_eq!(peer.state.encryption().stage, Some(PairingStage::Response));
         peer.rx(&[
             2,
             11,
@@ -736,7 +736,7 @@ mod tests {
             3,
             3,
         ]);
-        assert_eq!(peer.state.encryption().2, Some(PairingStage::Confirm));
+        assert_eq!(peer.state.encryption().stage, Some(PairingStage::Confirm));
         let passkey = peer.state.passkey();
         assert!(passkey.is_some_and(|key| key < 1_000_000));
 
