@@ -5,7 +5,7 @@
 //! Electrical positions follow the Felucca FM-1 board map and the panel names
 //! in fm1-base. Contacts are (column, input bit) in Matrix::sample order.
 
-use super::{Column, LedRow, Leds, MasterLevel, Matrix, PianoKey, Scan, select};
+use super::{Column, LedRow, Leds, MasterLevel, Matrix, PianoKey, Scan};
 use crate::{registers::*, time::cycles};
 
 /// Non-keyboard buttons in the board firmware's button-ID order.
@@ -319,7 +319,7 @@ impl Controls {
         if self.column == Column::COUNT {
             self.column = 0;
         }
-        select(Column(self.column));
+        self.matrix.selector.select(Column(self.column));
         rows
     }
 

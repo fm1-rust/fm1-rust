@@ -17,6 +17,7 @@ mod cpu0;
 pub mod cpu1;
 pub use cpu0::Cpu0;
 pub mod display;
+mod gpio;
 pub mod identity;
 pub mod panel;
 pub mod power;
@@ -109,7 +110,10 @@ impl Board {
     fn init(#[cfg(fm1)] peripherals: wl82_pac::Peripherals) -> Self {
         #[cfg(fm1)]
         power::snapshot_reset_cause();
-        let panel = panel::Play::init();
+        let panel = panel::Play::init(
+            #[cfg(fm1)]
+            peripherals.pa,
+        );
         // Split the one PAC claim into board resources. Blocks still
         // accessed through the existing drivers remain reserved until reset.
         let timers = time::Timers::start(
