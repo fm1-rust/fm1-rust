@@ -6,20 +6,17 @@
 //! detents, the MASTER pot and LEDs, or [`Play::into_matrix`] for raw GPIO rows.
 
 mod controls;
+mod hc595;
 mod state;
 mod touch;
 pub use controls::{Button, Controls, Encoder};
 pub use state::{Event, Leds, MasterLevel, PianoKey, PlayLedState, Scan, Switch};
 pub use touch::{PianoTouch, TouchControls};
 
-use crate::{Token, registers::*, time::wait_cycles};
+use crate::{gpio, registers::*, time::wait_cycles};
 use core::convert::Infallible;
 use embedded_hal::digital::{ErrorType, InputPin, OutputPin, StatefulOutputPin};
 
-const LATCH: u32 = 1 << 1;
-const BACKLIGHT: u32 = 1 << 2;
-const CLOCK: u32 = 1 << 3;
-const DATA: u32 = 1 << 4;
 const PLAY_INPUT: u32 = 1 << 6;
 const PLAY_AMBER: u32 = 1 << 10;
 const PLAY_GREEN: u32 = 1 << 9;
@@ -53,15 +50,13 @@ impl Column {
     }
 }
 
-fn select(column: Column) {
-    for bit in (0..16).rev() {
-        // The RMW on every edge gives the 595s enough pulse width.
-        level(PA + OUT, DATA, column.word() & (1 << bit) != 0);
-        set(PA + OUT, CLOCK);
-        clear(PA + OUT, CLOCK);
+#[derive(Debug)]
+struct Selector(hc595::Hc595<gpio::Data, gpio::Clock, gpio::Latch>);
+
+impl Selector {
+    fn select(&mut self, column: Column) {
+        let Ok(()) = self.0.write(column.word());
     }
-    set(PA + OUT, LATCH);
-    clear(PA + OUT, LATCH);
 }
 
 #[allow(
@@ -102,18 +97,21 @@ impl PlayColor {
 /// Mutually exclusive access to the PLAY/STOP switch and its indicator.
 #[derive(Debug)]
 pub struct Play {
-    token: Token,
+    selector: Selector,
     color: PlayColor,
 }
 impl Play {
-    pub(crate) fn init() -> Self {
-        // PA2 low is required for key reads, including in LED-only firmware.
-        outputs(PA, LATCH | CLOCK | DATA | BACKLIGHT);
+    pub(crate) fn init(#[cfg(fm1)] port: wl82_pac::Pa) -> Self {
+        let (data, clock, latch) = gpio::split_panel(
+            #[cfg(fm1)]
+            port,
+        );
+        let mut selector = Selector(hc595::Hc595 { data, clock, latch });
         drive_leds(PA, LED_A);
         pull_up_inputs(PA, PLAY_INPUT);
-        select(Column::PLAY);
+        selector.select(Column::PLAY);
         Self {
-            token: Token::new(),
+            selector,
             color: PlayColor::Amber,
         }
     }
@@ -127,15 +125,17 @@ impl Play {
     }
     /// Enable all four LED lines and six input rows. Initially selects PLAY with all LEDs off.
     #[must_use]
-    pub fn into_matrix(self) -> Matrix {
+    pub fn into_matrix(mut self) -> Matrix {
         drive_leds(PA, LED_A);
         drive_leds(PH, LED_H);
         pull_up_inputs(PA, 1 | (0x0f << 5));
         pull_up_inputs(PB, 1 << 7);
         if self.color == PlayColor::Green {
-            select(Column::PLAY);
+            self.selector.select(Column::PLAY);
         }
-        Matrix(self.token)
+        Matrix {
+            selector: self.selector,
+        }
     }
     /// Acquire the multiplexed inputs, both transport LED channels and the MASTER ADC.
     #[must_use]
@@ -162,7 +162,7 @@ impl PlayLed<'_> {
             let old_line = self.panel.color.line();
             let on = read(PA + OUT) & old_line != 0;
             clear(PA + OUT, old_line);
-            select(color.column());
+            self.panel.selector.select(color.column());
             level(PA + OUT, color.line(), on);
             self.panel.color = color;
         }
@@ -203,12 +203,12 @@ impl PlayButton<'_> {
         let led = read(PA + OUT) & line;
         clear(PA + OUT, line);
         if column != Column::PLAY {
-            select(Column::PLAY);
+            self.panel.selector.select(Column::PLAY);
         }
         wait_cycles(240); // 10 us @ 24 MHz
         let down = read(PA + IN) & PLAY_INPUT == 0;
         if column != Column::PLAY {
-            select(column);
+            self.panel.selector.select(column);
         }
         set(PA + OUT, led);
         down
@@ -241,13 +241,15 @@ pub enum LedRow {
 
 /// Full panel matrix. Methods operate on the currently selected column.
 #[derive(Debug)]
-pub struct Matrix(Token);
+pub struct Matrix {
+    selector: Selector,
+}
 impl Matrix {
     /// Blank the previous column and latch the new one.
     pub fn select(&mut self, column: Column) {
         clear(PA + OUT, LED_A);
         clear(PH + OUT, LED_H);
-        select(column);
+        self.selector.select(column);
     }
     /// Set an LED in the selected column until the next select or write.
     pub fn set_led(&mut self, row: LedRow, on: bool) {

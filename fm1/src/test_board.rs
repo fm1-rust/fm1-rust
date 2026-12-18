@@ -26,6 +26,7 @@ struct Chip {
     dma: Option<(*const u8, usize)>,
     transfers: Vec<(bool, Vec<u8>)>,
     shifted: u16,
+    pa_trace: Option<Vec<u32>>,
     latched: Vec<u16>,
     last_key_sample: Option<(u16, u32)>,
 }
@@ -109,6 +110,9 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             }
         }
         if addr == PA + OUT {
+            if let Some(trace) = &mut chip.pa_trace {
+                trace.push(value);
+            }
             let last = chip.regs.get(&addr).copied().unwrap_or_default();
             let rising = value & !last;
             if rising & 8 != 0 {
@@ -356,6 +360,31 @@ fn timer2_alarm_arms_acknowledges_and_leaves_other_timers_alone() {
     assert!(timers.take_alarm().is_none());
     assert_eq!(read(0x10600), 0);
     assert_eq!((read(0x10800), read(0x10900)), clocks);
+}
+
+#[test]
+fn selector_shifts_each_column_msb_first_and_latches_only_after_sixteen_clocks() {
+    const OTHER: u32 = 1 << 12;
+    const LATCH: u32 = 1 << 1;
+    const CLOCK: u32 = 1 << 3;
+    const DATA: u32 = 1 << 4;
+    write(PA + OUT, OTHER | (1 << 2));
+    let mut matrix = panel::Play::init().into_matrix();
+
+    for (index, word) in [(0, 0xf7fe_u16), (1, 0xeffd), (10, 0xfbff)] {
+        CHIP.with_borrow_mut(|chip| chip.pa_trace = Some(Vec::new()));
+        matrix.select(panel::Column::new(index).expect("panel column"));
+        let trace = CHIP.with_borrow_mut(|chip| chip.pa_trace.take().expect("PA writes"));
+        // The first write blanks the LEDs. All 50 selector writes must
+        // leave unrelated bits intact and PA2 low, even between edges.
+        assert_eq!(trace.len(), 51);
+        let mut last = OTHER;
+        for (step, bit) in trace[1..49].as_chunks::<3>().0.iter().zip((0..16).rev()) {
+            last = OTHER | if word & (1 << bit) != 0 { DATA } else { 0 };
+            assert_eq!(*step, [last, last | CLOCK, last]);
+        }
+        assert_eq!(&trace[49..], [last | LATCH, last]);
+    }
 }
 
 #[test]

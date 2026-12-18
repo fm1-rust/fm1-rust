@@ -525,6 +525,12 @@ lcd.flush()
 
 ## Panel controls
 
+The BSP splits PA once at startup. The two cascaded 74HC595 shift
+registers own their data, clock, and latch pins through `embedded-hal`
+`OutputPin`. Converting `Play` into a matrix or scanner moves that same
+selector. The scanner keeps the multiplexed switch, LED, and touch lines
+together because it changes their electrical roles during a sweep.
+
 Pass a desired `Leds` value to `Controls::scan` every 100 µs. Each completed
 11-column sweep yields an owned `Scan`. Use `is_down` for held switches,
 `pressed` and `released` for edges, or iterate over `events()` to dispatch
