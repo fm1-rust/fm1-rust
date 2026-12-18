@@ -11,7 +11,7 @@ use super::baseband::{
 };
 use super::dma::{clear_rx_headers, prepare_rx, release_rx, rx_pdu, wipe_rx, write_payload};
 use super::registers::{elapsed_us, fm1_ble_col_wr, fm1_ble_link_irqs_on};
-use super::rf::{FM1_BLE_STEP_ADV_PROG, FM1_BLE_STEP_ADV_STARTED, fm1_ble_step};
+use super::rf::Step;
 use super::{Mode, fm1_ble_compiler_barrier, sync_peripherals};
 use crate::bluetooth::Handler;
 use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
@@ -40,7 +40,7 @@ fn program(radio: &mut Radio) {
     // synchronized before restarting the link.
     unsafe {
         open(radio);
-        fm1_ble_step(FM1_BLE_STEP_ADV_PROG);
+        radio.rf.step(Step::AdvertisingSetup);
         set_priority(26);
         write_volatile(&raw mut BB.block.cb.crcword[0], 0x5555);
         write_volatile(&raw mut BB.block.cb.crcword[1], 0x55);
@@ -75,7 +75,7 @@ fn program(radio: &mut Radio) {
         fm1_ble_col_wr(radio, 0, 14, 0x8000);
         radio.state.mode = Mode::Advertising;
         radio.state.reconfigured = true;
-        fm1_ble_step(FM1_BLE_STEP_ADV_STARTED);
+        radio.rf.step(Step::AdvertisingStarted);
     }
 }
 

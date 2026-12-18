@@ -2,10 +2,7 @@
 //! WL82 shared memory layout, link setup, and channel programming.
 
 use super::registers::{fm1_ble_col_wr, fm1_ble_link_stop, rfs_le_ble, rfs_rf_up};
-use super::rf::{
-    FM1_BLE_STEP_BB_INIT, FM1_BLE_STEP_LINK_OPEN, FM1_BLE_STEP_LINK_STOP, FM1_BLE_STEP_RF_INIT,
-    ble_rf_trims, fm1_ble_bc, fm1_ble_step,
-};
+use super::rf::{Step, Trims};
 use super::{Mode, Radio, dma};
 use crate::time::cycles;
 use core::mem::offset_of;
@@ -104,16 +101,6 @@ pub(super) struct Storage {
     pub(super) block: Baseband,
 }
 
-#[derive(Copy, Clone)]
-#[repr(C, align(32))]
-pub(super) struct ble_pll_storage(pub(super) ble_pll_storage_Inner);
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub(super) struct ble_pll_storage_Inner {
-    pub(super) words: [u32; 243],
-}
-
 // C2Rust ignores _Static_assert. Keep the device-visible layout checked in
 // every build, including the actual firmware target.
 const _: () = {
@@ -127,7 +114,6 @@ const _: () = {
     assert!(offset_of!(Baseband, cb) == 0x40);
     assert!(size_of::<Baseband>() == 0x5e4);
     assert!(align_of::<Storage>() == 32);
-    assert!(align_of::<ble_pll_storage>() == 32);
 };
 
 // The radio addresses this fixed SRAM block by a 32-bit bus address.
@@ -193,20 +179,14 @@ pub(super) static mut BB: Storage = Storage {
     },
 };
 
-pub(super) unsafe fn start(radio: &mut Radio, trims: &ble_rf_trims) {
+pub(super) unsafe fn start(radio: &mut Radio, trims: &Trims) {
     radio.timing.start(cycles());
     // SAFETY: Startup has masked both vectors. The trims live through RF
     // initialization, and the linker reserves BB for the entire boot.
     unsafe {
-        fm1_ble_step(FM1_BLE_STEP_RF_INIT);
-        rfs_rf_up(
-            &mut radio.clock,
-            trims.x106.as_ptr(),
-            trims.x107.as_ptr(),
-            trims.x108.as_ptr(),
-            trims.x187.as_ptr(),
-        );
-        fm1_ble_step(FM1_BLE_STEP_BB_INIT);
+        radio.rf.step(Step::RfInit);
+        rfs_rf_up(&mut radio.clock, &mut radio.rf, trims);
+        radio.rf.step(Step::BasebandInit);
         for index in 0..8 {
             write_volatile(&raw mut BB.block.inst[index], 0);
         }
@@ -223,16 +203,10 @@ pub(super) unsafe fn start(radio: &mut Radio, trims: &ble_rf_trims) {
 
 pub(super) unsafe fn stop(radio: &mut Radio, path: u8, max_us: u32) {
     let tag = u32::from(path) << 16;
-    // SAFETY: The exclusive CPU0 owner records the stop path and elapsed
-    // time in the same diagnostic word before and after stopping link zero.
-    unsafe {
-        write_volatile(&raw mut fm1_ble_bc.stop, 0x5d00_0000 | tag);
-        let elapsed = fm1_ble_link_stop(radio, 0, max_us);
-        write_volatile(
-            &raw mut fm1_ble_bc.stop,
-            0x5e00_0000 | tag | elapsed.min(0xffff),
-        );
-    }
+    radio.rf.stop(0x5d00_0000 | tag);
+    // SAFETY: The exclusive CPU0 owner is stopping link zero.
+    let elapsed = unsafe { fm1_ble_link_stop(radio, 0, max_us) };
+    radio.rf.stop(0x5e00_0000 | tag | elapsed.min(0xffff));
 }
 
 pub(super) unsafe fn set_priority(priority: u16) {
@@ -337,9 +311,9 @@ pub(super) unsafe fn open(radio: &mut Radio) {
     // rebuilding its control block and assigning its two DMA slots. Keep
     // individual volatile accesses and repeated column writes in device order.
     unsafe {
-        fm1_ble_step(FM1_BLE_STEP_LINK_STOP);
+        radio.rf.step(Step::LinkStop);
         stop(radio, 4, 200);
-        fm1_ble_step(FM1_BLE_STEP_LINK_OPEN);
+        radio.rf.step(Step::LinkOpen);
         for column in 0..=16 {
             fm1_ble_col_wr(radio, 0, column, 0);
         }

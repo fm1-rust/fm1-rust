@@ -101,6 +101,11 @@ pub(crate) fn read(addr: usize) -> u32 {
 }
 pub(crate) fn write(addr: usize, mut value: u32) {
     CHIP.with_borrow_mut(|chip| {
+        #[cfg(feature = "bluetooth")]
+        if addr == 0x3101c {
+            // Acknowledge a BBP command without simulating the RF front end.
+            value &= !(1 << 17);
+        }
         if addr == 0x13e08 && value & 0x10 != 0 {
             assert_eq!(value & 0x101, 1, "P33 selected outside the RTC domain");
             let byte = chip.regs[&0x13e0c].to_le_bytes()[0];
@@ -318,6 +323,12 @@ fn watchdog_commands_and_boot_reset_flags() {
         (cause.software(), cause.watchdog()),
         (Some(true), Some(true))
     );
+}
+#[cfg(feature = "bluetooth")]
+#[unsafe(no_mangle)]
+extern "C" fn fm1_ble_irq_save() -> u32 {
+    // The SRAM burst must restore this value through fm1_set_icfg.
+    0x300
 }
 #[unsafe(no_mangle)]
 extern "C" fn fm1_set_icfg(value: u32) {

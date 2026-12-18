@@ -8,11 +8,10 @@ use super::registers::{
     fm1_ble_event_ack, fm1_ble_event_tail, fm1_ble_irq_attach, fm1_ble_irqs_hold, fm1_ble_rx_ack,
     fm1_ble_rx_pending,
 };
-use super::rf::fm1_ble_bc;
 use super::{Mode, advertising, connection, dma, fm1_ble_compiler_barrier, initiating, scanning};
 use crate::bluetooth::Handler;
 use crate::time::cycles;
-use core::ptr::{read_volatile, write_volatile};
+use core::ptr::read_volatile;
 
 pub(super) unsafe fn attach() {
     // SAFETY: Startup has checked both vectors with interrupts disabled.
@@ -26,11 +25,7 @@ fn begin(radio: &mut Radio) -> u32 {
     radio.state.reconfigured = false;
     let start = cycles();
     radio.timing.isr_t0 = start;
-    // SAFETY: Only the non-nesting radio vectors update this counter.
-    unsafe {
-        let counter = &raw mut fm1_ble_bc.irqs;
-        write_volatile(counter, read_volatile(counter).wrapping_add(1));
-    }
+    radio.rf.interrupt();
     start
 }
 
