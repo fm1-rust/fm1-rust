@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Use the shared TIMER4 timebase and an interrupt-masked clock selector
   for WL82 radio startup and timing.
+- Encode and apply the 68-byte WL82 calibration record in safe Rust.
+  The optional Bluetooth driver uses a table-free CRC-16/XMODEM checksum.
 - Move to the `wl82-pac` ownership model for the radio, timers, and display.
   Use `Board::take()` or the board passed to the firmware entry point.
   `Board` is now non-exhaustive. Use `..` in destructuring patterns so

@@ -230,6 +230,11 @@ clears bits 15 and 14 of `CLOCK.CLK_CON1` with the same interrupt-masked
 update used by the USB and UART drivers. The mask follows the existing
 WL82 startup sequence. Other settings of these bits remain unverified.
 
+The radio measures a fresh trim record in SRAM at startup. Its 64-byte
+payload is followed by a little-endian CRC-16/XMODEM checksum and two
+reserved bytes. The record tests use fixed inputs and outputs from the
+previous encoder so they run without RF hardware.
+
 For BLE MIDI, add [`fm1-bluetooth`][ble-stack] with its default `fm1`
 feature. This enables `fm1/bluetooth` and provides the `BluetoothExt`
 trait for `board.bluetooth`. Link XIP firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.
