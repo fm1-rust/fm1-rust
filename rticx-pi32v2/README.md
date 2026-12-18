@@ -84,8 +84,11 @@ mask. For large payloads, send a handle, as the waveform example does for
 render jobs. The receiver can use `recv().await` or `try_recv()` and drains
 buffered values after the last sender drops.
 
-In v0.2, import endpoints from `asynchronous::channel`. The previous
-`rtic-sync` endpoint types were exposed directly and supported `send().await`.
+Import endpoints, `ReceiveError`, and `TrySendError` from
+`rticx_pi32v2::asynchronous::channel`. In v0.3 the channel defines both
+errors locally. If you imported them from `rtic_sync`, switch to this path.
+
+Before v0.2, the runtime exposed `rtic-sync` endpoints with `send().await`.
 A custom waker could cancel a blocked sender while its intrusive queue node
 was being accessed. A waker clone could also send while the receiver was
 registering. The replacement keeps only a receiver waker and runs waker

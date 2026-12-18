@@ -1,7 +1,7 @@
 extern crate alloc;
 extern crate std;
 
-use super::channel::{Channel, ReceiveError};
+use super::channel::{Channel, ReceiveError, TrySendError};
 use alloc::{boxed::Box, sync::Arc, task::Wake};
 use core::{
     cell::RefCell,
@@ -10,6 +10,24 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
+
+#[test]
+fn failed_sends_return_the_unsent_message() {
+    let mut channel = Channel::<Box<u8>, 1>::new();
+    let (mut tx, mut rx) = channel.split();
+    tx.try_send(Box::new(1)).expect("empty queue");
+    assert_eq!(
+        tx.try_send(Box::new(2)),
+        Err(TrySendError::Full(Box::new(2)))
+    );
+    assert_eq!(rx.try_recv(), Ok(Box::new(1)));
+    assert_eq!(rx.try_recv(), Err(ReceiveError::Empty));
+    drop(rx);
+    assert_eq!(
+        tx.try_send(Box::new(3)),
+        Err(TrySendError::NoReceiver(Box::new(3)))
+    );
+}
 
 #[test]
 fn channel_can_close_and_reopen() {
@@ -148,7 +166,7 @@ fn dropping_a_queued_payload_can_reenter_the_closed_channel() {
     assert!(tx.is_empty());
     assert!(matches!(
         tx.try_send(Payload(|| {})),
-        Err(super::channel::TrySendError::NoReceiver(_))
+        Err(TrySendError::NoReceiver(_))
     ));
 }
 
@@ -160,7 +178,7 @@ fn forgotten_endpoints_release_queued_ownership_on_resplit() {
     tx.try_send(count.clone()).expect("receiver has space");
     assert!(matches!(
         tx.try_send(count.clone()),
-        Err(super::channel::TrySendError::Full(_))
+        Err(TrySendError::Full(_))
     ));
     core::mem::forget(tx);
     core::mem::forget(rx);

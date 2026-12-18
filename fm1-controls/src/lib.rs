@@ -13,7 +13,6 @@ use core::{
 use critical_section::Mutex;
 pub use fm1::panel::*;
 use heapless::Deque;
-pub use rtic_sync::channel::{ReceiveError, TrySendError};
 pub use tap_hold::{Gesture, TapHold};
 
 /// Apply signed encoder detents to a bounded position, moving `step` units
@@ -51,6 +50,24 @@ pub struct QueuedScan {
     pub captured_at: u32,
     /// Sweeps dropped on a full queue since the previous successful send (saturating).
     pub missed_before: u32,
+}
+
+/// Why the input task could not take a scan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiveError {
+    /// The panel sender has dropped and the input task has drained the queue.
+    NoSender,
+    /// The queue is empty, but the panel sender is still live.
+    Empty,
+}
+
+/// A failed [`ScanSender::try_send`] returns the rejected [`QueuedScan`].
+#[derive(Debug, PartialEq)]
+pub enum TrySendError<T> {
+    /// The input task has dropped its receiver.
+    NoReceiver(T),
+    /// The queue is full. The next accepted scan counts this missed sweep.
+    Full(T),
 }
 
 /// Bounded FIFO for one panel interrupt and one input task. Capacity is 1–255 scans.
@@ -307,10 +324,14 @@ mod tests {
             panel.try_send(scan, t).expect("two free slots");
         }
         for t in [0, 1] {
-            assert!(matches!(
+            assert_eq!(
                 panel.try_send(scan, t),
-                Err(TrySendError::Full(_))
-            ));
+                Err(TrySendError::Full(QueuedScan {
+                    scan,
+                    captured_at: t,
+                    missed_before: t,
+                }))
+            );
         }
         let first = input.try_recv().expect("oldest scan");
         assert_eq!((first.captured_at, first.missed_before), (u32::MAX - 1, 0));
@@ -322,10 +343,14 @@ mod tests {
         panel.try_send(scan, 3).expect("queue drained");
         assert_eq!(input.try_recv().expect("consecutive scan").missed_before, 0);
         drop(input);
-        assert!(matches!(
+        assert_eq!(
             panel.try_send(scan, 4),
-            Err(TrySendError::NoReceiver(_))
-        ));
+            Err(TrySendError::NoReceiver(QueuedScan {
+                scan,
+                captured_at: 4,
+                missed_before: 0,
+            }))
+        );
     }
 
     #[test]

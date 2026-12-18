@@ -20,6 +20,9 @@ input task, process `frame.scan.events()` for each `Ok(frame)` returned by
 sender has been dropped and the queue is empty.
 The queue uses the application's `critical-section` implementation.
 
+Import `ReceiveError` and `TrySendError` from `fm1_controls`. In v0.3 the
+scan queue and RTICX channels use distinct error types with the same variants.
+
 The FIFO preserves button edges and signed encoder deltas in order while it
 has space. If the consumer falls behind, the producer drops new sweeps and
 the next accepted frame reports their count in `missed_before`. The consumer

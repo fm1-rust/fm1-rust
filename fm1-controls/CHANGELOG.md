@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Use `fm1` 0.3 for the re-exported panel types and scanner.
+- [BREAKING] Import `ReceiveError` and `TrySendError` from `fm1_controls`.
+  The scan queue now defines its own errors and no longer depends on
+  `rtic-sync`. The variants are unchanged. RTICX channels have separate
+  error types.
 
 ## 0.2.1 (2026-12-12)
 

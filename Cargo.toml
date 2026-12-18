@@ -35,7 +35,7 @@ fm1-audio = { version = "0.3.0-pre", path = "fm1-audio", default-features = fals
 fm1-controls = { version = "0.3.0-pre", path = "fm1-controls" }
 fm1-graphics = { version = "0.3.0-pre", path = "fm1-graphics" }
 fm1-usb = { version = "0.2", path = "fm1-usb" }
-rticx-pi32v2 = { version = "0.2.1", path = "rticx-pi32v2" }
+rticx-pi32v2 = { version = "0.3.0-pre", path = "rticx-pi32v2" }
 rticx-pi32v2-macro = { version = "0.2", path = "rticx-pi32v2-macro" }
 wl82-pac = { version = "0.1", path = "wl82-pac" }
 
