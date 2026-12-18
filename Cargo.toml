@@ -38,7 +38,6 @@ fm1-usb = { version = "0.2", path = "fm1-usb" }
 rticx-pi32v2 = { version = "0.2.1", path = "rticx-pi32v2" }
 rticx-pi32v2-macro = { version = "0.2", path = "rticx-pi32v2-macro" }
 wl82-pac = { version = "0.1", path = "wl82-pac" }
-wavegraph-sample = { version = "0.2.0", default-features = false }
 
 [workspace.lints.clippy]
 arithmetic_side_effects = "warn"

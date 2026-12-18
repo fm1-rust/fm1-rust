@@ -114,7 +114,7 @@ block. Store the chosen mode alongside the clip. Both encodings have the
 same header. Use `clip.delta_samples()` for second differences and
 `clip.samples()` for plain PCM1.
 
-## Optional FLAC and WaveGraph samples
+## Optional FLAC and Q23 samples
 
 Enable `flac` with Rust 1.95 or newer. On pi32v2 this adds
 `nanoaudio-flac` and `nanoaudio-core`. The default features of fm1-assets
@@ -125,23 +125,23 @@ independently playing stream and pass the unread input on each call.
 Use `flac::Mono16::<128>::new()` for mono PCM16 encoded in blocks of up to
 128 frames. Its target size is 952 bytes with nanoaudio-flac 0.1.2.
 Call `decoder.decode(input, output_i16)` for the native sample type.
-The optional adapter accepts a conversion function for other outputs:
+The optional adapter accepts a conversion function for other outputs.
+For signed Q23, widen PCM16 before shifting its sign bit from bit 15 to bit 23.
 
 ```rust
 # #[cfg(feature = "flac")]
-# fn render(input: &[u8], bus: &mut [wavegraph_sample::I24],
+# fn render(input: &[u8], bus: &mut [i32],
 #           decoder: &mut fm1_assets::flac::Mono16<128>) -> fm1_assets::flac::Result<()> {
 use fm1_assets::flac::decode_as;
-use wavegraph_sample::{FromSample, I24};
 let mut scratch = [0_i16; 32];
-let step = decode_as(decoder, input, &mut scratch, bus, I24::from_sample)?;
+let step = decode_as(decoder, input, &mut scratch, bus, |s| i32::from(s) << 8)?;
 // Advance input by step.consumed and output by step.produced.
 # Ok(()) }
 ```
 
-PCM16 to WaveGraph I24 is exactly a shift by eight. The adapter borrows
-both slices and adds no dependency on WaveGraph. To retain 24-bit source
-precision, select `FlacDecoder::<i32, 128, 1>` and use an i32 scratch slice.
+To retain 24-bit source precision, select `FlacDecoder::<i32, 128, 1>` and
+use an `i32` scratch slice. This decoder left-aligns PCM24 in each word.
+Use `|s| s >> 8` to discard the eight padding bits and preserve the sign.
 For a complete in-memory stream call `finish()` on the decoder to signal that
 no more compressed bytes will arrive. Use the stream's declared sample count
 when checking playback or an asset import for truncation.

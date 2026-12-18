@@ -35,15 +35,19 @@ If the count is `Uncertain`, discard stale work and resynchronize the sequencer.
 Publish any edit receipt or MIDI batch for the chosen block after `Refill::Written`.
 
 ```rust
-use fm1_audio::{I24, MasterLevel, OUTPUT_FRAMES, Output, Refill, mix_stereo};
+use fm1_audio::{MasterLevel, OUTPUT_FRAMES, Output, Refill, mix_stereo};
 
-fn play(output: &mut Output, master: MasterLevel, left: &[I24; OUTPUT_FRAMES],
-        right: &[I24; OUTPUT_FRAMES]) -> Refill {
+fn play(output: &mut Output, master: MasterLevel, left: &[i32; OUTPUT_FRAMES],
+        right: &[i32; OUTPUT_FRAMES]) -> Refill {
     output.render(master, |mix| mix_stereo(mix, left, right))
 }
 ```
 
-For a finished stereo mix, `copy_stereo` interleaves two I24 planes into
+Each plane holds signed Q23 words in an `i32` array. The DAC range is
+`-8_388_608..=8_388_607`. A value of `1` is one DAC step. Keep the extra
+eight bits for mix headroom until MASTER.
+
+For a finished stereo mix, `copy_stereo` interleaves both planes into
 an existing block. For pre-MASTER USB capture, `stage_capture` offers one
 frame first. If accepted, the returned tail borrows only the staging block.
 The worker can reuse the input planes before the USB writer receives the
@@ -86,8 +90,8 @@ fn play_voices(output: &mut Output, master: MasterLevel, kick: &[i16],
 `mix::planar_q23` accepts native `i32` planes, including the same mono slice
 for both channels. A frame is a native-endian array with left first, contiguous
 channels and the alignment of one channel. PCM16 scales to Q23 before adding.
-Both channels retain `i32` headroom until MASTER. Existing `I24` callers can
-continue to use `mix_stereo`.
+Use `mix_stereo` for a full block. It calls `mix::planar_q23` with the same
+frame count for both inputs and the output.
 
 The default `dsp` feature assembles AC791N kernels on the FM-1 target with
 the BSP's `PI32V2_BIN` tools.
@@ -99,7 +103,7 @@ Other targets use the same arithmetic in Rust. For a pi32v2 emulator with
 partial DSP instruction support, set `default-features = false` on the
 `fm1-audio` dependency throughout the build to use that implementation.
 Build `fm1/scripts/build-example.sh mix-bench` to reproduce the readings below.
-On one FM-1, all six output blocks matched the scalar Rust reference. Each
+On one FM-1, all five cases below matched the scalar Rust reference. Each
 column reports the best of 16 runs on 128 frames, in 24 MHz TIMER4 ticks
 (24 ticks = 1 µs). The timed region covers adding one source to the mix.
 
@@ -110,7 +114,6 @@ column reports the best of 16 runs on 128 frames, in 24 MHz TIMER4 ticks
 | Stereo PCM16, two bytes past a word boundary | 1022 | 178 | 5.74× |
 | Interleaved stereo Q23 | 393 | 130 | 3.02× |
 | Planar stereo Q23 | 410 | 126 | 3.25× |
-| Planar `I24` via `mix_stereo` | 412 | 334 | 1.23× |
 
 To measure an interrupt, read `fm1::time::cycles()` at entry and call
 `Stats::record` after servicing any output taps. This tracks the longest

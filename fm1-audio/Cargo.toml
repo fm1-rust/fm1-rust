@@ -15,7 +15,6 @@ dsp = []
 
 [dependencies]
 fm1 = { workspace = true, features = ["audio"] }
-wavegraph-sample.workspace = true
 
 [dev-dependencies]
 fm1-graphics.workspace = true

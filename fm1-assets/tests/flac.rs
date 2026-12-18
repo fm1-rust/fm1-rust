@@ -2,7 +2,6 @@
 #![cfg(feature = "flac")]
 
 use fm1_assets::flac::{Decoder, Error, FlacDecoder, Mono16, decode_as};
-use wavegraph_sample::{FromSample, I24};
 
 const PCM16: &[u8] = &[
     0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 0x22, 0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x10, 0x00,
@@ -37,17 +36,17 @@ fn check<D: Decoder>(
     mut input: &[u8],
     mut scratch: [D::Sample; 3],
     expected: &[i32],
-    convert: impl Fn(D::Sample) -> I24,
+    convert: impl Fn(D::Sample) -> i32,
 ) {
     decoder.finish();
     let mut values = Vec::new();
-    let sentinel = I24::new_unchecked(12345);
+    let sentinel = 12345;
     loop {
         let mut out = [sentinel; 5];
         let p =
             decode_as(&mut decoder, input, &mut scratch, &mut out, &convert).expect("valid FLAC");
         input = &input[p.consumed..];
-        values.extend(out[..p.produced].iter().map(|x| x.inner()));
+        values.extend_from_slice(&out[..p.produced]);
         assert!(out[p.produced..].iter().all(|x| *x == sentinel));
         if p.is_stalled() {
             break;
@@ -59,13 +58,14 @@ fn check<D: Decoder>(
 }
 
 #[test]
-fn narrow_mono_to_wavegraph_q23() {
+fn narrow_mono_to_q23() {
     check(
         Mono16::<16>::new(),
         PCM16,
         [0; 3],
         &[-8_388_608, -256, 0, 256, 8_388_352],
-        I24::from_sample,
+        // Moving the sign bit from bit 15 to bit 23 preserves the signal level.
+        |sample| i32::from(sample) << 8,
     );
 }
 
@@ -76,7 +76,8 @@ fn wide_mono_preserves_all_24_bits() {
         PCM24,
         [0; 3],
         &[-8_388_608, -1, 0, 1, 8_388_607],
-        I24::from_sample,
+        // The decoder left-aligns PCM24 in i32. Drop its eight padding bits.
+        |sample| sample >> 8,
     );
 }
 
