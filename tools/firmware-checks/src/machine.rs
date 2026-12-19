@@ -18,6 +18,8 @@ pub struct Memory {
     pub data: Vec<Region>,
     pub modeled_pc: Option<u32>,
     pub word_reads_only: bool,
+    pub write_only: std::ops::Range<u32>,
+    pub read_only: std::ops::Range<u32>,
 }
 
 impl Memory {
@@ -45,6 +47,8 @@ impl Memory {
             data: Vec::new(),
             modeled_pc: None,
             word_reads_only: false,
+            write_only: 0..0,
+            read_only: 0..0,
         })
     }
 
@@ -68,6 +72,17 @@ impl Memory {
             address.is_multiple_of(N as u32),
             "unaligned {N}-byte access at {address:#x}"
         );
+        let (forbidden, op) = if write {
+            (&self.read_only, "write")
+        } else {
+            (&self.write_only, "read")
+        };
+        if !forbidden.is_empty() {
+            assert!(
+                address >= forbidden.end || address + N as u32 <= forbidden.start,
+                "unexpected {N}-byte {op} at {address:#x}"
+            );
+        }
         for r in &mut self.data {
             if let Some(i) = address.checked_sub(r.start)
                 && let Some(bytes) = r.data.get_mut(i as usize..).and_then(|b| b.get_mut(..N))

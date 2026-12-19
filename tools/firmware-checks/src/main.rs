@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod critical_section;
+mod loader_identity;
 mod machine;
 mod mixer;
 mod storage;
@@ -26,7 +27,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [check, path] = args.as_slice() else {
         return Err(
-            "usage: fm1-firmware-checks storage|checkpoint|mixer|critical-section ELF".into(),
+            "usage: fm1-firmware-checks storage|checkpoint|mixer|critical-section|loader-identity ELF".into(),
         );
     };
     let bytes = fs::read(path)?;
@@ -36,6 +37,7 @@ fn main() -> Result<()> {
         Some("checkpoint") => storage::checkpoint(&elf),
         Some("mixer") => mixer::check(&elf),
         Some("critical-section") => critical_section::check(&elf),
+        Some("loader-identity") => loader_identity::check(&elf),
         _ => Err("unknown firmware check".into()),
     }
 }

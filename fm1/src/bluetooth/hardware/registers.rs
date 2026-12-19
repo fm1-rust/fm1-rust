@@ -193,7 +193,7 @@ struct PllTable([[u32; 3]; 81]);
 
 const _: () = assert!(align_of::<PllTable>() == 32);
 
-#[cfg_attr(fm1, unsafe(link_section = ".fm1_stage"))]
+#[cfg_attr(fm1, unsafe(link_section = ".fm1_radio"))]
 static mut PLL: PllTable = PllTable([[0; 3]; 81]);
 
 /// Finish the V15 program with the clock switch, PLL table, and AGC load.

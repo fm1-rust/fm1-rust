@@ -118,7 +118,7 @@ const _: () = {
 
 // The radio addresses this fixed SRAM block by a 32-bit bus address.
 // Keep the alignment padding outside the size passed to the baseband.
-#[cfg_attr(fm1, unsafe(link_section = ".fm1_stage"))]
+#[cfg_attr(fm1, unsafe(link_section = ".fm1_radio"))]
 pub(super) static mut BB: Storage = Storage {
     block: Baseband {
         inst: [0; 8],

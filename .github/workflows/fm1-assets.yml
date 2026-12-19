@@ -11,6 +11,7 @@ on:
       - fm1/runtime/fm1-xip-ram.x
       - fm1/runtime/crt0.S
       - fm1/runtime/cpu1_entry.S
+      - fm1/runtime/loader_id.S
       - fm1/runtime/watermark.S
       - .github/scripts/test-assets-layout.sh
       - fm1/runtime/fm1.ld

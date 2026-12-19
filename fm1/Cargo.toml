@@ -80,6 +80,11 @@ required-features = ["cpu1-probe"]
 name = "graphics"
 required-features = ["embedded-graphics"]
 
+# Interpreter fixture, excluded from the glob of flashable examples.
+[[example]]
+name = "loader-identity"
+path = "examples/checks/loader-identity.rs"
+
 [[example]]
 name = "tone"
 required-features = ["audio"]

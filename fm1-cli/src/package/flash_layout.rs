@@ -8,6 +8,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+const STATICS: u64 = 0x7c000 - 0x4000; // less the two 8 KiB stacks
+
 struct Linker {
     bin: PathBuf,
     dir: TempDir,
@@ -190,6 +192,7 @@ impl Linker {
         let dir = self.dir.path();
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fm1/runtime");
         self.assemble(&runtime.join("crt0.S"), "crt0.o")?;
+        self.assemble(&runtime.join("loader_id.S"), "loader_id.o")?;
         self.assemble(&runtime.join("watermark.S"), "watermark.o")?;
         // An unused worker must stay in the archive, even with painting on.
         // Pulling this object would require the missing CPU1 application entry.
@@ -201,7 +204,7 @@ impl Linker {
             assert!(
                 Command::new(self.bin.join("llvm-ar"))
                     .current_dir(dir)
-                    .args(["crs", archive, first, second, "cpu1_entry.o"])
+                    .args(["crs", archive, first, second, "cpu1_entry.o", "loader_id.o"])
                     .status()?
                     .success()
             );
@@ -216,34 +219,69 @@ impl Linker {
         self.check_stack_paint(main, &original)?;
         self.check_wrapped_start(main)?;
 
+        // Both kinds of legacy input precede the radio in the object file.
+        // The linker must still put the radio first in SRAM.
         let ram = format!(
             "{main}
             .section .fm1_uninit,\"aw\",@nobits
             .space 131072
+            .section .fm1_stage.echo,\"aw\",@nobits
+            .space 8192
             .section .fm1_stage,\"aw\",@nobits
+            .space 32
+            .section .fm1_radio,\"aw\",@nobits
             .space 2528
+            .section .fm1_plugins.seq,\"aw\",@nobits
+            .space 64
+            .section .fm1_app,\"aw\",@nobits
+            .space 32
             .bss
             .space 65536
         "
         );
         fs::write(&source, &ram)?;
         self.assemble(&source, "test.o")?;
-        let image = self.link_objects(&plain, None)?;
+        // WaveGraph's clipboard script checks the legacy output sections by name.
+        fs::write(
+            dir.join("clipboard.ld"),
+            r#"INCLUDE fm1-xip-ram.x
+            ASSERT(SIZEOF(.fm1_stage) == 8192 + 32, "wrong stage size")
+            ASSERT(SIZEOF(.fm1_plugins) == 64, "missing plugins")
+            ASSERT(SIZEOF(.fm1_app) == 32, "missing app")
+            "#,
+        )?;
+        let image = self.link_objects(&["-Tfm1.ld", "-Tclipboard.ld", "startup.a"], None)?;
         assert_eq!(
             load_regions(&original, true, &[])?.app.len(),
             load_regions(&image, true, &[])?.app.len()
         );
         let elf = super::ElfBytes::<super::LittleEndian>::minimal_parse(&image)
             .map_err(super::invalid)?;
-        for (name, address) in [
-            (".fm1_uninit", 0x01c0_0000),
-            (".bss", 0x01c0_0000 + 131_072 + 2528),
+        for name in [
+            ".fm1_radio",
+            ".fm1_stage",
+            ".fm1_plugins",
+            ".fm1_app",
+            ".fm1_uninit",
+            ".bss",
         ] {
             let section = super::named_section(&elf, name)?;
             assert_eq!(section.sh_type, super::abi::SHT_NOBITS);
-            assert_eq!(section.sh_addr, address);
         }
+        assert_eq!(
+            super::named_section(&elf, ".fm1_radio")?.sh_addr,
+            0x01c0_0000
+        );
+        assert_eq!(
+            super::named_section(&elf, ".fm1_stage")?.sh_addr,
+            0x01c0_0000 + 2528
+        );
+        assert_eq!(
+            super::named_section(&elf, ".bss")?.sh_addr,
+            0x01c0_0000 + 2528 + 8192 + 32 + 64 + 32 + 131_072
+        );
         self.sram_code(main)?;
+        self.loader_id()?;
         fs::write(&source, &ram)?;
         self.assemble(&source, "test.o")?;
         let painted = ["-Tfm1.ld", "-Tfm1-stack-watermark.x", "startup.a"];
@@ -329,27 +367,86 @@ impl Linker {
     // Code in .data must stay within a direct call of flash, however little
     // .bss there is, and one static can still take all the SRAM but the stacks.
     fn sram_code(&self, main: &str) -> io::Result<()> {
-        const STATICS: u64 = 0x7c000 - 0x4000; // less the two 8 KiB stacks
         let source = self.dir.path().join("sram.s");
-        for (bss, data, error) in [
-            (4, 0x01c4_0000, None),
-            (0x40000, 0x01c4_0000, None),
-            (0x40004, 0x01c4_0004, None),
-            (STATICS - 4, 0x01c0_0000 + STATICS - 4, None),
-            (STATICS, 0, Some("overlap reserved stacks")),
+        // An odd-length product ID precedes the flash copy. The CRT loads
+        // whole words even when the data input has only byte alignment.
+        fs::write(
+            self.dir.path().join("crt.x"),
+            r#"ASSERT((__data_load & 3) == 0, "unaligned CRT load")"#,
+        )?;
+        for (bss, align, data, error) in [
+            (4, 1, 0x01c4_0000, None),
+            (4, 2, 0x01c4_0000, None),
+            (0x40000, 4, 0x01c4_0000, None),
+            (0x40004, 4, 0x01c4_0004, None),
+            (0x40004, 32, 0x01c4_0020, None),
+            (STATICS - 4, 4, 0x01c0_0000 + STATICS - 4, None),
+            (STATICS, 4, 0, Some("overlap reserved stacks")),
         ] {
             fs::write(
                 &source,
-                format!("{main}.data\n.long 1\n.bss\n.space {bss}\n"),
+                format!(
+                    r#"{main}
+                    .section .fm1_product_id,"a"
+                    .ascii "FM-1_00000002"
+                    .data
+                    .balign {align}
+                    .byte 1
+                    .bss
+                    .space {bss}
+                    "#
+                ),
             )?;
             self.assemble(&source, "test.o")?;
-            let image = self.link_objects(&["-Tfm1.ld", "startup.a"], error)?;
+            let flags = ["--fatal-warnings", "-Tfm1.ld", "-Tcrt.x", "startup.a"];
+            let image = self.link_objects(&flags, error)?;
             if error.is_none() {
                 let elf = super::ElfBytes::<super::LittleEndian>::minimal_parse(&image)
                     .map_err(super::invalid)?;
                 assert_eq!(super::named_section(&elf, ".data")?.sh_addr, data);
                 // NOLOAD storage below .data must not become zeros in the file.
                 assert!(load_regions(&image, true, &[])?.app.len() < 4096);
+            }
+        }
+        Ok(())
+    }
+
+    // Referencing the identity reserves exactly twelve words beyond .data,
+    // even when the linker discards unused sections.
+    fn loader_id(&self) -> io::Result<()> {
+        const MAX_BSS: u64 = STATICS - 48;
+        let source = self.dir.path().join("identity.s");
+        for (bss, error) in [
+            (4, None),
+            (MAX_BSS, None),
+            (MAX_BSS + 4, Some("overlap reserved stacks")),
+        ] {
+            fs::write(
+                &source,
+                format!(
+                    ".text\n.globl main\nmain: r0 = fm1_loader_id\nr1 = buf\nrts\n\
+                     .bss\nbuf: .space {bss}\n"
+                ),
+            )?;
+            self.assemble(&source, "test.o")?;
+            let plain = ["--gc-sections", "-Tfm1.ld", "startup.a"];
+            let painted = [
+                "--gc-sections",
+                "-Tfm1.ld",
+                "-Tfm1-stack-watermark.x",
+                "paint-first.a",
+            ];
+            for flags in [plain.as_slice(), painted.as_slice()] {
+                let image = self.link_objects(flags, error)?;
+                if error.is_none() {
+                    let elf = super::ElfBytes::<super::LittleEndian>::minimal_parse(&image)
+                        .map_err(super::invalid)?;
+                    let id = super::named_section(&elf, ".fm1_loader_id")?;
+                    assert_eq!(id.sh_type, super::abi::SHT_NOBITS);
+                    assert_eq!(id.sh_size, 48);
+                    assert!(id.sh_addr >= 0x01c4_0000);
+                    assert!(id.sh_addr.is_multiple_of(4));
+                }
             }
         }
         Ok(())

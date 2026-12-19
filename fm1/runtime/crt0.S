@@ -2,7 +2,21 @@
 /* SPDX-License-Identifier: MIT-0 */
 /* Start-up of an FM-1 application built with the open toolchain. m-bootloader calls the entry (0x02000120) with
    interrupts disabled, on its own stacks (m-bootloader docs/SPEC.md section 6.5); this sets up the application's
-   stacks, copies .data, clears .bss and calls main. */
+   stacks, saves the optional loader identity, copies .data, clears .bss and calls main. */
+
+	/* All three addresses are word aligned. An empty range reads nothing. */
+	.macro copy_words source, begin, end
+	r1 = \source
+	r2 = \begin
+	r3 = \end
+2:	if (r2 >= r3) goto 3f
+	r0 = [r1+0]
+	[r2+0] = r0
+	r1 = r1 + 4
+	r2 = r2 + 4
+	goto 2b
+3:
+	.endm
 
 	.section .entry,"ax"
 	/* Keep a single reset entry so --wrap=_start works with either layout. */
@@ -16,16 +30,13 @@ _start:
 fm1_crt_start:
 	ssp = __sstack_top
 	sp = __stack_top
-	r1 = __data_load
-	r2 = __data_start
-	r3 = __data_end
-2:	if (r2 >= r3) goto 3f
-	r0 = [r1+0]
-	[r2+0] = r0
-	r1 = r1 + 4
-	r2 = r2 + 4
-	goto 2b
-3:	r2 = __bss_start
+	/* The application can reuse the loader image, including AC79BLID.
+	   Save its twelve words before clearing RAM. The range is empty when
+	   no reader links loader_id.o. Keep the copy outside .data and .bss. */
+	copy_words 0x01c02040, __fm1_loader_id_start, __fm1_loader_id_end
+	csync
+	copy_words __data_load, __data_start, __data_end
+	r2 = __bss_start
 	r3 = __bss_end
 	r0 = 0
 4:	if (r2 >= r3) goto 5f

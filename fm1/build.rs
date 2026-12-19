@@ -90,6 +90,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
         "libfm1_rt.a",
         &[
             "crt0.S",
+            "loader_id.S",
             "shim.c",
             "trs_midi.c",
             "cpu1_hold.c",

@@ -17,16 +17,6 @@ u32 fm1_core_id(void) {
     return core;
 }
 
-/* AC79BLID and the board tag in the reserved loader image. After a raw
-   handoff these can be arbitrary bit patterns. Never form a Rust reference. */
-u32 fm1_loader_word(u32 index) {
-    u32 word;
-    if (index >= 12) return 0;
-    const u32 addr = 0x01c02040u + index * 4u;
-    __asm__ volatile("%0 = [%1+0]" : "=r"(word) : "r"(addr) : "memory");
-    return word;
-}
-
 static inline u32 irq_save(void) {
     u32 state;
     __asm__ volatile("%0 = icfg\n\tcli\n\tcsync" : "=r"(state) :: "memory");
