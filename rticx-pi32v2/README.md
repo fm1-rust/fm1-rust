@@ -72,10 +72,16 @@ Both application attributes resolve the handoff bound in the defining runtime.
 Re-exporting the runtime or naming another crate `core` cannot change the
 trait used by this check.
 
-Spawn async work with the generated `Task::spawn` method. Startup installs the
-slot storage once. Only its owning interrupt or idle dispatcher may install
-and poll a future. A wake marks the slot pending, even if it arrives before
-the future is installed.
+Spawn async work with the generated `Task::spawn` method. Startup binds each
+task and input type to a slot containing its future factory. Rust selects
+the implementation that constructs, polls, and drops that future at the
+same time. The dispatcher reserves an empty slot before taking the next
+queued input or borrowing the task. A busy task keeps its input queued
+until the previous future has been dropped in place.
+
+A waker shares only an atomic pending bit and a function that requests
+dispatch. It can outlive a particular future. Even a late wake can only
+request another poll from the task's owning interrupt or idle dispatcher.
 
 ### Async channels
 

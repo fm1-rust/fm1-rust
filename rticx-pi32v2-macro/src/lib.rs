@@ -5,8 +5,8 @@ use proc_macro2::{Ident, TokenStream as Tokens};
 use quote::{format_ident, quote};
 use rticx_async_pass::{AsyncPass, AsyncPassBackend};
 use rticx_core::{
-    Analysis, App, AppArgs, CorePassBackend, RticMacroBuilder, RticTask, SubAnalysis, SubApp,
-    parse_utils::RticAttr,
+    Analysis, App, AppArgs, CorePassBackend, InfoBus, MainInjectionPoint, RticMacroBuilder,
+    RticPass, RticTask, SubAnalysis, SubApp, parse_utils::RticAttr,
 };
 use rticx_sw_pass::SwPassBackend;
 use std::collections::HashSet;
@@ -114,8 +114,7 @@ pub fn __generate_app(input: TokenStream) -> TokenStream {
         .into()
 }
 
-fn validate_cores(module: &syn::ItemMod) -> syn::Result<Vec<(Ident, u16)>> {
-    let mut async_tasks = Vec::new();
+fn validate_cores(module: &syn::ItemMod) -> syn::Result<()> {
     let Some((_, items)) = &module.content else {
         return Err(syn::Error::new(
             module.ident.span(),
@@ -123,20 +122,29 @@ fn validate_cores(module: &syn::ItemMod) -> syn::Result<Vec<(Ident, u16)>> {
         ));
     };
     for item in items {
-        let (ident, attrs) = match item {
-            syn::Item::Fn(f) => (&f.sig.ident, &f.attrs),
-            syn::Item::Struct(s) => (&s.ident, &s.attrs),
+        let attrs = match item {
+            syn::Item::Fn(f) => &f.attrs,
+            syn::Item::Struct(s) => &s.attrs,
             _ => continue,
         };
+        // The async pass lowers #[async_task] to #[task]. Reject overlapping
+        // roles before that transformation can hide which one the user wrote.
+        let mut role = None;
         for attr in attrs {
             let Some(name) = attr.path().get_ident() else {
                 continue;
             };
-            if !matches!(
-                name.to_string().as_str(),
-                "task" | "async_task" | "idle" | "shared" | "init" | "post_init"
-            ) {
-                continue;
+            match name.to_string().as_str() {
+                "task" | "async_task" | "idle" => {
+                    if let Some(previous) = role.replace(name) {
+                        return Err(syn::Error::new(
+                            name.span(),
+                            format!("a task cannot have both #[{previous}] and #[{name}]"),
+                        ));
+                    }
+                }
+                "shared" | "init" | "post_init" => {}
+                _ => continue,
             }
             let mut args = RticAttr::parse_from_attr(attr)?;
             if args.take_u32("core")?.unwrap_or(0) != 0 {
@@ -154,23 +162,57 @@ fn validate_cores(module: &syn::ItemMod) -> syn::Result<Vec<(Ident, u16)>> {
                         "an async task cannot bind an interrupt",
                     ));
                 }
-                async_tasks.push((ident.clone(), args.take_u16("priority")?.unwrap_or(0)));
             }
         }
     }
-    Ok(async_tasks)
+    Ok(())
+}
+
+// The upstream entry injection installs untyped pointers. Supply our own
+// slots in __entry, retaining the pass's queue and startup sequencing.
+struct TypedAsync(AsyncPass);
+
+impl RticPass for TypedAsync {
+    fn subscribe(&mut self, bus: InfoBus) {
+        self.0.subscribe(bus);
+    }
+
+    fn run_pass(&self, args: Tokens, module: syn::ItemMod) -> syn::Result<(Tokens, syn::ItemMod)> {
+        self.0.run_pass(args, module)
+    }
+
+    fn pass_name(&self) -> &str {
+        self.0.pass_name()
+    }
+
+    fn main_injection(&self, point: &MainInjectionPoint, core: u32) -> Option<Tokens> {
+        match point {
+            MainInjectionPoint::EntryStart => None,
+            _ => self.0.main_injection(point, core),
+        }
+    }
 }
 
 fn expand(args: Tokens, module: syn::ItemMod, cpu: Cpu0) -> syn::Result<Tokens> {
     let source_file = module.ident.span().unwrap().local_file();
     validate_args(&args)?;
-    let async_tasks = validate_cores(&module)?;
+    validate_cores(&module)?;
     let mut builder = RticMacroBuilder::new(cpu.clone());
-    builder.bind_pre_core_pass(AsyncPass::new(cpu));
+    let bus = builder.info_bus().clone();
+    builder.bind_pre_core_pass(TypedAsync(AsyncPass::new(cpu)));
     let generated = builder.build_rtic_macro2(args, module, source_file);
     let mut file = syn::parse2::<syn::File>(generated.clone())?;
     if let [syn::Item::Mod(app)] = file.items.as_mut_slice() {
-        dispatcher::protect(app, &async_tasks)?;
+        let analysis = bus
+            .get::<rticx_async_pass::Analysis>(rticx_async_pass::INFO_ANALYSIS)
+            .map_err(|_| syn::Error::new(app.ident.span(), "missing RTICX async analysis"))?;
+        let [cpu0] = analysis.sub_analysis.as_slice() else {
+            return Err(syn::Error::new(
+                app.ident.span(),
+                "expected one CPU0 task model",
+            ));
+        };
+        dispatcher::protect(app, cpu0)?;
         return Ok(quote!(#app));
     }
     if !file.items.is_empty() && file.items.iter().all(|item| {
@@ -197,20 +239,30 @@ pub fn __interrupt(_: TokenStream, item: TokenStream) -> TokenStream {
 
 #[doc(hidden)]
 #[proc_macro_attribute]
-pub fn __entry(_: TokenStream, item: TokenStream) -> TokenStream {
+pub fn __entry(tasks: TokenStream, item: TokenStream) -> TokenStream {
+    let tasks = parse_macro_input!(tasks with syn::punctuated::Punctuated::<Ident, syn::Token![,]>::parse_terminated);
     let mut f = parse_macro_input!(item as ItemFn);
     f.sig.unsafety = Some(parse_quote!(unsafe));
     f.sig.abi = Some(parse_quote!(extern "C"));
-    // rticx-async-pass 0.2.1 emits a separate inner block for each slot.
-    // Keep its local in the scope of the non-returning entry so IRQs can
-    // keep using the address and LLVM cannot reuse it for another slot.
     let mut entry = vec![parse_quote!(unsafe { __rticx_backend::export::reset() };)];
+    // All slots live in the outer, non-returning frame. Each factory fixes
+    // the concrete future for construction, polling, and in-place drop.
+    for task in tasks {
+        let binding = dispatcher::binding_ident(&task);
+        let factory = format_ident!("__rticx_async_{task}");
+        entry.push(parse_quote! {
+            let __s = __rticx_backend::export::ManuallyDrop::new(
+                __rticx_backend::executor::Slot::new(self::#factory)
+            );
+        });
+        entry.push(parse_quote! {
+            unsafe { __rticx_backend::executor::Binding::install(&self::#binding, &__s) };
+        });
+    }
     let mut stmts = f.block.stmts.into_iter();
     while let Some(stmt) = stmts.next() {
         // The core pass places post_init and its call in the entry block.
-        // An attribute on the hook can expand to additional items, shadowing
-        // the witness used to select a slot's concrete future type. Confine
-        // those names to the hook itself, including its invocation.
+        // Confine names introduced by hook attributes to the hook and its call.
         if let syn::Stmt::Item(syn::Item::Fn(hook)) = &stmt {
             if let Some(syn::Stmt::Expr(Expr::Call(call), Some(_))) = stmts.next()
                 && matches!(call.func.as_ref(), Expr::Path(p) if p.path.is_ident(&hook.sig.ident))
@@ -223,39 +275,7 @@ pub fn __entry(_: TokenStream, item: TokenStream) -> TokenStream {
                 .into_compile_error()
                 .into();
         }
-        if let syn::Stmt::Expr(Expr::Block(block), None) = &stmt
-            && let [
-                syn::Stmt::Local(slot),
-                syn::Stmt::Expr(Expr::MethodCall(store), _),
-            ] = block.block.stmts.as_slice()
-            && matches!(&slot.pat, syn::Pat::Ident(pat) if pat.ident == "__s")
-            && store.method == "store"
-        {
-            let ptr = &store.receiver;
-            let Some(init) = &slot.init else {
-                return syn::Error::new_spanned(slot, "missing RTICX executor slot initializer")
-                    .into_compile_error()
-                    .into();
-            };
-            let Expr::Call(call) = init.expr.as_ref() else {
-                return syn::Error::new_spanned(
-                    &init.expr,
-                    "expected RTICX executor slot constructor",
-                )
-                .into_compile_error()
-                .into();
-            };
-            // Resolve the wrapper in the runtime. A lookalike ManuallyDrop::new
-            // could return an ExecSlot for a different future before type erasure.
-            let args = &call.args;
-            let pat = &slot.pat;
-            entry.push(parse_quote!(let #pat = __rticx_backend::export::ManuallyDrop::new(#args);));
-            // SAFETY: the entry never returns. Both the permanent slot and every
-            // recovery use the same task wrapper to infer the future type.
-            entry.push(parse_quote!(unsafe { #ptr.install(&__s) };));
-        } else {
-            entry.push(stmt);
-        }
+        entry.push(stmt);
     }
     // A cfg-disabled init or post_init can leave its call resolving to
     // an imported unsafe function. A separate const item checks the body
@@ -472,6 +492,19 @@ impl AsyncPassBackend for Cpu0 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_roles_are_exclusive_before_lowering() {
+        for roles in [
+            quote!(#[task(binds = TIMER5)] #[async_task]),
+            quote!(#[async_task] #[idle]),
+            quote!(#[idle] #[task(binds = TIMER5)]),
+            quote!(#[async_task] #[async_task]),
+        ] {
+            let app = parse_quote!(mod app { #roles struct Work; });
+            assert!(validate_cores(&app).is_err());
+        }
+    }
 
     #[test]
     fn rejects_interrupt_bound_async_tasks() {

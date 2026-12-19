@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- [BREAKING] Generate typed executor bindings from the async pass's task
+  groups. The matching runtime installs the factory and polling code
+  together. Wake callbacks only request dispatch.
+
 ### Fixed
 
 - Reject interrupt bindings on async tasks. Use a separate interrupt

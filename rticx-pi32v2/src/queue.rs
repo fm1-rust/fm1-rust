@@ -19,6 +19,11 @@ impl<T, const N: usize> Queue<T, N> {
     pub fn split(&self) -> (Endpoint<'_, T, N>, Endpoint<'_, T, N>) {
         (Endpoint(self), Endpoint(self))
     }
+
+    /// Take the input corresponding to the dispatcher's ready entry.
+    pub fn take_input(&self) -> T {
+        self.split().1.dequeue_unchecked()
+    }
 }
 
 #[derive(Debug)]
@@ -57,7 +62,7 @@ mod tests {
         assert_eq!(dispatcher.dequeue_unchecked(), 1);
         high.enqueue_unchecked(3);
         assert_eq!(dispatcher.dequeue(), Some(2));
-        assert_eq!(dispatcher.dequeue(), Some(3));
+        assert_eq!(q.take_input(), 3);
         assert_eq!(dispatcher.dequeue(), None);
     }
 }

@@ -8,20 +8,6 @@
 )]
 #![allow(missing_docs, reason = "RTICX generates public task types.")]
 
-// With an unhardened wake callback, a by-value receiver wins method
-// resolution and lets application code poll on the waking context.
-#[cfg(duplicate_wake)]
-trait TakeWake {
-    fn set_pending(self);
-}
-#[cfg(duplicate_wake)]
-impl<F: Future<Output = ()> + 'static> TakeWake for rticx_pi32v2::executor::Installed<F> {
-    fn set_pending(self) {
-        rticx_pi32v2::executor::Installed::set_pending(&self);
-        self.poll(|| {});
-    }
-}
-
 #[cfg(not(any(unsafe_init, unsafe_post_init)))]
 macro_rules! probe {
     ($($extra:item)*) => {
@@ -69,7 +55,6 @@ probe! {
     #[cfg(any())]
     fn __rticx_internal__Work__wake() {}
 
-    use crate::TakeWake as _;
 }
 #[cfg(duplicate_storage)]
 probe! {

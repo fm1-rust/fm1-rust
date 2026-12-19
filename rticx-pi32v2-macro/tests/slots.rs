@@ -1,8 +1,10 @@
-//! Regression for overlapping executor storage in an optimized RTICX entry.
-use core::{
-    ptr,
-    sync::atomic::{AtomicPtr, Ordering::Relaxed},
-};
+//! Exercise the actual entry expansion with two equal-sized slots in optimized builds.
+#![allow(
+    non_snake_case,
+    non_upper_case_globals,
+    reason = "Match generated RTICX names."
+)]
+use core::sync::atomic::Ordering::Relaxed;
 use rticx_pi32v2_macro::__entry;
 
 mod __rticx_backend {
@@ -13,44 +15,55 @@ mod __rticx_backend {
         /// This test double has no preconditions. Its signature matches the target backend.
         pub unsafe fn reset() {}
     }
+
+    pub mod executor {
+        use core::{
+            ptr,
+            sync::atomic::{AtomicPtr, Ordering::Relaxed},
+        };
+
+        pub struct Slot(u32);
+
+        impl Slot {
+            pub fn new(factory: fn() -> u32) -> Self {
+                Self(factory())
+            }
+        }
+
+        pub struct Binding(pub AtomicPtr<u32>);
+        impl Binding {
+            pub const fn new() -> Self {
+                Self(AtomicPtr::new(ptr::null_mut()))
+            }
+
+            /// # Safety
+            /// The test double only compares addresses while both slots are alive.
+            pub unsafe fn install(&self, slot: &Slot) {
+                self.0.store(ptr::from_ref(&slot.0).cast_mut(), Relaxed);
+            }
+        }
+    }
 }
 
-struct SlotPtr(AtomicPtr<u32>);
-impl SlotPtr {
-    const fn new() -> Self {
-        Self(AtomicPtr::new(ptr::null_mut()))
-    }
+use __rticx_backend::executor::Binding;
+static __rticx_internal__First__BINDING: Binding = Binding::new();
+static __rticx_internal__Second__BINDING: Binding = Binding::new();
 
-    /// # Safety
-    /// This test double matches the unsafe production installer. It only
-    /// records the address for comparison, so it has no caller preconditions.
-    unsafe fn install(&self, slot: &u32) {
-        self.0.store(ptr::from_ref(slot).cast_mut(), Relaxed);
-    }
+fn __rticx_async_First() -> u32 {
+    0
 }
-static FIRST: SlotPtr = SlotPtr::new();
-static SECOND: SlotPtr = SlotPtr::new();
-
-fn witness() -> u32 {
+fn __rticx_async_Second() -> u32 {
     0
 }
 
-// The async pass emits one such block per task. Only compare addresses while
-// entry is running. The target entry lives for the lifetime of the application.
-#[__entry]
+#[__entry(First, Second)]
 fn distinct_slots() -> bool {
-    {
-        let __s = core::mem::ManuallyDrop::new(witness());
-        FIRST.store(ptr::from_ref(&*__s).cast_mut(), Relaxed);
-    }
-    {
-        let __s = core::mem::ManuallyDrop::new(witness());
-        SECOND.store(ptr::from_ref(&*__s).cast_mut(), Relaxed);
-    }
-    // A nested post_init item must not change the witness used above.
-    fn witness() {}
-    witness();
-    FIRST.0.load(Relaxed) != SECOND.0.load(Relaxed)
+    // A nested post_init item cannot shadow the module's factory.
+    fn __rticx_async_First() {}
+    __rticx_async_First();
+    let first = __rticx_internal__First__BINDING.0.load(Relaxed);
+    let second = __rticx_internal__Second__BINDING.0.load(Relaxed);
+    !first.is_null() && !second.is_null() && first != second
 }
 
 #[test]
