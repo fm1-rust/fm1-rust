@@ -21,7 +21,7 @@ unsafe extern "C" {
     fn fm1_set_icfg(value: u32);
 }
 
-/// Called exclusively by the C interrupt trampoline (Rust has no pi32v2 interrupt ABI).
+/// Called by the TIMER5 assembly entry (Rust has no pi32v2 interrupt ABI).
 #[cfg(any(fm1, test))]
 #[cfg_attr(fm1, unsafe(no_mangle))]
 pub(crate) extern "C" fn rust_timer5_tick() {

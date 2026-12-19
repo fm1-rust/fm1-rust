@@ -19,6 +19,43 @@ pub(crate) fn csync() {
     }
 }
 
+/// Order CPU loads around DMA reads. The driver still owns the buffer protocol.
+pub(crate) fn ssync() {
+    #[cfg(fm1)]
+    {
+        unsafe extern "C" {
+            safe fn fm1_ssync();
+        }
+        fm1_ssync();
+    }
+}
+
+/// Serialize a short CPU0 register sequence against interrupt handlers.
+/// This does not stop DMA or CPU1.
+#[inline]
+pub(crate) fn with_interrupts_masked<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(fm1)]
+    let _restore = {
+        struct Restore(u32);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe extern "C" {
+                    fn fm1_set_icfg(saved: u32);
+                }
+                // SAFETY: Restore the exact ICFG saved by this CPU0 scope,
+                // including a previously masked interrupt state.
+                unsafe { fm1_set_icfg(self.0) };
+            }
+        }
+        unsafe extern "C" {
+            fn fm1_irq_save() -> u32;
+        }
+        // SAFETY: The guard restores CPU0's ICFG before leaving this scope.
+        Restore(unsafe { fm1_irq_save() })
+    };
+    f()
+}
+
 pub(crate) const PA: usize = 0x50000;
 pub(crate) const PB: usize = 0x50040;
 #[cfg(any(feature = "audio", test))]
@@ -53,17 +90,7 @@ pub(crate) fn clear(addr: usize, mask: u32) {
 // Drivers for disjoint pins may still update the same port register from
 // different interrupt priorities.
 pub(crate) fn modify(addr: usize, clear: u32, set: u32) {
-    #[cfg(fm1)]
-    {
-        unsafe extern "C" {
-            fn fm1_modify(reg: *mut u32, clear: u32, set: u32);
-        }
-        // SAFETY: callers select aligned, read/write MMIO words. The shim masks
-        // CPU0 interrupts across the read-modify-write and restores their prior state.
-        unsafe { fm1_modify(addr as *mut u32, clear, set) };
-    }
-    #[cfg(not(fm1))]
-    write(addr, (read(addr) & !clear) | set);
+    with_interrupts_masked(|| write(addr, (read(addr) & !clear) | set));
 }
 pub(crate) fn level(addr: usize, mask: u32, high: bool) {
     if high {

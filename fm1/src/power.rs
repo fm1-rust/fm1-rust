@@ -191,13 +191,10 @@ impl Power {
     pub fn reboot(&mut self) -> ! {
         #[cfg(fm1)]
         {
-            unsafe extern "C" {
-                fn fm1_cpu1_try_hold() -> core::ffi::c_int;
-            }
             crate::prepare_reset();
             // SAFETY: CPU0 owns the terminal reset path with its IRQs masked.
             // Still request a whole-chip reset if CPU1 fails to acknowledge hold.
-            unsafe { fm1_cpu1_try_hold() };
+            unsafe { crate::cpu1_hold::try_hold() };
             if request_chip_reset().is_err() {
                 crate::reset_cores();
             }

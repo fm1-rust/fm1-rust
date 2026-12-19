@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Move CPU1 hold, UART1 receive, SPI1 DMA setup, and interrupt-masked
+  register updates to Rust. The default BSP now builds without C sources.
 - Give applications one 496 KiB SRAM region (`0x01c00000..0x01c7c000`) in
   place of 240 KiB by default and three optional areas of 80, 64 and 64 KiB.
   The default stacks leave up to 480 KiB for statics. Startup neither

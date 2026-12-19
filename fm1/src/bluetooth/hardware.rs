@@ -35,7 +35,7 @@ mod tables;
 
 use crate::registers::csync as sync_peripherals;
 use adapter::Radio;
-use core::sync::atomic::{AtomicU32, Ordering, compiler_fence};
+use core::sync::atomic::{Ordering, compiler_fence};
 use state::Mode;
 
 unsafe extern "C" {
@@ -43,7 +43,6 @@ unsafe extern "C" {
     fn save_interrupts() -> u32;
     #[link_name = "fm1_set_icfg"]
     fn restore_interrupts(saved: u32);
-    static fm1_cpu1_live_reply: AtomicU32;
     static isr_ble_event: u8;
     static isr_ble_rx: u8;
 }
@@ -52,9 +51,9 @@ fn fm1_ble_compiler_barrier() {
     compiler_fence(Ordering::SeqCst);
 }
 
+#[cfg(fm1)]
 fn cpu1_active() -> bool {
-    // SAFETY: The BSP owns this aligned atomic for the duration of the boot.
-    unsafe { fm1_cpu1_live_reply.load(Ordering::Relaxed) != 0 }
+    crate::cpu1_hold::LIVE_REPLY.load(Ordering::Relaxed) != 0
 }
 
 // SAFETY: ble_entry.S calls these unique symbols after saving the CPU

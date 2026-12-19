@@ -23,6 +23,7 @@ struct Chip {
     preempt_until_after_spi_timeout: bool,
     #[cfg(feature = "async-display")]
     hold_irq_dma: bool,
+    published: Option<(*const u8, usize)>,
     dma: Option<(*const u8, usize)>,
     transfers: Vec<(bool, Vec<u8>)>,
     shifted: u16,
@@ -152,6 +153,21 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 std::vec![u8::try_from(value).expect("8-bit SPI command")],
             ));
             chip.spi_done = true;
+        }
+        if addr == 0x11d0c {
+            let (ptr, _) = chip.published.expect("publish before programming ADR");
+            assert_eq!(value, bus_address(ptr));
+        }
+        if addr == 0x11d10 {
+            let (ptr, len) = chip.published.take().expect("publish before writing CNT");
+            assert_eq!(chip.regs[&0x11d0c], bus_address(ptr));
+            assert_eq!(value as usize, len);
+            assert!(chip.dma.replace((ptr, len)).is_none());
+            chip.spi_done = false;
+            #[cfg(feature = "async-display")]
+            if chip.hold_irq_dma && chip.regs[&0x11d00] & (1 << 13) != 0 {
+                chip.dma_stuck = true;
+            }
         }
         chip.regs.insert(addr, value);
     })
@@ -342,16 +358,13 @@ extern "C" fn fm1_timer5_isr() {
 /// `p` must remain readable for `n` initialized bytes until the mock completes
 /// the transfer or discards it. The caller must hold the display test lock.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn fm1_spi1_dma(p: *const u8, n: u32) {
+unsafe extern "C" fn fm1_dma_publish(p: *const u8, n: u32) {
     CHIP.with_borrow_mut(|chip| {
         assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0x100); // CS low, DC high
         assert_ne!(n, 0);
-        assert!(chip.dma.replace((p, n as usize)).is_none());
-        chip.spi_done = false;
-        #[cfg(feature = "async-display")]
-        if chip.hold_irq_dma && chip.regs[&0x11d00] & (1 << 13) != 0 {
-            chip.dma_stuck = true;
-        }
+        // Require an ADR write for each transfer, even with the same strip.
+        chip.regs.remove(&0x11d0c);
+        assert!(chip.published.replace((p, n as usize)).is_none());
     })
 }
 

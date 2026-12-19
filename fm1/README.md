@@ -670,6 +670,12 @@ Host tests use stable Rust.
 | [Patched Rust compiler][rust-fork] with Rust library sources | `pi32v2-1.100.1-1` |
 | [pi32v2 LLVM tools][llvm-tools], including compiler-rt | `pi32v2-23.1.8-1` |
 
+The default BSP builds Rust and assembly. The [assembly shim](runtime/shim.S)
+provides the TIMER5 interrupt frame, CPU instructions, and barriers that the
+Rust target cannot express directly. Clang still assembles the runtime and
+compiles the C sources for optional features such as flash storage, firmware
+updates, and CPU1 probes.
+
 Extract the two releases and set these paths for your installation.
 
 ```sh
@@ -968,8 +974,8 @@ license][mit-0] permits us to distribute these adaptations under MIT.
 
 `fm1` incorporates Rust code adapted from Felucca’s C headers under the
 [Mozilla Public License 2.0][mpl]. The default build uses the [panel input
-scanner][panel-driver], [ADC setup][adc-driver] and [USB controller][usb-controller],
-along with Felucca’s [USB endpoint driver][usb-driver]. The `audio` feature
+scanner][panel-driver], [ADC setup][adc-driver], [TRS MIDI receiver](src/trs_midi/hw.rs),
+[USB controller][usb-controller], and [USB endpoint driver][usb-driver]. The `audio` feature
 enables the port of the [ALNK0 audio driver][audio-driver] by Leo Kuroshita
 (Hügelton Instruments) and Kerem Kilic (Ellic Studio).
 The `firmware-update` feature includes Felucca's MPL-2.0
