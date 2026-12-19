@@ -30,7 +30,7 @@ aes = { version = "0.9.4", default-features = false }
 ccm = { version = "0.6.1", default-features = false }
 bt-hci = { version = "0.10.1", default-features = false, optional = true }
 embedded-io = { version = "0.7.1", default-features = false, optional = true }
-embassy-sync = { version = "0.8", default-features = false, optional = true }
+embassy-sync = { version = "0.9", default-features = false, optional = true }
 trouble-host = { version = "0.8.0", default-features = false, features = ["gatt"], optional = true }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
