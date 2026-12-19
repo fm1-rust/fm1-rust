@@ -23,7 +23,8 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
 
 fn run(elf: &Elf<'_>, record: [u8; 48], expected: u8) -> Result<()> {
     let main = symbol(elf, "main")?;
-    let saved = (symbol(elf, "fm1_loader_id")? - RAM) as usize;
+    let snapshot = symbol(elf, "fm1_loader_id")?;
+    let saved = (snapshot - RAM) as usize;
     let mut mem = Memory::new(elf)?;
     // Poison SRAM so a missing clear or a partial snapshot cannot pass.
     // Include the retained area for TIMER5's interrupt vector.
@@ -60,6 +61,9 @@ fn run(elf: &Elf<'_>, record: [u8; 48], expected: u8) -> Result<()> {
             assert_eq!(ram[OFFSET..OFFSET + 48], [0; 48], "expected cleared BSS");
             // Only this fixture promises to write, but never read, these bytes.
             mem.write_only = ID..ID + 48;
+            // Rust sees an immutable extern static. Even a store of the
+            // same value to the snapshot is invalid once Rust runs.
+            mem.read_only = snapshot..snapshot + 48;
         }
         cpu.step(&mut mem)
             .map_err(|e| format!("PC {:#x}: {e:?}", cpu.pc))?;
