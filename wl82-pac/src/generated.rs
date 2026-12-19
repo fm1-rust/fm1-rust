@@ -875,6 +875,7 @@ pub mod interrupt {
     #[doc = r"Enumeration of all the interrupts."]
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     #[repr(u16)]
+    #[non_exhaustive]
     pub enum Interrupt {
         #[doc = "4 - TIMER0"]
         TIMER0 = 4,
@@ -3749,6 +3750,7 @@ pub mod dcp {
 static mut DEVICE_PERIPHERALS: bool = false;
 #[doc = r" All the peripherals."]
 #[allow(non_snake_case)]
+#[non_exhaustive]
 pub struct Peripherals {
     #[doc = "BASEBAND"]
     pub baseband: Baseband,

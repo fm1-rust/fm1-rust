@@ -1,5 +1,25 @@
 //! Register access for the JieLi WL82 (AC791N) peripherals.
 //!
+//! The register map is partial. New peripherals and interrupt sources may
+//! appear in compatible releases. Use `..` when destructuring [`Peripherals`]
+//! and a wildcard arm when matching [`Interrupt`].
+//!
+//! ```
+//! use wl82_pac::{Interrupt, Peripherals};
+//!
+//! if let Some(Peripherals { timer4, timer5, .. }) = wl82_pac::take() {
+//!     // Move timer4 and timer5 into their respective drivers.
+//! }
+//!
+//! let source = Interrupt::try_from(63).unwrap();
+//! let name = match source {
+//!     Interrupt::TIMER4 => "TIMER4",
+//!     Interrupt::TIMER5 => "TIMER5",
+//!     _ => "other",
+//! };
+//! assert_eq!(name, "TIMER5");
+//! ```
+//!
 //! [`take`] claims the mapped peripherals once. Applications using the FM-1 BSP
 //! should let the BSP claim them. A peripheral can be moved into a driver.
 //!
@@ -32,7 +52,7 @@
 
 #![no_std]
 
-// Keep lint exceptions confined to unedited svd2rust output.
+// Keep lint exceptions confined to the generated register API.
 #[allow(
     missing_copy_implementations,
     missing_debug_implementations,
