@@ -88,7 +88,13 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
         &bin,
         &out,
         "libfm1_rt.a",
-        &["crt0.S", "loader_id.S", "shim.S", "watermark.S"],
+        &[
+            "crt0.S",
+            "loader_id.S",
+            "shim.S",
+            "cache_ram.S",
+            "watermark.S",
+        ],
     )?;
     if env::var_os("CARGO_FEATURE_BLUETOOTH").is_some() {
         archive(&bin, &out, "libfm1_ble_entry.a", &["ble_entry.S"])?;

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add `Board::take_cache_ram` to use up to 28 KiB of the data cache as
+  ordinary memory on CPU0 while CPU1 is held. The words are tested and
+  zeroed. On a fault the cache is restored.
 - Allow `Cpu0` to transfer the Bluetooth foreground handle from startup
   to an interrupt task while the radio handlers remain bound to CPU0.
 - Expose `time::ns_to_cycles` so blocking and async drivers can share

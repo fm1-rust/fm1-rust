@@ -11,7 +11,7 @@ use embedded_hal::digital::{InputPin, OutputPin, StatefulOutputPin};
 use registers::*;
 
 #[derive(Default)]
-struct Chip {
+pub(crate) struct Chip {
     regs: BTreeMap<usize, u32>,
     ticks: u32,
     usb_reply: Option<u8>,
@@ -30,6 +30,10 @@ struct Chip {
     pa_trace: Option<Vec<u32>>,
     latched: Vec<u16>,
     last_key_sample: Option<(u16, u32)>,
+    /// Writes to the cache-way registers that still take effect.
+    pub(crate) cache_way_writes: Option<u32>,
+    /// A data-cache word with bits that always read as zero.
+    pub(crate) cache_stuck: Option<(usize, u32)>,
 }
 impl Chip {
     fn complete_spi_dma(&mut self) {
@@ -97,8 +101,17 @@ pub(crate) fn read(addr: usize) -> u32 {
             }
             chip.regs[&addr] | (u32::from(chip.spi_done) << 15)
         }
-        _ => chip.regs.get(&addr).copied().unwrap_or_default(),
+        _ => {
+            let value = chip.regs.get(&addr).copied().unwrap_or_default();
+            match chip.cache_stuck {
+                Some((stuck, bits)) if stuck == addr => value & !bits,
+                _ => value,
+            }
+        }
     })
+}
+pub(crate) fn with_chip<R>(f: impl FnOnce(&mut Chip) -> R) -> R {
+    CHIP.with_borrow_mut(f)
 }
 pub(crate) fn write(addr: usize, mut value: u32) {
     CHIP.with_borrow_mut(|chip| {
@@ -106,6 +119,14 @@ pub(crate) fn write(addr: usize, mut value: u32) {
         if addr == 0x3101c {
             // Acknowledge a BBP command without simulating the RF front end.
             value &= !(1 << 17);
+        }
+        if (0x1ee_e00c..=0x1ee_e010).contains(&addr)
+            && let Some(left) = &mut chip.cache_way_writes
+        {
+            if *left == 0 {
+                return;
+            }
+            *left = left.saturating_sub(1);
         }
         if addr == 0x13e08 && value & 0x10 != 0 {
             assert_eq!(value & 0x101, 1, "P33 selected outside the RTC domain");
