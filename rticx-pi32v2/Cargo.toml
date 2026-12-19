@@ -1,6 +1,6 @@
 [package]
 name = "rticx-pi32v2"
-version = "0.3.0-pre"
+version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
 description = "RTICX for CPU0 of the JieLi AC791N"

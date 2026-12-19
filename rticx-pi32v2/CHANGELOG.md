@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.3.0 (2026-12-18)
+
 ### Changed
 
 - [BREAKING] Replace the hidden executor pointer and recovery API with a
@@ -18,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Require `rticx-pi32v2-macro` 0.3.0-pre for the fixes to async task
+- Require `rticx-pi32v2-macro` 0.3.0 for the fixes to async task
   bindings, executor slot initialization, and startup hook calls.
 - Enforce CPU0 ownership of the global `critical-section` backend. An
   attempt to enter on CPU1 parks that core with interrupts disabled.
