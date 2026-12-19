@@ -146,6 +146,22 @@ Run the keyboard tests on the host with
    until you switch it back on. Hold PLAY for two seconds to return to
    M-Flasher.
 
+### Repeat the startup check
+
+After changes to board startup or RF calibration, keep the same scanner
+image installed for a series of starts. Record the revision, FM-1,
+bootloader version, and power source. Count power cycles separately
+from software resets, including resets through M-Flasher. The P33 power
+controller can retain settings across a software reset.
+
+For each start, release PLAY and check for `SCANNING`, then `PAUSED`,
+then `SCANNING` again. Check reception with a known advertiser as in
+the steps above. Record starts and successful receptions separately.
+Report the number of successful starts out of all attempts, including
+any hangs, restarts, or unexpected returns to USB download mode.
+`02 START WL82` is the last message drawn before controller startup.
+It cannot identify the instruction that stopped making progress.
+
 ## Test a connection
 
 Run `./tools/ble-scan/build.sh --features connect` and install the
