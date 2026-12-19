@@ -9,6 +9,8 @@ use fm1_core::Cpu;
 
 const RAM: u32 = 0x01c0_0000;
 const ID: u32 = 0x01c0_2040;
+const PERIPHERALS: u32 = 0x10000;
+const TIMER4_CNT: usize = (0x10804 - PERIPHERALS) as usize;
 const OFFSET: usize = (ID - RAM) as usize;
 
 pub fn check(elf: &Elf<'_>) -> Result<()> {
@@ -36,7 +38,7 @@ fn run(elf: &Elf<'_>, record: [u8; 48], expected: u8) -> Result<()> {
         writable: true,
     });
     // Model peripheral and interrupt registers as storage during Board init.
-    for (start, size) in [(0x10000, 0x50000), (0x01ee_f000, 0x1000)] {
+    for (start, size) in [(PERIPHERALS, 0x50000), (0x01ee_f000, 0x1000)] {
         mem.data.push(Region {
             start,
             data: vec![0; size],
@@ -65,6 +67,11 @@ fn run(elf: &Elf<'_>, record: [u8; 48], expected: u8) -> Result<()> {
             // same value to the snapshot is invalid once Rust runs.
             mem.read_only = snapshot..snapshot + 48;
         }
+        // Board init waits on TIMER4 while the supplies settle. Run it fast
+        // enough to finish those few milliseconds within the step budget.
+        let count = &mut mem.data[1].data[TIMER4_CNT..TIMER4_CNT + 4];
+        let next = u32::from_le_bytes(count.try_into()?).wrapping_add(24);
+        count.copy_from_slice(&next.to_le_bytes());
         cpu.step(&mut mem)
             .map_err(|e| format!("PC {:#x}: {e:?}", cpu.pc))?;
         let slot = &mem.data[0].data[OFFSET..OFFSET + 48];
