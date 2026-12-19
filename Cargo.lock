@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "rticx-pi32v2"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "cc",
  "critical-section",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "rticx-pi32v2-macro"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",

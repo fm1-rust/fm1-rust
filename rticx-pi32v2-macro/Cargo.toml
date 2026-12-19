@@ -1,6 +1,6 @@
 [package]
 name = "rticx-pi32v2-macro"
-version = "0.3.0-pre"
+version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
 description = "RTICX application macro for pi32v2"
