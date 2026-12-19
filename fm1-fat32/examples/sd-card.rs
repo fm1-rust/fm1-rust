@@ -192,6 +192,11 @@ mod app {
             checked = checked.wrapping_add(1);
             if cycles().wrapping_sub(painted) >= Timers::CRYSTAL_HZ / 4 {
                 let kib = u64::from(checked) * u64::from(Timers::CRYSTAL_HZ) / read_cycles;
+                // A hard sector can have lowered the clock.
+                screen.line(
+                    2,
+                    format_args!("{} MiB, clock / {} ", blocks / 2048, card.clock().divider()),
+                );
                 screen.line(10, format_args!("{checked} sectors OK"));
                 screen.line(11, format_args!("{kib} KiB/s"));
                 screen.line(13, format_args!("PLAY: start again"));

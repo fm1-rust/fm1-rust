@@ -554,7 +554,7 @@ Enable the `sd-card` feature and share the native `Display` through an
 `embedded-hal` `SpiDevice` for a card driver. It holds the mutex for one
 transaction, so drawing and card traffic take turns. Bind SPI1 to
 `on_spi1_interrupt()` as for asynchronous LCD writes. `SdSpi::read_block` reads a
-block in one go, however long the card takes to find it. The
+block in one go and waits up to 200 ms for the card to find it. The
 [`fm1-fat32`](../fm1-fat32/README.md#microsd-card) crate starts the card and
 reads files. It is the usual way to use this driver.
 

@@ -47,6 +47,8 @@ const BUSY_CYCLES: u32 = 600 * 24_000;
 const ACCESS_CYCLES: u32 = 200 * 24_000;
 /// How much to receive at a time while waiting for a block.
 const ACCESS_CHUNK: usize = 65;
+/// A response follows its command after at most eight idle bytes.
+const RESPONSE_BYTES: usize = 9;
 /// Starts a data block.
 const DATA_TOKEN: u8 = 0xfe;
 
@@ -129,8 +131,8 @@ impl From<Error> for ReadError {
 /// the mutex and for the panel's last transfer, then returns SPI1 to the panel
 /// at its own clock.
 ///
-/// Dropping a transaction waits for the DMA in flight, at most 25 ms, and gives
-/// the bus back. The card may then still expect the rest of its command, so call
+/// Dropping a transaction waits for the DMA in flight and gives the bus back.
+/// That takes at most 25 ms, or 50 ms if SPI1 stalls. The card may then still expect the rest of its command, so call
 /// [`Self::wake`] and start it again.
 #[derive(Debug)]
 pub struct SdSpi<'a, M: RawMutex, D> {
@@ -211,7 +213,7 @@ impl<'a, M: RawMutex, D: DelayNs> SdSpi<'a, M, D> {
         bus.select();
         bus.send(command, &mut self.delay).await?;
         let mut response = 0xff;
-        for _ in 0..8 {
+        for _ in 0..RESPONSE_BYTES {
             response = bus.byte(0xff)?;
             if response != 0xff {
                 break;
@@ -291,6 +293,10 @@ impl<M: RawMutex, D: DelayNs> SpiDevice<u8> for SdSpi<'_, M, D> {
 /// Put a card that has just been powered into SPI mode. Until then it reads
 /// its DI line whatever its chip select says, and takes the panel's
 /// traffic for commands. Some cards then refuse to start until power is cut.
+///
+/// The card may also still be programming a block from before a reset of the
+/// FM-1. Resetting it then could damage its contents, so this waits for it, and
+/// leaves a card that stays busy to [`SdSpi::wake`].
 pub(super) fn select_spi_mode(spi: &mut Spi1) {
     const RESET: [u8; 6] = [0x40, 0, 0, 0, 0, 0x95]; // CMD0
     const IDLE: u8 = 0x01;
@@ -303,6 +309,12 @@ pub(super) fn select_spi_mode(spi: &mut Spi1) {
             bus.byte(0xff)?;
         }
         bus.select();
+        let start = cycles();
+        while bus.byte(0xff)? != 0xff {
+            if cycles().wrapping_sub(start) >= BUSY_CYCLES {
+                return Err(Error::Busy);
+            }
+        }
         for _ in 0..4 {
             for byte in RESET {
                 bus.byte(byte)?;
@@ -322,7 +334,6 @@ pub(super) fn select_spi_mode(spi: &mut Spi1) {
 struct Session<'a> {
     spi: &'a mut Spi1,
     pins: CardPins,
-    panel_baud: u32,
 }
 
 impl<'a> Session<'a> {
@@ -342,14 +353,9 @@ impl<'a> Session<'a> {
         spi.command(0x00)?;
         let Ok(()) = spi.cs.set_low();
         let pins = CardPins::lend(&mut spi.dc);
-        let panel_baud = read(spi.port.baud_addr());
         write(spi.port.con_addr(), PANEL | FULL_DUPLEX);
         write(spi.port.baud_addr(), u32::from(clock.0).saturating_sub(1));
-        Ok(Self {
-            spi,
-            pins,
-            panel_baud,
-        })
+        Ok(Self { spi, pins })
     }
 
     fn select(&mut self) {
@@ -467,7 +473,7 @@ impl Drop for Session<'_> {
         if !self.spi.failed {
             write(self.spi.port.con_addr(), PANEL);
         }
-        write(self.spi.port.baud_addr(), self.panel_baud);
+        write(self.spi.port.baud_addr(), self.spi.clock as u32);
         self.pins.restore(&mut self.spi.dc);
         let Ok(()) = self.spi.cs.set_high();
     }

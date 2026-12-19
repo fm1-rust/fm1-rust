@@ -114,7 +114,8 @@ impl DisplayPins {
 /// D/C output and the card's data output. PC9 is the clock for both.
 #[cfg(feature = "sd-card")]
 pub(crate) struct CardPins {
-    pulls: u32,
+    pull_ups: u32,
+    pull_downs: u32,
     digital: u32,
     drive: u32,
 }
@@ -130,7 +131,8 @@ impl CardPins {
         let base = Pc::ptr().addr();
         let saved = |offset: usize, mask| read(base.wrapping_add(offset)) & mask;
         let pins = Self {
-            pulls: saved(PU, DO),
+            pull_ups: saved(PU, DO),
+            pull_downs: saved(PD, DO),
             digital: saved(DIE, DO),
             drive: saved(HD, Self::CLOCK),
         };
@@ -146,7 +148,8 @@ impl CardPins {
         modify(base.wrapping_add(HD), Self::CLOCK, self.drive);
         let Ok(()) = dc.set_high();
         clear(base.wrapping_add(DIR), DO);
-        modify(base.wrapping_add(PU), DO, self.pulls);
+        modify(base.wrapping_add(PU), DO, self.pull_ups);
+        modify(base.wrapping_add(PD), DO, self.pull_downs);
         modify(base.wrapping_add(DIE), DO, self.digital);
     }
 }

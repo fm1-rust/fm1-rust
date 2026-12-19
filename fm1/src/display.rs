@@ -71,6 +71,9 @@ struct Spi1 {
     dc: DataCommand,
     failed: bool,
     pending_since: Option<u32>,
+    /// The panel's clock, to restore after the card's.
+    #[cfg(feature = "sd-card")]
+    clock: SpiClock,
 }
 
 /// Display validation and transport errors.
@@ -180,7 +183,7 @@ impl DisplayPort {
         spi.command_data(0x36, &[0])?; // RGB, origin at top left
         spi.command(0x21)?; // IPS inversion
         spi.command(0x13)?; // normal mode
-        write(spi.port.baud_addr(), clock as u32);
+        spi.set_clock(clock);
         Ok(Display {
             spi,
             visible: false,
@@ -200,6 +203,8 @@ impl DisplayPort {
             dc,
             failed: false,
             pending_since: None,
+            #[cfg(feature = "sd-card")]
+            clock: SpiClock::Div5,
         };
         // A fresh card takes the panel's traffic for SD bus commands.
         #[cfg(feature = "sd-card")]
@@ -335,6 +340,14 @@ impl Display {
 }
 
 impl Spi1 {
+    fn set_clock(&mut self, clock: SpiClock) {
+        write(self.port.baud_addr(), clock as u32);
+        #[cfg(feature = "sd-card")]
+        {
+            self.clock = clock;
+        }
+    }
+
     fn write_bytes_buffered(&mut self, bytes: &[u8]) -> Result<(), Error> {
         for chunk in bytes.chunks(CHUNK) {
             self.wait_dma()?;

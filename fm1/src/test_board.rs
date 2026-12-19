@@ -108,6 +108,8 @@ pub(crate) fn read(addr: usize) -> u32 {
             }
             chip.regs[&addr] | (u32::from(chip.spi_done) << 15)
         }
+        // The SVD has SPI1's BAUD as write-only.
+        0x11d04 => 0xdead_beef,
         _ => chip.regs.get(&addr).copied().unwrap_or_default(),
     })
 }

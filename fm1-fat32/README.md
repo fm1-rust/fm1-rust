@@ -132,7 +132,8 @@ Bind SPI1 to `fm1::display::on_spi1_interrupt` and pass a timer with
 microsecond resolution, such as `fm1_rticx::time::DeadlineClock`. `sd::open`
 tries the clocks from 20 MHz down and keeps the fastest one at which every test
 read succeeds at once. How far that goes depends on the adapter and the card. A
-sector that still fails later lowers the clock for good. `Card::clock` reports
+sector that still fails later lowers the clock for good. A card that stops
+answering is an error at once. `Card::clock` reports
 the current one.
 
 Nothing detects a card being inserted or removed. After an error or a cancelled

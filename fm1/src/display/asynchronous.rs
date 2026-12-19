@@ -1,6 +1,6 @@
 #[cfg(any(fm1, test))]
 use super::read;
-use super::{CHUNK, DONE, Display, Error, IRQ_ENABLE, Spi1, TIMEOUT_CYCLES, clear, cycles};
+use super::{CHUNK, DONE, Display, Error, IRQ_ENABLE, Spi1, TIMEOUT_CYCLES, clear, cycles, set};
 use core::{
     cell::Cell,
     future::poll_fn,
@@ -141,6 +141,9 @@ pub(super) async fn wait_for_dma(spi: &Spi1, delay: &mut impl DelayNs) {
     if port.control() & DONE == 0 && remaining != 0 {
         let mut timeout = pin!(delay.delay_us(remaining.div_ceil(24)));
         let _registration = Registration;
+        // A blocking write starts its DMA without the interrupt. If it fires
+        // before the waker is registered, the first poll finds DONE.
+        set(port.con_addr(), IRQ_ENABLE);
         poll_fn(|cx| {
             let waker = cx.waker().clone();
             drop(critical_section::with(|cs| {

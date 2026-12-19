@@ -5,7 +5,10 @@
 //! between reads. Each read holds it for one transaction.
 
 use embassy_sync::{blocking_mutex::raw::RawMutex, mutex::Mutex};
-use embedded_hal_async::{delay::DelayNs, spi::SpiDevice};
+use embedded_hal_async::{
+    delay::DelayNs,
+    spi::{Operation, SpiDevice},
+};
 pub use fm1::display::sd::{Clock, Error as BusError};
 use fm1::display::{
     Display,
@@ -26,7 +29,8 @@ const RETRIES: u32 = 2;
 ///
 /// Some sectors are harder to read than others, depending on their data. If one
 /// still fails after its retries, the card moves to the next slower clock, stays
-/// there, and reads the sector again.
+/// there, and reads the sector again. No answer at all is taken for a removed
+/// card and returned as an error at once.
 ///
 /// Nothing reports an inserted or removed card. After an error or a cancelled
 /// read, drop the card together with its volume and call [`open`] again.
@@ -67,8 +71,9 @@ impl<M: RawMutex, D: DelayNs> BlockDevice for Card<'_, M, D> {
 /// sector, and the start of its file allocation table.
 ///
 /// # Errors
-/// Returns [`SpiError::Timeout`] if no card answers, [`SpiError::BadCrc`] if
-/// none of the clocks reads correctly, and the driver's error if the card does
+/// Returns [`SpiError::Timeout`] if no card answers, [`SpiError::UnsupportedCard`]
+/// if it refuses to check CRCs, [`SpiError::BadCrc`] if none of the clocks reads
+/// correctly, and the driver's error if the card does
 /// not start.
 pub async fn open<M: RawMutex, D: DelayNs + Clone>(
     lcd: &Mutex<M, Display>,
@@ -164,8 +169,7 @@ impl<S: CardBus> Started<S> {
         let address = if self.high_capacity {
             block
         } else {
-            // These cards hold at most 4 GiB.
-            block.wrapping_mul(512)
+            block.checked_mul(512).ok_or(SpiError::OutOfRange)?
         };
         let [a, b, c, d] = address.to_be_bytes();
         let mut command = [READ_SINGLE_BLOCK, a, b, c, d, 0];
@@ -176,6 +180,27 @@ impl<S: CardBus> Started<S> {
             Err(ReadError::Bus(error)) => Err(SpiError::Spi(error)),
             Err(ReadError::Timeout) => Err(SpiError::Timeout),
             Err(ReadError::Rejected(response)) => Err(SpiError::BadResponse(response)),
+        }
+    }
+
+    /// Have the card check commands from here on. `SpiSdCard` asks for it too, but
+    /// goes on without if the card refuses. At a clock that is too fast, a wrong
+    /// address would then read another sector, which passes its own CRC.
+    async fn require_crc(&mut self) -> Result<(), Error> {
+        const CRC_ON: [u8; 6] = [0x40 | 59, 0, 0, 0, 1, 0x83];
+
+        let mut answer = [0xff; 9];
+        self.bus
+            .transaction(&mut [
+                Operation::Write(&CRC_ON),
+                Operation::TransferInPlace(&mut answer),
+            ])
+            .await
+            .map_err(SpiError::Spi)?;
+        match answer.into_iter().find(|byte| *byte != 0xff) {
+            Some(0) => Ok(()),
+            Some(_) => Err(SpiError::UnsupportedCard),
+            None => Err(SpiError::Timeout),
         }
     }
 
@@ -210,6 +235,7 @@ async fn start<S: CardBus>(mut bus: S, delay: impl DelayNs + Clone) -> Result<St
             bus: card.into_spi(),
             step,
         };
+        card.require_crc().await?;
         card.bus.set_clock(clock);
         match card.sweep().await {
             Ok(()) => return Ok(card),

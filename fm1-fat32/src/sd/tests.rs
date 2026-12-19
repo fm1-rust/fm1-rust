@@ -34,6 +34,8 @@ struct FakeCard {
     /// Sends an old block over every answer until woken.
     sending: bool,
     byte_addressed: bool,
+    /// What CMD59 answers.
+    crc_response: u8,
     present: bool,
     stalled: bool,
 }
@@ -60,6 +62,7 @@ impl FakeCard {
             hard: None,
             sending: false,
             byte_addressed: false,
+            crc_response: 0,
             present: true,
             stalled: false,
         }
@@ -74,6 +77,17 @@ impl FakeCard {
             .expect("small image")
             .saturating_sub(1);
         let mut csd = [0; 16];
+        if self.byte_addressed {
+            // Version 1: units of 2^(7 + 2) sectors of 2^9 bytes.
+            let size = (self.blocks() / 512).saturating_sub(1);
+            csd[5] = 9;
+            csd[6] = u8::try_from(size >> 10).expect("C_SIZE");
+            csd[7] = (size >> 2).to_le_bytes()[0];
+            csd[8] = (size << 6).to_le_bytes()[0];
+            csd[9] = 3;
+            csd[10] = 0x80;
+            return csd;
+        }
         csd[0] = 0x40;
         csd[6..10].copy_from_slice(&size.to_be_bytes());
         csd
@@ -85,7 +99,8 @@ impl FakeCard {
         match command {
             0 | 55 => vec![0xff, 0x01],
             8 => vec![0xff, 0x01, 0, 0, 0x01, 0xaa],
-            16 | 41 | 59 => vec![0xff, 0x00],
+            16 | 41 => vec![0xff, 0x00],
+            59 => vec![0xff, self.crc_response],
             58 if self.byte_addressed => vec![0xff, 0x00, 0x80, 0xff, 0x80, 0],
             58 => vec![0xff, 0x00, 0xc0, 0xff, 0x80, 0],
             9 => {
@@ -241,10 +256,17 @@ fn a_clock_that_needs_retries_is_rejected() {
 fn an_older_card_is_addressed_in_bytes() {
     let mut card = FakeCard::new();
     card.byte_addressed = true;
+    let blocks = card.blocks();
     let mut card = started(card);
+    assert_eq!(card.blocks as usize, blocks);
     let mut block = [0; BLOCK_SIZE];
     ready(card.read(77, &mut block)).expect("read");
     assert_eq!(card.bus.reads.last(), Some(&(77, 3)));
+
+    // A card that claims more than byte addresses can reach.
+    card.blocks = u32::MAX;
+    let read = ready(card.read(1 << 23, &mut block));
+    assert_eq!(read, Err(SpiError::OutOfRange));
 }
 
 #[test]
@@ -282,6 +304,11 @@ fn failures_reach_the_caller() {
     let mut unreadable = FakeCard::new();
     unreadable.slowest_bad = u8::MAX;
     assert_eq!(failure(unreadable), Some(SpiError::BadCrc));
+
+    // A wrong address would pass unnoticed at a clock that is too fast.
+    let mut careless = FakeCard::new();
+    careless.crc_response = 0x04;
+    assert_eq!(failure(careless), Some(SpiError::UnsupportedCard));
 
     let mut stalled = FakeCard::new();
     stalled.stalled = true;

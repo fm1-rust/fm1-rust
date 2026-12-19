@@ -1,6 +1,9 @@
 use super::{std::vec, *};
+extern crate alloc;
+use alloc::{sync::Arc, task::Wake};
 use core::{
     pin::pin,
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
     task::{Context, Poll, Waker},
 };
 use display::{
@@ -117,9 +120,11 @@ fn ready<T>(future: impl Future<Output = T>) -> T {
 type Lcd = Mutex<NoopRawMutex, Display>;
 
 fn lcd() -> Lcd {
-    let lcd = display_port()
-        .init_with_clock(SpiClock::Div1)
-        .expect("working SPI");
+    lcd_at(SpiClock::Div1)
+}
+
+fn lcd_at(clock: SpiClock) -> Lcd {
+    let lcd = display_port().init_with_clock(clock).expect("working SPI");
     CHIP.with_borrow_mut(|chip| {
         chip.card = Card::default();
         chip.transfers.clear();
@@ -133,8 +138,12 @@ fn card<T>(f: impl FnOnce(&mut Card) -> T) -> T {
 
 /// The panel has SPI1 back, deselected, with D/C at the card's idle level.
 fn assert_panel_owns_the_bus() {
+    assert_panel_owns_the_bus_at(SpiClock::Div1);
+}
+
+fn assert_panel_owns_the_bus_at(clock: SpiClock) {
     assert_eq!(read(CON) & 0x3fff, 0x0021);
-    assert_eq!(read(BAUD), SpiClock::Div1 as u32);
+    CHIP.with_borrow(|chip| assert_eq!(chip.regs[&BAUD], clock as u32));
     assert_eq!(read(PC + OUT) & (CS | DC), CS | DC);
     assert_eq!(read(PC + DIR) & (CS | DC), 0);
     assert_eq!(read(PC + HD) & CLOCK, 0);
@@ -144,16 +153,17 @@ fn assert_panel_owns_the_bus() {
 fn startup_resets_the_card_before_the_panel_is_addressed() {
     let _display = DISPLAY.lock().expect("exclusive display");
     // Answer the second CMD0.
-    let silence = core::iter::repeat_n(0xff, 16 + 7);
+    let silence = core::iter::repeat_n(0xff, 1 + 16 + 7);
     card(|card| card.answers = silence.chain([0x01]).collect());
     drop(display_port().init().expect("working SPI"));
     card(|card| {
         // 74 clocks while deselected, and one byte on release.
         assert_eq!(card.deselected, [0xff; 11]);
         let cmd0 = [0x40, 0, 0, 0, 0, 0x95];
-        assert_eq!(card.selected[..6], cmd0);
-        assert_eq!(card.selected[16..22], cmd0);
-        assert_eq!(card.selected.len(), 24);
+        assert_eq!(card.selected[0], 0xff); // The card is not busy.
+        assert_eq!(card.selected[1..7], cmd0);
+        assert_eq!(card.selected[17..23], cmd0);
+        assert_eq!(card.selected.len(), 25);
         assert!(card.bauds.iter().all(|baud| *baud == 164));
     });
     CHIP.with_borrow(|chip| {
@@ -163,12 +173,71 @@ fn startup_resets_the_card_before_the_panel_is_addressed() {
 }
 
 #[test]
+fn startup_does_not_reset_a_card_that_is_programming() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    // The block finishes after a while.
+    card(|card| card.answers = core::iter::repeat_n(0, 20).collect());
+    drop(display_port().init().expect("working SPI"));
+    card(|card| {
+        assert!(card.selected[..21].iter().all(|word| *word == 0xff));
+        assert_eq!(card.selected[21..27], [0x40, 0, 0, 0, 0, 0x95]);
+        *card = Card::default();
+    });
+
+    // It never does. The panel still starts.
+    card(|card| card.answers = core::iter::repeat_n(0, 10_000).collect());
+    drop(display_port().init().expect("working SPI"));
+    card(|card| assert!(card.selected.iter().all(|word| *word == 0xff)));
+    assert_panel_owns_the_bus_at(SpiClock::Div5);
+}
+
+#[test]
+fn the_panel_gets_its_own_clock_back() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    for clock in [SpiClock::Div5, SpiClock::Div1] {
+        let lcd = lcd_at(clock);
+        let mut spi = SdSpi::new(&lcd, NoDelay);
+        ready(spi.read(&mut [0; 4])).expect("transaction");
+        assert_panel_owns_the_bus_at(clock);
+    }
+}
+
+#[derive(Default)]
+struct Wakes(AtomicU32);
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn pixels_from_a_blocking_write_wake_the_waiting_transaction() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    let lcd = lcd();
+    ready(lcd.lock())
+        .write_rect_buffered(0, 0, 1, 1, &[0xab, 0xcd])
+        .expect("pixels");
+    CHIP.with_borrow_mut(|chip| chip.dma_stuck = true);
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut spi = SdSpi::new(&lcd, Forever);
+    let mut received = [0xff; 4];
+    let mut read = pin!(spi.read(&mut received));
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    CHIP.with_borrow_mut(|chip| chip.dma_stuck = false);
+    display::on_spi1_interrupt();
+    assert_eq!(wakes.0.load(Relaxed), 1);
+    assert_eq!(read.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+}
+
+#[test]
 fn a_card_sees_only_idle_bytes_while_dma_receives() {
     let _display = DISPLAY.lock().expect("exclusive display");
     let lcd = lcd();
     let mut spi = SdSpi::new(&lcd, NoDelay);
     spi.set_clock(Clock::DATA[3]);
-    let command = [0x51, 0, 0, 0x20, 0, 0x59];
+    let command = [0x51, 0, 0, 0x20, 0, 0xb1];
     // Cross the DMA chunk size and end off a word boundary.
     let answer: Vec<u8> = (0..1031_u32).map(|i| i.to_le_bytes()[0] ^ 0x5a).collect();
     card(|card| {
@@ -201,7 +270,7 @@ fn a_block_may_start_late_while_the_card_stays_selected() {
     let lcd = lcd();
     let mut spi = SdSpi::new(&lcd, NoDelay);
     spi.set_clock(Clock::DATA[4]);
-    let command = [0x51, 0, 0, 0x20, 0, 0x59];
+    let command = [0x51, 0, 0, 0x20, 0, 0xb1];
     let data: Vec<u8> = (0..512_u32).map(|i| i.to_le_bytes()[0] ^ 0xa5).collect();
     // Every position in a chunk, and far beyond one.
     for idle in (0..66).chain([2_000]) {
@@ -240,6 +309,12 @@ fn a_read_reports_why_there_is_no_block() {
     let mut block = [0; 512];
     for (answer, error) in [
         (vec![], ReadError::Timeout),
+        // The last byte a response can come in, and the one after.
+        (
+            [vec![0xff; 8], vec![0x05]].concat(),
+            ReadError::Rejected(0x05),
+        ),
+        ([vec![0xff; 9], vec![0x05]].concat(), ReadError::Timeout),
         (vec![0x05], ReadError::Rejected(0x05)),
         (vec![0x00], ReadError::Timeout),
         (vec![0x00, 0xff, 0x08], ReadError::Rejected(0x08)),
