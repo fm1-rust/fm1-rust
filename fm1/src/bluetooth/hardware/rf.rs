@@ -139,3 +139,11 @@ impl Bus<'_> {
         self.stats.sections |= 1 << (section & 31);
     }
 }
+
+#[cfg(kani)]
+pub(super) fn with_proof_bus(f: impl FnOnce(&mut Bus<'_>)) {
+    f(&mut Bus {
+        stats: &mut Stats::default(),
+        trace: &mut Trace::default(),
+    });
+}

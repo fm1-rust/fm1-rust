@@ -113,7 +113,7 @@ impl Frame {
                     calibration.as_deref_mut(),
                     value,
                     |cal, word| cal.record.register(address, word),
-                );
+                )?;
                 // The scan's bank takes precedence over all trim fields.
                 if address == 0x11938
                     && let Some(bank) = calibration.and_then(|cal| cal.bank121())
@@ -133,7 +133,7 @@ impl Frame {
                 };
                 let value = self.correct(bus, trims, calibration, value, |cal, word| {
                     cal.record.window(window, entry, word)
-                });
+                })?;
                 bus.window_write(window, entry, value);
             }
             0x84..=0x87 => {
@@ -164,9 +164,7 @@ impl Frame {
             }
             0x8b => {
                 let [id, flags] = code.take()?;
-                if self.fields.push(id, flags).is_none() {
-                    bus.stats.bad_op = op;
-                }
+                self.fields.push(id, flags)?;
                 bus.stats.trims = bus.stats.trims.wrapping_add(1);
             }
             0x8c => {
@@ -207,11 +205,14 @@ impl Frame {
         calibration: Option<&mut Calibration>,
         word: u32,
         measured: impl FnOnce(&Calibration, u32) -> u32,
-    ) -> u32 {
+    ) -> Option<u32> {
         let fields = core::mem::take(&mut self.fields);
-        if let Some(cal) = calibration.filter(|_| fields.needs_record()) {
+        if let Some(cal) = calibration
+            && fields.needs_record()?
+        {
+            let corrected = fields.apply(trims, word, true)?;
             cal.ensure_trimmed(bus);
-            measured(cal, fields.apply(trims, word, true))
+            Some(measured(cal, corrected))
         } else {
             fields.apply(trims, word, false)
         }
@@ -318,7 +319,8 @@ mod tests {
     #[test]
     fn reject_truncated_instructions_and_invalid_tables() {
         for bytes in [
-            &[0x8c, 1][..],
+            &[0x8b, 52, 0, 1, 1, 2, 3, 4][..],
+            &[0x8c, 1],
             &[0x91, 1, 2, 3, 0, 0, 0, 0, 0],
             &[0x92, 0, 2, 5, 1, 1, 9],
             &[0x8e, 0xff, 0xff, 2, 0],
@@ -332,6 +334,7 @@ mod tests {
             };
             execute(&mut bus, &TRIMS, None, bytes, false);
             assert_eq!(stats.bad_op, bytes[0]);
+            assert_eq!(stats.ops, 1);
         }
     }
 }

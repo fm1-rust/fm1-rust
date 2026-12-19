@@ -85,8 +85,15 @@ fn run(mut board: Board) -> ! {
             enter_download_mode();
         }
     }
-    line(&mut lcd, 62, "02 START WL82", Rgb565::CYAN);
     let mut exit = Exit::default();
+    if let fm1::power::SupplySetup::Failed(error) = board.supply_setup {
+        let message = match error {
+            fm1::power::Error::Busy => "P33 BUSY",
+            fm1::power::Error::Timeout => "P33 TIMEOUT",
+        };
+        exit.error(&mut board.panel, &mut lcd, message);
+    }
+    line(&mut lcd, 62, "02 START WL82", Rgb565::CYAN);
     let controller = match Controller::start(board.bluetooth) {
         Ok(controller) => controller,
         Err(error) => {
@@ -282,6 +289,9 @@ impl Exit {
         #[cfg(feature = "encrypted")]
         line(lcd, 30, "MIDI INPUT / STOPPED", Rgb565::WHITE);
         line(lcd, 62, message, Rgb565::RED);
+        // A short press cannot retry a stopped controller or supply setup.
+        #[cfg(feature = "connect")]
+        line(lcd, 210, "HOLD PLAY 2s TO EXIT", Rgb565::CYAN);
         // Even if TIMER5 stopped advancing, PLAY can still return to USB.
         let start = cycles();
         *self = Self::default();

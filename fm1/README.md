@@ -295,6 +295,26 @@ Run `cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth`
 on the host. Use the [Hercules monitor][ble-monitor] to check MIDI input,
 encryption, and reconnection on the FM-1.
 
+#### Checking startup with Kani
+
+Run the same bounded checks as CI from the workspace root on Linux.
+
+```sh
+cargo +stable install --locked kani-verifier --version 0.68.0
+cargo kani setup
+cargo kani -p fm1 --lib --features bluetooth -Z stubbing --output-format terse -j 2
+```
+
+The power harness varies the result of each setup attempt and checks the
+call count and reported outcome. Host tests exercise the P33 transfers.
+The radio harnesses check trim list construction and use (including a
+damaged length or ID), the V15 section five batch, analog register access
+in all three modes and neutral transmit setup. They use the compiled
+tables and model register accesses. The baseband responds on the first
+poll. The harnesses run on the host and cover only those routines.
+Check pi32v2 code generation separately and test power stability, timing
+and RF behavior on the board.
+
 ### Battery and charging
 
 Call `enable_battery()` on `Controls` or `TouchControls`, then read
@@ -320,10 +340,18 @@ operate independently of P33. A busy or timed-out P33 read returns an error.
 Sampling supply status only reads the power-management registers.
 
 The bootloader leaves the AC791N's core supplies lower than the stock firmware
-runs them, and the 1.3 V supply on its linear regulator. Board startup applies
-the stock setup before handing out `Board`: VDC14 at 1.60 V, SYSVDD at 1.38 V,
-and the 1.3 V supply on the DC-DC converter. This takes about 4 ms. On the FM-1
-tested, Bluetooth calibration crashed while the regulator carried that supply.
+runs them, and the 1.3 V supply on its linear regulator. Board startup tries
+to set VDC14 to 1.60 V, SYSVDD to 1.38 V and switch the 1.3 V supply to the
+DC-DC converter. This normally takes about 4 ms. On the FM-1 tested, Bluetooth
+calibration crashed while the regulator carried that supply.
+
+Check `board.supply_setup` before starting the radio. Reading this field
+requires no P33 access. `power::SupplySetup::Complete { attempts }` reports
+which attempt completed the sequence (1 through 3). It cannot confirm the
+actual voltages under load. After three failures the BSP still returns the
+board. `Failed(error)` reports the last bridge error, and earlier writes
+may have taken effect. The scanner displays the error and skips calibration.
+`Unavailable` means the host build skipped setup.
 
 Build `./fm1/scripts/build-example.sh rticx-battery` for the LCD diagnostic.
 It shows **BATTERY OK** or **LOW BATTERY** above the live ADC value. Hold HOME
