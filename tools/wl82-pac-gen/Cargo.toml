@@ -9,4 +9,6 @@ publish = false
 [workspace]
 
 [dependencies]
+quote = "1"
 svd2rust = { version = "=0.37.1", default-features = false }
+syn = { version = "2", features = ["full"] }

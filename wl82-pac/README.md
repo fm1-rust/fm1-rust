@@ -5,6 +5,10 @@ A partial, community-maintained peripheral access crate for the JieLi WL82
 clocks, pin routing, GPIO, SPI, UART, ALNK0, DMA, and DCP. Firmware builds use
 the checked-in Rust code and depend only on `vcell`.
 
+`Peripherals` and `Interrupt` are non-exhaustive so the map can grow.
+Use `..` in patterns such as `let Peripherals { timer4, timer5, .. } = p;`
+and include a wildcard arm when matching interrupt sources.
+
 ## Ownership
 
 On pi32v2, `wl82_pac::take()` gives the first caller a `Peripherals` value
@@ -23,7 +27,8 @@ atomic claim and must exclude all competing access.
 
 ## Register evidence
 
-The [SVD](wl82.svd) is hand-written. [Optimist's hardware notes][facts]
+The [SVD](https://github.com/fm1-rust/fm1-rust/blob/main/wl82-pac/wl82.svd)
+is hand-written. [Optimist's hardware notes][facts]
 (sections 1, 2.1, and 2.3) describe the observed addresses and operations.
 The baseband names follow [Felucca's radio header][radio]. Access modes
 reflect the [FM-1 driver's register operations][driver].
@@ -180,8 +185,9 @@ cargo test --locked -p wl82-pac
 ```
 
 The standalone generator pins `svd2rust` 0.37.1 and uses strict parsing,
-target `none`, Rust 2024, and module output. Review the resulting
-`src/generated.rs` diff alongside SVD changes. The host tests check layout,
+target `none`, Rust 2024, and module output. It adds `#[non_exhaustive]` to
+`Peripherals` and `Interrupt` before formatting the generated code. Review
+the `src/generated.rs` diff alongside SVD changes. The host tests check layout,
 claiming, and compile-time restrictions without touching hardware.
 
 [facts]: https://github.com/w0ts/optimist/blob/3274ce561fcf95c77fecdb1cbb6b838d1fbe7ee3/docs/BLE-HW-FACTS.md#L22-L89
