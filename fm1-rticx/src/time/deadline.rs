@@ -57,11 +57,12 @@ impl DeadlineClock {
     }
 
     /// Start TIMER2 with one caller-supplied slot per outstanding delay or timeout.
+    /// Cancel any previously armed alarm and clear its pending flag before enabling IRQ 6.
     ///
     /// # Panics
     /// Panics if the storage is empty or this clock has already started.
     pub fn start_with_slots<const PRIORITY: u8>(
-        alarm: Alarm,
+        mut alarm: Alarm,
         slots: &'static mut [TimerSlot],
     ) -> Self {
         const {
@@ -72,6 +73,9 @@ impl DeadlineClock {
         };
         critical_section::with(|cs| {
             QUEUE.initialize(slots);
+            // The caller may have armed TIMER2. Stop it before caching None
+            // because program(None) skips an unchanged deadline.
+            alarm.cancel();
             *COMPARE.borrow_ref_mut(cs) = Some(Compare { alarm, at: None });
             #[cfg(target_os = "none")]
             // SAFETY: Board startup hands out one alarm. Interrupts are masked
@@ -142,20 +146,43 @@ unsafe extern "C" fn interrupt() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstStaticCell, DeadlineClock, DelayNs, QUEUE, TimerSlot, period};
+    use super::{ConstStaticCell, DeadlineClock, DelayNs, Hardware, QUEUE, TimerSlot, period};
     use core::{
         future::Future,
         pin::pin,
+        sync::atomic::{AtomicU32, Ordering::Relaxed},
         task::{Context, Waker},
     };
+    use fm1::time::Timer2;
 
     #[test]
-    fn async_hal_delays_round_up_and_release_the_slot_on_cancel() {
-        // Host TIMER4 stays at zero. Observe each scheduled deadline, then
-        // cancel the future and reuse the only slot without touching MMIO.
+    fn deadline_clock_disarms_on_handoff_and_after_the_last_wait() {
+        // Observe TIMER2 control writes, including the write-one-to-clear bit.
+        static CONTROL: AtomicU32 = AtomicU32::new(0);
+        const RUN: u32 = 0x0009;
+        const STOP_AND_ACK: u32 = 0x4000;
+        let mut alarm = Timer2::simulated(|address, value| {
+            if address == 0x10600 {
+                CONTROL.store(value, Relaxed);
+            }
+        })
+        .into_alarm();
+        alarm.arm_after(1);
+        assert_eq!(CONTROL.load(Relaxed), RUN);
+
         static SLOT: ConstStaticCell<[TimerSlot; 1]> = ConstStaticCell::new([TimerSlot::EMPTY]);
-        QUEUE.initialize(SLOT.take());
-        let mut clock = DeadlineClock(());
+        let mut clock = DeadlineClock::start_with_slots::<3>(alarm, SLOT.take());
+        let initial = CONTROL.load(Relaxed);
+        // Service an empty queue as the TIMER2 interrupt handler would.
+        DeadlineClock::program(None);
+        QUEUE.service();
+        assert_eq!(
+            (initial, CONTROL.load(Relaxed)),
+            (STOP_AND_ACK, STOP_AND_ACK)
+        );
+
+        // Host TIMER4 stays at zero. Check rounding and reuse the only
+        // slot after each pending delay is dropped.
         let mut cx = Context::from_waker(Waker::noop());
         assert!(pin!(clock.delay_ns(0)).poll(&mut cx).is_ready());
 
@@ -167,6 +194,7 @@ mod tests {
                     .poll(&mut Context::from_waker(Waker::noop()))
                     .is_pending()
             );
+            assert_eq!(CONTROL.load(Relaxed), RUN);
             QUEUE.next_deadline().expect("delay armed")
         }
 
@@ -174,6 +202,7 @@ mod tests {
         for (ns, ticks) in [(1, 2), (41, 2), (42, 3), (125, 4), (u32::MAX, 103_079_217)] {
             assert_eq!(scheduled(clock.delay_ns(ns)), ticks);
             assert_eq!(QUEUE.next_deadline(), None);
+            assert_eq!(CONTROL.load(Relaxed), STOP_AND_ACK);
         }
 
         // Each of these waits exceeds the half-range of the hardware counter.
