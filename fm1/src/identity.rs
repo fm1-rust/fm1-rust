@@ -71,21 +71,20 @@ impl BootloaderId {
     }
 }
 
-/// Read the m-bootloader identity in reserved SRAM. Returns `None` on a host
-/// or if the record is absent. A direct boot can leave stale RAM here.
+/// Read the m-bootloader identity saved at startup, before the application
+/// reuses the loader's RAM. Returns `None` on a host or for an invalid record.
+/// A direct boot can leave a stale record in RAM.
 #[must_use]
 pub fn bootloader() -> Option<BootloaderId> {
     #[cfg(fm1)]
     {
         unsafe extern "C" {
-            // The shim bounds reads to twelve aligned words in the loader image.
-            safe fn fm1_loader_word(index: u32) -> u32;
+            static fm1_loader_id: [u8; 48];
         }
-        let mut bytes = [0; 48];
-        for (word, i) in bytes.chunks_exact_mut(4).zip(0..12) {
-            word.copy_from_slice(&fm1_loader_word(i).to_le_bytes());
-        }
-        BootloaderId::parse(&bytes)
+        // SAFETY: crt0.S initializes all 48 bytes before entering Rust. The
+        // linker reserves this copy outside application buffers and stacks.
+        // Neither core writes it again, and every byte pattern is valid.
+        BootloaderId::parse(unsafe { &fm1_loader_id })
     }
     #[cfg(not(fm1))]
     None

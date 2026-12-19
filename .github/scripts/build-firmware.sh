@@ -33,12 +33,13 @@ if [[ $package == fm1 ]]; then
     # ordinary image's reset path and SRAM layout intact.
     probe_check=$(mktemp -d)
     trap 'rm -rf "$probe_check"' EXIT
-    cargo build --locked -p fm1 --example blink --features cpu1-probe \
+    cargo build --locked -p fm1 --example blink --example loader-identity --features cpu1-probe \
         --profile firmware --target "$PI32V2_TARGET" --target-dir target \
         -Zjson-target-spec -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
     cp target/pi32v2-none/firmware/examples/blink "$probe_check/blink.elf"
     ./fm1/scripts/host-tool.sh fm1 package --app-only "$probe_check/blink.elf"
     cmp "${FM1_OUT:-target/firmware}/blink.bin" "$probe_check/blink.bin"
+    ./fm1/scripts/host-tool.sh checks loader-identity target/pi32v2-none/firmware/examples/loader-identity
 fi
 
 if [[ $package == fm1-rticx ]]; then

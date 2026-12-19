@@ -52,8 +52,9 @@ sources and remaining uncertainties.
 
 `fm1::identity::chip_id()` reads the full WL82 register. For m-bootloader,
 compare `identity::bootloader()?.board` with `identity::FM1_BOARD` and use
-`version()` for the optional build string. A direct boot can leave a stale
-[identity record][loader-spec] in SRAM. Neither observation qualifies a unit
+`version()` for the optional build string. Startup saves the 48-byte
+[identity record][loader-spec] before the application reuses the loader's
+RAM. A direct boot can leave a stale record. Neither observation qualifies a unit
 for DMA. `identity::core_id()` reports the executing core. All three hardware
 queries return `None` on the host.
 
@@ -803,17 +804,21 @@ RTICX tasks and resource ceilings on the FM-1 continue to execute on CPU0.
 ### SRAM and stack watermarks
 
 `fm1.ld` gives an application one 496 KiB SRAM region,
-`0x01c00000..0x01c7c000`. The two CPU0 stacks take the top 16 KiB. The rest
-holds statics, in this order:
+`0x01c00000..0x01c7c000`. The two default CPU0 stacks take the top 16 KiB,
+leaving up to 480 KiB for the following sections in address order.
 
 | Section | Contents |
 | --- | --- |
-| `.fm1_uninit` | Storage the startup code neither copies nor clears. The Bluetooth driver keeps its 2.5 KiB of radio buffers here. |
+| `.fm1_radio` | The Bluetooth driver's baseband buffer and PLL table, first in SRAM when linked |
+| `.fm1_stage`, `.fm1_plugins`, `.fm1_app` | Uninitialized application storage with separate output names for existing linker scripts |
+| `.fm1_uninit` | Storage the startup code neither copies nor clears |
 | `.bss` | Zeroed statics |
 | `.data` | Initialized statics and the code that runs from SRAM, at `0x01c40000` or above |
+| `.cpu1_scratch` | CPU1 mailbox and probe stacks when linked |
+| `.fm1_loader_id` | 48 bytes when the application links `identity::bootloader()` |
 
-An ordinary `static` needs no attributes and can be as large as the space
-allows. For a large buffer that the firmware fills before reading, use
+An ordinary zero-initialized `static` needs no attributes. For a large
+buffer that the firmware fills before reading, use
 `#[unsafe(link_section = ".fm1_uninit")]` on dedicated `MaybeUninit`
 storage. Startup then doesn't spend time clearing it.
 
@@ -823,8 +828,9 @@ It must hand over by a reset, as `enter_download_mode()` does. Check the
 [m-bootloader memory map][loader-spec] for the target loader.
 
 A direct call on pi32v2 reaches 4 MiB. Code at the bottom of SRAM would be out
-of reach of code in flash, so `.data` starts at `0x01c40000` even when little
-lies below it.
+of reach of code in flash, so `.data` starts at `0x01c40000` or above.
+With the default stacks, `.data`, `.cpu1_scratch`, and `.fm1_loader_id`
+therefore share at most 224 KiB of the 480 KiB budget.
 
 Include `fm1-stack-watermark.x` after `fm1.ld` or `fm1-assets.ld` in the
 final application linker script to paint the stacks at startup. Include it

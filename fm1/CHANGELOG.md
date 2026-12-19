@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Give applications one 496 KiB SRAM region (`0x01c00000..0x01c7c000`) in
   place of 240 KiB by default and three optional areas of 80, 64 and 64 KiB.
-  Ordinary statics can use all of it. `.fm1_uninit` holds storage that
-  startup neither copies nor clears. `fm1-xip-ram.x` is no longer needed
+  The default stacks leave up to 480 KiB for statics. Startup neither
+  copies nor clears `.fm1_uninit`. `fm1-xip-ram.x` is no longer needed
   and stays as an empty script. Its section names still link, but no longer
   have fixed addresses.
 - Change the development Bluetooth radio API to take a `Scan` configuration
@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Save the m-bootloader identity before clearing RAM, align both ends of
+  the startup `.data` copy, and preserve the `.fm1_stage`, `.fm1_plugins`,
+  and `.fm1_app` output names for linker scripts that use `SIZEOF`.
+- Keep Bluetooth buffers first in SRAM regardless of the order in which
+  the linker sees application buffers in `.fm1_stage` and its subsections.
 - Read C#5 through G5 on the sweeps where PA6 stays an input. A missed
   switch reading during the velocity probe or an unfinished ADC conversion
   can no longer suppress a press in `TouchControls`.
