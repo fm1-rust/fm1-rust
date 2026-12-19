@@ -161,15 +161,7 @@ fn select_mode(mode: &core::sync::atomic::AtomicU8, desired: u8) -> bool {
 pub(super) type Result<T> = core::result::Result<T, super::RegisterTimeout>;
 
 pub(super) fn sync_rx() {
-    #[cfg(fm1)]
-    // SAFETY: the target shim executes SSYNC. Bus ownership and the device's
-    // write bounds are established separately before the CPU accesses SRAM.
-    unsafe {
-        unsafe extern "C" {
-            fn fm1_ssync();
-        }
-        fm1_ssync();
-    }
+    crate::registers::ssync();
 }
 
 pub(super) fn detach() {

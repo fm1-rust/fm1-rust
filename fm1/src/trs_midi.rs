@@ -12,6 +12,7 @@ use embedded_hal_nb::{nb, serial};
 
 #[cfg(feature = "midly")]
 mod events;
+mod hw;
 #[cfg(feature = "midly")]
 pub use events::{MidlyRx, midly};
 #[cfg(feature = "embedded-io")]
@@ -20,11 +21,18 @@ mod blocking;
 pub use blocking::Blocking;
 
 const CON: usize = 0x12100;
+const RX_START: usize = CON + 0x1c;
+const RX_END: usize = CON + 0x20;
 const RX_COUNT: usize = CON + 0x24;
+const HRXCNT: usize = CON + 0x28;
+const RX_PENDING: u32 = 1 << 14;
+const TIMEOUT_PENDING: u32 = 1 << 11;
+const RX_ON: u32 = 0x41;
+const LATCH: u32 = RX_ON | 0x80;
+const ACK: u32 = RX_ON | 0x1400;
 const RING: u32 = 1 << u8::BITS;
 const WATERMARK: u32 = 8;
 const READ_CHUNK: usize = 32;
-const RX_PENDING: u32 = 1 << 16; // Packed alongside HRXCNT by capture().
 static CLAIMED: AtomicBool = AtomicBool::new(false);
 
 /// A discontinuity in the incoming serial stream.
@@ -117,7 +125,7 @@ impl TrsMidiRx {
         write(RX_COUNT, WATERMARK);
         write(CON, 0x14c0); // RX DMA, reset count, clear RX and timeout flags.
         csync();
-        write(CON, 0x41); // Enable last, with UART interrupts masked.
+        write(CON, RX_ON); // Enable last, with UART interrupts masked.
         self.cursor = 0;
         self.available = 0;
         self.checked = Stamp::now();
@@ -125,9 +133,7 @@ impl TrsMidiRx {
 
     fn collect(&mut self) -> Result<(), RxError> {
         let before = Stamp::now();
-        let count = hw::capture();
-        let bytes = count & 0xffff;
-        let watermark = count & RX_PENDING != 0;
+        let (bytes, watermark) = hw::capture();
         let uncertain =
             watermark && (bytes < WATERMARK || self.checked.count_may_have_wrapped(&Stamp::now()));
         self.checked = before;
@@ -215,38 +221,5 @@ pub(crate) fn stop() {
     registers::csync();
 }
 
-#[cfg(fm1)]
-mod hw {
-    unsafe extern "C" {
-        safe fn fm1_trs_rx_set_ring();
-        safe fn fm1_trs_rx_capture() -> u32;
-        fn fm1_trs_rx_copy(start: u8, out: *mut u8, len: usize);
-    }
-    pub(super) fn set_ring() {
-        fm1_trs_rx_set_ring();
-    }
-    pub(super) fn capture() -> u32 {
-        fm1_trs_rx_capture()
-    }
-    pub(super) fn copy(start: u8, out: &mut [u8]) {
-        // SAFETY: the C shim issues one volatile byte load per ring slot and
-        // bounds every index to 0..256. DMA can only write that permanent,
-        // disjoint allocation. The output slice is exclusive for this call.
-        unsafe { fm1_trs_rx_copy(start, out.as_mut_ptr(), out.len()) }
-    }
-}
-
-#[cfg(all(not(fm1), not(test)))]
-mod hw {
-    // A host cannot acquire a Board.
-    pub(super) fn set_ring() {}
-    pub(super) fn capture() -> u32 {
-        0
-    }
-    pub(super) fn copy(_: u8, _: &mut [u8]) {}
-}
-
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-use tests as hw;

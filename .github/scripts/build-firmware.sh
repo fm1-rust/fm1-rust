@@ -28,6 +28,7 @@ for example in "$package"/examples/*.rs; do
 done
 
 if [[ $package == fm1 ]]; then
+    ./fm1/scripts/host-tool.sh checks cpu1-hold "${FM1_OUT:-target/firmware}/cpu1-probe.elf"
     ./.github/scripts/test-hub-install.sh "$FM1_FELUCCA_BSP" "${FM1_OUT:-target/firmware}/firmware-update"
     # Cargo features unify. Enabling the probe dependency must leave an
     # ordinary image's reset path and SRAM layout intact.

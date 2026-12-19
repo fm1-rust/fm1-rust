@@ -2,14 +2,14 @@ extern crate std;
 use self::std::{cell::RefCell, vec::Vec};
 use super::*;
 
-const RX_START: usize = CON + 0x1c;
-const RX_END: usize = CON + 0x20;
-
 struct Uart {
     ring: [u8; 256],
     write: u8,
     since: u32,
     timeout: bool,
+    clear_on_poll: bool,
+    latched: Option<u32>,
+    acknowledged: bool,
     during_copy: Vec<u8>,
 }
 impl Uart {
@@ -19,6 +19,9 @@ impl Uart {
             write: 0,
             since: 0,
             timeout: false,
+            clear_on_poll: false,
+            latched: None,
+            acknowledged: false,
             during_copy: Vec::new(),
         }
     }
@@ -32,40 +35,71 @@ impl Uart {
 }
 std::thread_local! { static UART: RefCell<Uart> = const { RefCell::new(Uart::new()) }; }
 
-pub(super) fn set_ring() {
-    // Programming RXSADR on every (re)arm resets the model's write cursor.
-    UART.with_borrow_mut(|u| *u = Uart::new());
-    registers::write(RX_START, 0x01c4_f000);
-    registers::write(RX_END, 0x01c4_f100);
+pub(super) fn address() -> u32 {
+    0x01c4_f000
 }
-pub(super) fn capture() -> u32 {
-    UART.with_borrow_mut(|u| {
-        let watermark = u.since >= WATERMARK;
-        if !watermark && !u.timeout {
-            return 0;
+pub(super) fn write(addr: usize, value: u32) {
+    UART.with_borrow_mut(|u| match (addr, value) {
+        // Programming RXSADR on every (re)arm resets the write cursor.
+        (RX_START, _) => *u = Uart::new(),
+        (RX_END, _) => {}
+        (CON, 0xc1) => {
+            assert!(u.timeout || u.since >= WATERMARK);
+            assert!(u.latched.replace(core::mem::take(&mut u.since)).is_none());
         }
-        u.timeout = false;
-        (core::mem::take(&mut u.since) & 0xffff) | if watermark { RX_PENDING } else { 0 }
+        (CON, 0x1441) => {
+            assert!(u.latched.is_some());
+            u.timeout = false;
+            u.acknowledged = true;
+        }
+        _ => unreachable!("unexpected UART write"),
+    });
+    registers::write(addr, value);
+}
+pub(super) fn read(addr: usize) -> u32 {
+    UART.with_borrow_mut(|u| match addr {
+        CON => {
+            let flags = (u32::from(u.since >= WATERMARK) << 14) | (u32::from(u.timeout) << 11);
+            if core::mem::take(&mut u.clear_on_poll) {
+                u.timeout = false;
+            }
+            0x41 | flags
+        }
+        HRXCNT => {
+            assert!(core::mem::take(&mut u.acknowledged));
+            u.latched.take().expect("count latched before ACK") | 0xffff_0000
+        }
+        _ => unreachable!("unexpected UART read"),
     })
 }
-pub(super) fn copy(start: u8, out: &mut [u8]) {
+pub(super) fn byte(cursor: u8) -> u8 {
     UART.with_borrow_mut(|u| {
-        let mut cursor = start;
-        for b in out {
-            *b = u.ring[usize::from(cursor)];
-            cursor = cursor.wrapping_add(1);
-            if !u.during_copy.is_empty() {
-                let incoming = core::mem::take(&mut u.during_copy);
-                u.push(&incoming);
-            }
+        let byte = u.ring[usize::from(cursor)];
+        if !u.during_copy.is_empty() {
+            let incoming = core::mem::take(&mut u.during_copy);
+            u.push(&incoming);
         }
-    });
+        byte
+    })
 }
 fn burst(bytes: &[u8]) {
     UART.with_borrow_mut(|u| {
         u.push(bytes);
         u.timeout = true;
     });
+}
+
+#[test]
+fn capture_rechecks_pending_and_masks_the_latched_count() {
+    hw::set_ring();
+    burst(&[1, 2]);
+    UART.with_borrow_mut(|u| u.clear_on_poll = true);
+    assert_eq!(hw::capture(), (0, false));
+    burst(&[3]);
+    assert_eq!(hw::capture(), (3, false));
+    UART.with_borrow_mut(|u| u.push(&[0; 8]));
+    assert_eq!(hw::capture(), (8, true));
+    assert_eq!(hw::capture(), (0, false));
 }
 
 #[test]

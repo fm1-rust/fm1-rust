@@ -15,6 +15,8 @@ pub mod bluetooth;
 mod cpu0;
 #[cfg(feature = "cpu1-probe")]
 pub mod cpu1;
+#[cfg(fm1)]
+mod cpu1_hold;
 pub use cpu0::Cpu0;
 pub mod display;
 mod gpio;

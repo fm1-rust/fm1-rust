@@ -30,9 +30,6 @@ const CHUNK: usize = SIZE as usize * 2 * 8;
 #[repr(C, align(4))]
 struct Staging([u8; CHUNK]);
 static mut DMA_BUFFER: Staging = Staging([0; CHUNK]);
-unsafe extern "C" {
-    fn fm1_spi1_dma(bytes: *const u8, len: u32);
-}
 
 /// SPI1 clock relative to the peripheral (LSB) clock inherited from the bootloader.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -116,6 +113,23 @@ impl Registers {
         #[cfg(not(fm1))]
         {
             self.con_addr().wrapping_add(4)
+        }
+    }
+
+    fn dma_addresses(&self) -> (usize, usize) {
+        #[cfg(fm1)]
+        {
+            (
+                self.spi.adr().as_ptr().addr(),
+                self.spi.cnt().as_ptr().addr(),
+            )
+        }
+        #[cfg(not(fm1))]
+        {
+            (
+                self.con_addr().wrapping_add(0x0c),
+                self.con_addr().wrapping_add(0x10),
+            )
         }
     }
 }
@@ -359,11 +373,22 @@ impl Spi1 {
         reason = "All callers pass 1..=CHUNK bytes."
     )]
     fn start_dma(&mut self, len: usize, interrupt: bool) {
-        debug_assert!((1..=CHUNK).contains(&len));
+        unsafe extern "C" {
+            fn fm1_dma_publish(bytes: *const u8, len: u32);
+        }
+        assert!((1..=CHUNK).contains(&len));
         self.begin(true, interrupt);
         self.pending_since = Some(cycles());
-        // SAFETY: DMA reads only initialized bytes from the transport's static SRAM.
-        unsafe { fm1_spi1_dma((&raw const DMA_BUFFER.0).cast(), len as u32) };
+
+        // Pass the strip through an opaque CSYNC call so the compiler
+        // makes its contents visible before writing the transfer count.
+        let (adr, cnt) = self.port.dma_addresses();
+        let bytes = (&raw const DMA_BUFFER).cast::<u8>();
+        // SAFETY: The first len bytes are initialized. The aligned strip is
+        // reserved permanently and only reused after confirmed completion.
+        unsafe { fm1_dma_publish(bytes, len as u32) };
+        write(adr, bus_address(bytes));
+        write(cnt, len as u32);
     }
 
     fn wait_dma(&mut self) -> Result<(), Error> {
