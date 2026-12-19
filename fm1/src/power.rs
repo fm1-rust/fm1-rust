@@ -225,6 +225,57 @@ fn read_p33(address: u8) -> Result<u8, Error> {
     transfer(READ, address, 0x5e)
 }
 
+/// Set the on-chip supplies up as the stock firmware does. The bootloader
+/// leaves the 1.3 V supply on its linear regulator and the core at lower
+/// voltages. The radio calibration then stops at a random step or reads flash
+/// wrong. On the FM-1 tested, the DC-DC converter alone prevented that and the
+/// higher voltages alone did not.
+///
+/// The order and values follow Felucca's `fm1_vdc14_raise`, `fm1_sysvdd_raise`
+/// and `fm1_power_stock`, which come from stock V15. Settings can survive a
+/// reset, so each step first checks or accepts that it's already done. Call
+/// again after an error.
+#[cfg(any(fm1, test))]
+pub(crate) fn set_up_supplies() -> Result<(), Error> {
+    const LDO13: u8 = 1 << 2;
+    const DCDC13: u8 = 1 << 3;
+    const CYCLES_PER_US: u32 = crate::time::Timers::CRYSTAL_HZ / 1_000_000;
+
+    // VDC14 to 1.60 V, then SYSVDD, which is regulated from it, to 1.38 V.
+    // Both go up one level per 100 us.
+    for (address, highest) in [(0x06, 7), (0x09, 15)] {
+        for _ in 0..highest {
+            let value = read_p33(address)?;
+            if value & highest == highest {
+                break;
+            }
+            // The level occupies the low bits and is below its maximum, so
+            // the increment can't carry into the other fields.
+            transfer(WRITE, address, value.wrapping_add(1))?;
+            crate::time::wait_cycles(100 * CYCLES_PER_US);
+        }
+    }
+
+    // Start the 1.3 V DC-DC converter beside the regulator, then stop the
+    // regulator. Allow 1 ms to settle after each step.
+    if read_p33(0x00)? & (LDO13 | DCDC13) != DCDC13 {
+        for (command, bits) in [(OR, LDO13), (OR, DCDC13), (AND, !LDO13)] {
+            transfer(command, 0x00, bits)?;
+            crate::time::wait_cycles(1000 * CYCLES_PER_US);
+        }
+    }
+    transfer(WRITE, 0x01, 0x20)?;
+    transfer(WRITE, 0x07, 0xa5)?; // DC-DC bias, duty and oscillator
+    transfer(WRITE, 0x08, 0x96)?; // DC-DC current sense, comparator and ramp
+    let drive = read_p33(0x05)? & 0xc0;
+    transfer(WRITE, 0x05, drive | 4)?; // VDDIOM 3.2 V
+    transfer(OR, 0x00, 1 << 7)?; // 250 kHz RC oscillator
+    transfer(AND, 0x16, 0xc0)?;
+    transfer(OR, 0x02, 1 << 6)?; // VDDOK_DIS
+    transfer(WRITE, 0x74, 0xc0)?; // 1.2 V radio regulator on automatic
+    Ok(())
+}
+
 #[cfg(any(fm1, test))]
 pub(crate) fn request_chip_reset() -> Result<u8, Error> {
     transfer(OR, PR_PWR, CHIP_RESET)

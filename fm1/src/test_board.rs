@@ -18,6 +18,8 @@ struct Chip {
     p33_output: Vec<u8>,
     p33_input: VecDeque<u8>,
     p33_stall_at: Option<usize>,
+    // When present, P33 commands act on these registers.
+    p33_regs: Option<BTreeMap<u8, u8>>,
     spi_done: bool,
     dma_stuck: bool,
     preempt_until_after_spi_timeout: bool,
@@ -117,6 +119,22 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             }
             if let Some(reply) = chip.p33_input.pop_front() {
                 chip.regs.insert(0x13e0c, u32::from(reply));
+            }
+            if let Some(p33) = &mut chip.p33_regs
+                && let ([.., command, address, data], 0) =
+                    (&chip.p33_output[..], chip.p33_output.len() % 3)
+            {
+                let reg = p33.entry(*address).or_default();
+                match command {
+                    0x80 => {}
+                    0x00 => *reg = *data,
+                    0x20 => *reg |= data,
+                    _ => {
+                        assert_eq!(*command, 0x40, "unknown P33 command");
+                        *reg &= data;
+                    }
+                }
+                chip.regs.insert(0x13e0c, u32::from(*reg));
             }
         }
         if addr == PA + OUT {
@@ -237,6 +255,83 @@ fn p33_reads_only_status_registers_and_releases_the_bridge_after_timeout() {
     assert!(power.supply_status().is_ok());
     drop(power);
     assert!(board.take_power().is_some());
+}
+
+#[test]
+fn supplies_reach_the_stock_levels_and_recover_from_a_failed_transfer() {
+    use crate::power::Error;
+    let _lock = POWER.lock().expect("P33 fixture");
+    let _board = Board::init();
+    // The values m-bootloader left on an FM-1, and those of the stock V15.
+    let boot = BTreeMap::from([
+        (0x00, 0x77),
+        (0x01, 0x60),
+        (0x02, 0x18),
+        (0x05, 0x47),
+        (0x06, 0x03),
+        (0x09, 0x0b),
+        (0x16, 0x00),
+    ]);
+    let stock = BTreeMap::from([
+        (0x00, 0xfb),
+        (0x01, 0x20),
+        (0x02, 0x58),
+        (0x05, 0x44),
+        (0x06, 0x07),
+        (0x07, 0xa5),
+        (0x08, 0x96),
+        (0x09, 0x0f),
+        (0x16, 0x00),
+        (0x74, 0xc0),
+    ]);
+    let start = |stall_at| {
+        CHIP.with_borrow_mut(|chip| {
+            chip.p33_output.clear();
+            chip.p33_input.clear();
+            chip.p33_stall_at = stall_at;
+            chip.p33_regs = Some(boot.clone());
+        });
+    };
+    let regs = || CHIP.with_borrow(|chip| chip.p33_regs.clone().expect("P33 registers"));
+    let sent = || CHIP.with_borrow(|chip| chip.p33_output.clone());
+    let writes = |address| {
+        sent()
+            .chunks(3)
+            .filter(|c| c[0] != 0x80 && c[1] == address)
+            .map(|c| (c[0], c[2]))
+            .collect::<Vec<_>>()
+    };
+
+    start(None);
+    power::set_up_supplies().expect("P33");
+    assert_eq!(regs(), stock);
+    let count = sent().len();
+    // One level at a time, and the converter starts before the regulator stops.
+    assert_eq!(writes(0x06), [(0, 4), (0, 5), (0, 6), (0, 7)]);
+    assert_eq!(writes(0x09), [(0, 12), (0, 13), (0, 14), (0, 15)]);
+    assert_eq!(
+        writes(0x00),
+        [(0x20, 4), (0x20, 8), (0x40, !4), (0x20, 0x80)]
+    );
+
+    // Lose each byte in turn. The next attempt must finish the job.
+    for byte in 1..=count {
+        start(Some(byte));
+        assert_eq!(power::set_up_supplies(), Err(Error::Timeout));
+        CHIP.with_borrow_mut(|chip| {
+            chip.p33_output.clear();
+            chip.p33_stall_at = None;
+        });
+        power::set_up_supplies().expect("second attempt");
+        assert_eq!(regs(), stock);
+    }
+
+    // With the supplies already up, neither the levels nor the regulator move.
+    CHIP.with_borrow_mut(|chip| chip.p33_output.clear());
+    power::set_up_supplies().expect("settled");
+    assert_eq!(regs(), stock);
+    assert_eq!((writes(0x06), writes(0x09)), (Vec::new(), Vec::new()));
+    assert_eq!(writes(0x00), [(0x20, 0x80)]);
 }
 
 #[test]

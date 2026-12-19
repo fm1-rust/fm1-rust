@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `.fm1_app` output names for linker scripts that use `SIZEOF`.
 - Keep Bluetooth buffers first in SRAM regardless of the order in which
   the linker sees application buffers in `.fm1_stage` and its subsections.
+- Set the core supplies up as the stock firmware does at board startup.
+  With the bootloader's settings the Bluetooth calibration could freeze
+  the FM-1, or fail after reading its code and tables wrong from flash.
 - Read C#5 through G5 on the sweeps where PA6 stays an input. A missed
   switch reading during the velocity probe or an unfinished ADC conversion
   can no longer suppress a press in `TouchControls`.
