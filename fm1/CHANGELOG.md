@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Report the successful P33 supply setup attempt or the final bridge
+  error in `Board::supply_setup`. Board startup still returns after three
+  failed attempts.
 - Allow `Cpu0` to transfer the Bluetooth foreground handle from startup
   to an interrupt task while the radio handlers remain bound to CPU0.
 - Expose `time::ns_to_cycles` so blocking and async drivers can share
@@ -43,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Allow voltage and regulator steps to settle before retrying a timed-out
+  P33 write that may already have taken effect.
+- Reject invalid WL82 trim lists before the affected write. Report the
+  bad instruction through the radio program's existing error path.
 - Save the m-bootloader identity before clearing RAM, align both ends of
   the startup `.data` copy, and preserve the `.fm1_stage`, `.fm1_plugins`,
   and `.fm1_app` output names for linker scripts that use `SIZEOF`.

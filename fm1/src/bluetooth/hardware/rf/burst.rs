@@ -37,7 +37,7 @@ fn prepare<'a>(
                     return None;
                 }
                 let (&bytes, tail) = rest.split_first_chunk()?;
-                let value = fields.apply(trims, u32::from_le_bytes(bytes), false);
+                let value = fields.apply(trims, u32::from_le_bytes(bytes), false)?;
                 *writes.get_mut(count)? = Write { address, value };
                 count += 1;
                 fields = Fields::default();
@@ -55,7 +55,9 @@ pub(super) fn run<'a>(bus: &mut Bus<'_>, trims: &Trims, code: &'a [u8]) -> &'a [
     let Some((tail, count, trimmed)) = prepare(code, trims, &mut writes) else {
         return code;
     };
-    let batch = &writes[..count];
+    let Some(batch) = writes.get(..count) else {
+        return code;
+    };
     bus.trace.operation(bus.stats.ops.wrapping_add(1));
 
     // Keep the call indirect so the compiler cannot move any of the loop
@@ -109,4 +111,28 @@ fn require_a_complete_section_before_writing() {
     assert!(prepare(&[0; 5], &trims, &mut writes).is_none());
     assert!(prepare(&[1; 10], &trims, &mut writes).is_none());
     assert!(prepare(&[0x8b, 0, 0, 0x90], &trims, &mut writes).is_none());
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    // Prove the bounds on the exact V15 fragment that the interpreter
+    // sends to SRAM. Also pin its boundaries so an update cannot skip it.
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn rf_section_five() {
+        use super::super::super::tables::ble_rf_prog;
+        let mut writes = [Write::default(); 32];
+        assert_eq!(&ble_rf_prog[2162..2164], &[0x90, 5]);
+        let (tail, count, trimmed) =
+            prepare(&ble_rf_prog[2164..], &super::super::TRIMS, &mut writes)
+                .expect("complete V15 section five");
+        assert_eq!(tail.len(), ble_rf_prog.len() - 2259);
+        assert_eq!(tail.first_chunk::<2>(), Some(&[0x90, 6]));
+        assert_eq!((count, trimmed), (16, 5));
+        for write in &writes[..count] {
+            assert_eq!(write.address & 3, 0);
+        }
+    }
 }

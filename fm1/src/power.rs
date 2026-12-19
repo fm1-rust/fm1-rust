@@ -107,6 +107,22 @@ impl Drop for Power {
     }
 }
 
+/// Outcome of the P33 supply sequence at [board startup](Board::supply_setup).
+/// This records bridge transactions. Actual rail voltages remain unmeasured.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SupplySetup {
+    /// No setup was attempted on the host.
+    Unavailable,
+    /// All transactions completed on the indicated attempt.
+    Complete {
+        /// One on first success, up to three after retries.
+        attempts: u8,
+    },
+    /// All three attempts failed. This is the final bridge error.
+    /// Earlier writes may have taken effect. Board startup continues.
+    Failed(Error),
+}
+
 /// Three independent hardware indications, sampled in sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SupplyStatus {
@@ -225,6 +241,18 @@ fn read_p33(address: u8) -> Result<u8, Error> {
     transfer(READ, address, 0x5e)
 }
 
+#[cfg(any(fm1, test, kani))]
+pub(crate) fn setup_with_retries(mut setup: impl FnMut() -> Result<(), Error>) -> SupplySetup {
+    let mut attempts = 1u8;
+    loop {
+        match setup() {
+            Ok(()) => return SupplySetup::Complete { attempts },
+            Err(error) if attempts == 3 => return SupplySetup::Failed(error),
+            Err(_) => attempts = attempts.saturating_add(1),
+        }
+    }
+}
+
 /// Set the on-chip supplies up as the stock firmware does. The bootloader
 /// leaves the 1.3 V supply on its linear regulator and the core at lower
 /// voltages. The radio calibration then stops at a random step or reads flash
@@ -251,8 +279,11 @@ pub(crate) fn set_up_supplies() -> Result<(), Error> {
             }
             // The level occupies the low bits and is below its maximum, so
             // the increment can't carry into the other fields.
-            transfer(WRITE, address, value.wrapping_add(1))?;
+            // The write may take effect even if its final byte times out.
+            // Allow the step to settle before the caller can retry.
+            let result = transfer(WRITE, address, value.wrapping_add(1));
             crate::time::wait_cycles(100 * CYCLES_PER_US);
+            result?;
         }
     }
 
@@ -260,8 +291,10 @@ pub(crate) fn set_up_supplies() -> Result<(), Error> {
     // regulator. Allow 1 ms to settle after each step.
     if read_p33(0x00)? & (LDO13 | DCDC13) != DCDC13 {
         for (command, bits) in [(OR, LDO13), (OR, DCDC13), (AND, !LDO13)] {
-            transfer(command, 0x00, bits)?;
+            // As above, a timeout can leave the new setting in effect.
+            let result = transfer(command, 0x00, bits);
             crate::time::wait_cycles(1000 * CYCLES_PER_US);
+            result?;
         }
     }
     transfer(WRITE, 0x01, 0x20)?;
@@ -301,4 +334,30 @@ fn transfer(command: u8, address: u8, data: u8) -> Result<u8, Error> {
     let value = registers::read(DAT).to_le_bytes()[0];
     registers::write(CON, idle);
     Ok(value)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(4)]
+fn supply_retry_outcome() {
+    // Each attempt can complete, encounter a busy bridge, or time out.
+    // Only the attempt results are modeled. The host tests exercise P33.
+    let outcomes = kani::any::<[u8; 3]>().map(|code| match code {
+        0 => Ok(()),
+        1 => Err(Error::Busy),
+        _ => Err(Error::Timeout),
+    });
+    let mut calls = 0;
+    let actual = setup_with_retries(|| {
+        let outcome = outcomes[calls];
+        calls += 1;
+        outcome
+    });
+    let expected = match outcomes {
+        [Ok(()), _, _] => (1, SupplySetup::Complete { attempts: 1 }),
+        [_, Ok(()), _] => (2, SupplySetup::Complete { attempts: 2 }),
+        [_, _, Ok(())] => (3, SupplySetup::Complete { attempts: 3 }),
+        [_, _, Err(error)] => (3, SupplySetup::Failed(error)),
+    };
+    assert_eq!((calls, actual), expected);
 }

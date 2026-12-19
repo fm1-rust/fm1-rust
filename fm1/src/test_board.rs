@@ -20,6 +20,8 @@ struct Chip {
     p33_frame_start: usize,
     p33_stall_at: Option<usize>,
     p33_stall_from: Option<usize>,
+    // TIMER4 count at the last supply step and its settling time in cycles.
+    p33_settle: Option<(u32, u32)>,
     // When present, P33 commands act on these registers.
     p33_regs: Option<BTreeMap<u8, u8>>,
     spi_done: bool,
@@ -86,7 +88,10 @@ pub(crate) fn read(addr: usize) -> u32 {
                 // A higher-priority interrupt prevents the CPU from resuming for 51 ms.
                 chip.ticks = chip.ticks.wrapping_add(51 * 24_000);
             }
-            chip.ticks = chip.ticks.wrapping_add(24_000);
+            // Resolve the 100 us ramp steps in the supply model. Other
+            // fixtures use a millisecond per TIMER4 sample.
+            let step = if chip.p33_regs.is_some() { 240 } else { 24_000 };
+            chip.ticks = chip.ticks.wrapping_add(step);
             // Complete an outstanding SIE read while a millisecond elapses in an ISR.
             if chip.regs.get(&0x11804).is_some_and(|v| v & 0x4000 != 0)
                 && let Some(value) = chip.usb_reply.take()
@@ -112,6 +117,13 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             value &= !(1 << 17);
         }
         if addr == 0x13e08 && value & 0x11 == 1 {
+            if let Some((start, minimum)) = chip.p33_settle.take() {
+                let elapsed = chip.ticks.wrapping_sub(start);
+                assert!(
+                    elapsed >= minimum,
+                    "P33 supply step settled for {elapsed} cycles, expected at least {minimum}"
+                );
+            }
             // A retry selects P33 again, even after an incomplete command.
             chip.p33_frame_start = chip.p33_output.len();
         }
@@ -137,6 +149,13 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 if *address == 0x06 {
                     assert_eq!(chip.regs.get(&0x10800), Some(&0x4009), "TIMER4 not running");
                 }
+                // Model a write taking effect even if the last byte times
+                // out. A new attempt still has to respect that step's delay.
+                chip.p33_settle = match (*command, *address, *data) {
+                    (0, 0x06 | 0x09, _) => Some((chip.ticks, 2_400)),
+                    (0x20, 0, 4 | 8) | (0x40, 0, 0xfb) => Some((chip.ticks, 24_000)),
+                    _ => None,
+                };
                 let reg = p33.entry(*address).or_default();
                 match command {
                     0x80 => {}
@@ -303,8 +322,8 @@ fn configured_supplies() -> BTreeMap<u8, u8> {
 fn board_startup_configures_supplies_and_retries_an_interrupted_ramp() {
     // Call the same startup path that hands out the radio. A direct call
     // to set_up_supplies would miss a board that skipped this step (#222).
-    // Byte seven starts the next read after one voltage step.
-    for stall_at in [None, Some(7)] {
+    // Byte six completes the first write. Byte seven starts the next read.
+    for (stall_at, attempts) in [(None, 1), (Some(6), 2), (Some(7), 2)] {
         CHIP.with_borrow_mut(|chip| {
             *chip = Chip {
                 p33_regs: Some(boot_supplies()),
@@ -312,7 +331,11 @@ fn board_startup_configures_supplies_and_retries_an_interrupted_ramp() {
                 ..Chip::default()
             };
         });
-        let _board = Board::init();
+        let board = Board::init();
+        assert_eq!(
+            board.supply_setup,
+            power::SupplySetup::Complete { attempts }
+        );
         CHIP.with_borrow(|chip| {
             assert_eq!(
                 chip.p33_regs,
@@ -329,7 +352,11 @@ fn board_startup_limits_retries_and_resumes_the_ramp_after_reset() {
         chip.p33_regs = Some(boot_supplies());
         chip.p33_stall_from = Some(7);
     });
-    let _board = Board::init();
+    let board = Board::init();
+    assert_eq!(
+        board.supply_setup,
+        power::SupplySetup::Failed(power::Error::Timeout)
+    );
     CHIP.with_borrow_mut(|chip| {
         // The first increment took effect. The next read and both retries
         // timed out on their first byte. The bridge must be deselected.
@@ -342,8 +369,28 @@ fn board_startup_limits_retries_and_resumes_the_ramp_after_reset() {
             ..Chip::default()
         };
     });
-    let _board = Board::init();
+    let board = Board::init();
+    assert_eq!(
+        board.supply_setup,
+        power::SupplySetup::Complete { attempts: 1 }
+    );
     CHIP.with_borrow(|chip| assert_eq!(chip.p33_regs, Some(configured_supplies())));
+}
+
+#[test]
+fn board_startup_reports_a_busy_bridge_without_disturbing_it() {
+    const CON: usize = 0x13e08;
+    for occupied in [1, 2] {
+        write(CON, occupied);
+        let board = Board::init();
+        assert_eq!(read(CON), occupied);
+        write(CON, 0);
+        assert_eq!(
+            board.supply_setup,
+            power::SupplySetup::Failed(power::Error::Busy)
+        );
+        CHIP.with_borrow(|chip| assert!(chip.p33_output.is_empty()));
+    }
 }
 
 #[test]
@@ -355,7 +402,11 @@ fn board_startup_finishes_a_regulator_switch_interrupted_by_reset() {
     retained.insert(0x09, 15);
     retained.insert(0x00, 0x77 | (1 << 3));
     CHIP.with_borrow_mut(|chip| chip.p33_regs = Some(retained));
-    let _board = Board::init();
+    let board = Board::init();
+    assert_eq!(
+        board.supply_setup,
+        power::SupplySetup::Complete { attempts: 1 }
+    );
     CHIP.with_borrow(|chip| assert_eq!(chip.p33_regs, Some(configured_supplies())));
 }
 

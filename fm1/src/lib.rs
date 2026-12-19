@@ -61,6 +61,9 @@ impl Token {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Board {
+    /// Outcome of the boot-time P33 supply sequence. Reading it requires no
+    /// bridge access, even after moving a peripheral out of the board.
+    pub supply_setup: power::SupplySetup,
     /// ALNK0 stereo output. Acquiring the board leaves the codec idle.
     #[cfg(feature = "audio")]
     pub audio: audio::AudioPort,
@@ -133,12 +136,14 @@ impl Board {
             #[cfg(fm1)]
             peripherals.timer5,
         );
-        // The delays need TIMER4. Nothing loads the supplies yet, and no
-        // interrupt can use P33. If all attempts fail, startup continues
-        // with any writes already applied.
+        // TIMER4 now provides the settling delays. Keep the last error
+        // available to applications even if P33 remains inaccessible.
         #[cfg(any(fm1, test))]
-        let _ = (0..3).any(|_| power::set_up_supplies().is_ok());
+        let supply_setup = power::setup_with_retries(power::set_up_supplies);
+        #[cfg(not(any(fm1, test)))]
+        let supply_setup = power::SupplySetup::Unavailable;
         Self {
+            supply_setup,
             #[cfg(feature = "audio")]
             audio: audio::AudioPort(pc.audio),
             #[cfg(feature = "bluetooth")]
