@@ -7,7 +7,7 @@ use elf::abi;
 use fm1_core::Cpu;
 
 pub fn image(elf: &Elf<'_>) -> Result<()> {
-    let ram = 0x01c4_0000..0x01c7_c000;
+    let ram = 0x01c0_0000..0x01c7_c000;
     let copied = symbol(elf, "__fm1_storage_ram_start")?..symbol(elf, "__fm1_storage_ram_end")?;
     let data = symbol(elf, "__data_start")?..symbol(elf, "__data_end")?;
     assert!(

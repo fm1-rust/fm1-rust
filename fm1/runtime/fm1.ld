@@ -1,15 +1,17 @@
 /* SPDX-FileCopyrightText: 2026 Julius Vitkauskas */
 /* SPDX-License-Identifier: MIT-0 */
-/* An FM-1 application: code in the flash window from 0x02000120 (where m-bootloader calls it), data and stacks
-   in RAM from 0x01C40000, clear of the bootloader's (0x01C02000..0x01C0A800), the download-mode plug-in slots
-   (0x01C20000..0x01C30000) and the retained area (0x01C7C000..). */
+/* An FM-1 application: code in the flash window from 0x02000120 (where the bootloader calls it), data and stacks
+   in one SRAM region below the retained area (0x01C7C000..). The region covers the RAM of the bootloader
+   (0x01C02000..0x01C0A800), the update stage and the download plug-ins. None of them is live while an application
+   runs from flash: the CRT leaves the bootloader's stacks at once, the entry never returns, and an application
+   hands over by a reset. */
 ENTRY(__fm1_image_entry)
 EXTERN(_start)
 MEMORY {
   /* fm1-assets.ld opts into the larger combined application and assets area. */
   flash (rx) : ORIGIN = 0x02000120,
                LENGTH = DEFINED(__fm1_assets_xip_end) ? __fm1_assets_xip_end - 0x02000120 : 0x8EEE0
-  ram (rwx) : ORIGIN = 0x01C40000, LENGTH = 0x3C000
+  ram (rwx) : ORIGIN = 0x01C00000, LENGTH = 0x7C000
 }
 SECTIONS {
   /* Only the CPU1 probe images pull the early hold routine from the archive. */
@@ -25,7 +27,17 @@ SECTIONS {
   __fm1_image_entry = DEFINED(fm1_cpu1_probe_reset) ? ADDR(.entry) : _start;
   .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > flash
   .fm1_product_id : { KEEP(*(.fm1_product_id)) } > flash
-  .data : ALIGN(4) {
+  /* Storage the CRT neither copies nor clears. The radio's buffers (.fm1_stage) stay first, at the bottom of SRAM. */
+  .fm1_uninit (NOLOAD) : ALIGN(32) {
+    *(.fm1_stage .fm1_stage.*)
+    *(.fm1_uninit .fm1_uninit.* .fm1_plugins .fm1_plugins.* .fm1_app .fm1_app.*)
+    . = ALIGN(4);
+  } > ram
+  .bss (NOLOAD) : ALIGN(4) { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > ram
+  /* .data holds the code that runs from SRAM. A direct call reaches 4 MiB, so from 0x01C00000 it could not be
+     called from flash, nor call back. Keep it at 0x01C40000 or above. This wastes nothing: statics that need more
+     than the 256 KiB below push it up. */
+  .data MAX(__bss_end, 0x01C40000) : {
     __data_start = .;
     *(.cpu1.text*)
     __fm1_storage_ram_start = .;
@@ -36,7 +48,6 @@ SECTIONS {
     __data_end = .;
   } > ram AT> flash
   __data_load = LOADADDR(.data);
-  .bss (NOLOAD) : ALIGN(4) { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > ram
   .cpu1_scratch (NOLOAD) : { *(.cpu1.scratch) } > ram
   __fm1_statics_end = .;
   __sstack_top = ORIGIN(ram) + LENGTH(ram) - 0x2000;
@@ -45,10 +56,6 @@ SECTIONS {
 /* Reserve 8 KiB each for the supervisor and application stacks. */
 ASSERT(__fm1_statics_end <= __sstack_top - 0x2000, "FM-1 statics overlap reserved stacks")
 ASSERT(__fm1_image_entry == ORIGIN(flash), "FM-1 reset entry must be first in flash")
-ASSERT((SIZEOF(.fm1_stage) == 0 || ADDR(.fm1_stage) < ORIGIN(ram)) &&
-       (SIZEOF(.fm1_plugins) == 0 || ADDR(.fm1_plugins) < ORIGIN(ram)) &&
-       (SIZEOF(.fm1_app) == 0 || ADDR(.fm1_app) < ORIGIN(ram)),
-       "include fm1-xip-ram.x to place extra SRAM sections")
 
 /* fm1-stack-watermark.x can insert stack painting before stack setup. */
 PROVIDE(__fm1_after_entry = fm1_crt_start);

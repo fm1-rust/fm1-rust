@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Give applications one 496 KiB SRAM region (`0x01c00000..0x01c7c000`) in
+  place of 240 KiB by default and three optional areas of 80, 64 and 64 KiB.
+  Ordinary statics can use all of it. `.fm1_uninit` holds storage that
+  startup neither copies nor clears. `fm1-xip-ram.x` is no longer needed
+  and stays as an empty script. Its section names still link, but no longer
+  have fixed addresses.
 - Change the development Bluetooth radio API to take a `Scan` configuration
   and complete advertising slices. `Handler::transmit` returns the packet
   slice or `None` when there is nothing to send.
