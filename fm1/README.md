@@ -319,6 +319,12 @@ cycling USB produced no visible change. A separate board-level charger can
 operate independently of P33. A busy or timed-out P33 read returns an error.
 Sampling supply status only reads the power-management registers.
 
+The bootloader leaves the AC791N's core supplies lower than the stock firmware
+runs them, and the 1.3 V supply on its linear regulator. Board startup applies
+the stock setup before handing out `Board`: VDC14 at 1.60 V, SYSVDD at 1.38 V,
+and the 1.3 V supply on the DC-DC converter. This takes about 4 ms. On the FM-1
+tested, Bluetooth calibration crashed while the regulator carried that supply.
+
 Build `./fm1/scripts/build-example.sh rticx-battery` for the LCD diagnostic.
 It shows **BATTERY OK** or **LOW BATTERY** above the live ADC value. Hold HOME
 to preview the warning, then release it to see the live status again. A real
@@ -327,6 +333,7 @@ flags, MASTER and the lowest F key. Press PLAY to enter download mode.
 
 [FM-1 battery divider](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/boards/fm1/fm1_adc.h) ·
 [fm1-base gauge thresholds](https://github.com/charlesvestal/fm1-base/blob/8820d6f4909e6fcd1f5d068f32598af077c27cf4/device/plat_fm1.c#L45-L63) ·
+[Stock supply setup](https://github.com/hugelton/felucca-bsp/blob/a449b48788b52ed19b693f3d5a21bcd050fc0efe/chip/fm1_sys.h#L85-L154) ·
 [P33 read protocol](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/chip/fm1_sys.h) ·
 [AC79 SDK charger flags](https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK/blob/d179b4484759423312073f5fbb232501aa491047/include_lib/driver/cpu/wl82/asm/p33.h#L664-L700) ·
 [fm1-base charging indication](https://github.com/charlesvestal/fm1-base/blob/8820d6f4909e6fcd1f5d068f32598af077c27cf4/device/plat_fm1.c#L64-L75)
