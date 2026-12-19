@@ -1,0 +1,374 @@
+use super::{std::vec, *};
+use core::{
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
+use display::{
+    Display, SpiClock,
+    sd::{Clock, Error, ReadError, SdSpi},
+};
+use embassy_sync::{blocking_mutex::raw::NoopRawMutex, mutex::Mutex};
+use embedded_hal_async::{
+    delay::DelayNs,
+    spi::{Operation, SpiDevice},
+};
+
+const CON: usize = 0x11d00;
+const BAUD: usize = 0x11d04;
+const RECEIVE: u32 = 1 << 12;
+const CS: u32 = 1 << 7;
+const DC: u32 = 1 << 8;
+const CLOCK: u32 = 1 << 9;
+
+/// What the card's side of the bus has seen, and what it answers.
+#[derive(Default)]
+pub(super) struct Card {
+    selected: Vec<u8>,
+    deselected: Vec<u8>,
+    answers: VecDeque<u8>,
+    last_sent: u8,
+    bauds: Vec<u32>,
+}
+
+impl Chip {
+    /// SPI1 has separate data lines only while it talks to the card.
+    pub(super) fn card_session(&self) -> bool {
+        self.regs.get(&CON).is_some_and(|con| con & 8 != 0)
+    }
+
+    fn clock_card(&mut self, out: u8) -> u8 {
+        let port = |offset| {
+            self.regs
+                .get(&PC.wrapping_add(offset))
+                .copied()
+                .unwrap_or_default()
+        };
+        assert_ne!(port(DIR) & DC, 0, "D/C drives against the card");
+        assert_ne!(port(DIE) & port(PU) & DC, 0, "card output is not readable");
+        assert_ne!(port(HD) & CLOCK, 0);
+        let selected = port(OUT) & CS != 0;
+        self.card.bauds.push(self.regs[&BAUD]);
+        if selected {
+            self.card.selected.push(out);
+            self.card.answers.pop_front().unwrap_or(0xff)
+        } else {
+            self.card.deselected.push(out);
+            0xff
+        }
+    }
+
+    pub(super) fn card_byte(&mut self, value: u32) -> u32 {
+        assert_eq!(self.regs[&CON] & RECEIVE, 0);
+        let out = u8::try_from(value).expect("8-bit SPI word");
+        self.card.last_sent = out;
+        self.clock_card(out).into()
+    }
+
+    pub(super) fn card_dma(&mut self, ptr: *const u8, len: usize) {
+        assert!(ptr.addr().is_multiple_of(4) && len.is_multiple_of(4));
+        for i in 0..len {
+            let at = ptr.wrapping_add(i).cast_mut();
+            if self.regs[&CON] & RECEIVE != 0 {
+                // SPI1 repeats the last byte sent by the CPU while DMA receives.
+                let word = self.clock_card(self.card.last_sent);
+                // SAFETY: the driver lends its static strip to this transfer.
+                unsafe { at.write(word) };
+            } else {
+                // SAFETY: as above, and the driver initialized these bytes.
+                let word = unsafe { at.read() };
+                self.clock_card(word);
+            }
+        }
+    }
+}
+
+/// Time passes whenever the fixture's TIMER4 is read.
+#[derive(Clone, Copy)]
+struct NoDelay;
+impl DelayNs for NoDelay {
+    async fn delay_ns(&mut self, _: u32) {}
+}
+
+/// Never fires, so only the transfer itself can finish a wait.
+struct Forever;
+impl DelayNs for Forever {
+    async fn delay_ns(&mut self, _: u32) {
+        core::future::pending().await
+    }
+}
+
+fn poll_once<T>(future: impl Future<Output = T>) -> Poll<T> {
+    pin!(future).poll(&mut Context::from_waker(Waker::noop()))
+}
+
+fn ready<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(future);
+    for _ in 0..10_000 {
+        if let Poll::Ready(value) = future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            return value;
+        }
+    }
+    unreachable!("transaction never finished");
+}
+
+type Lcd = Mutex<NoopRawMutex, Display>;
+
+fn lcd() -> Lcd {
+    let lcd = display_port()
+        .init_with_clock(SpiClock::Div1)
+        .expect("working SPI");
+    CHIP.with_borrow_mut(|chip| {
+        chip.card = Card::default();
+        chip.transfers.clear();
+    });
+    Mutex::new(lcd)
+}
+
+fn card<T>(f: impl FnOnce(&mut Card) -> T) -> T {
+    CHIP.with_borrow_mut(|chip| f(&mut chip.card))
+}
+
+/// The panel has SPI1 back, deselected, with D/C at the card's idle level.
+fn assert_panel_owns_the_bus() {
+    assert_eq!(read(CON) & 0x3fff, 0x0021);
+    assert_eq!(read(BAUD), SpiClock::Div1 as u32);
+    assert_eq!(read(PC + OUT) & (CS | DC), CS | DC);
+    assert_eq!(read(PC + DIR) & (CS | DC), 0);
+    assert_eq!(read(PC + HD) & CLOCK, 0);
+}
+
+#[test]
+fn startup_resets_the_card_before_the_panel_is_addressed() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    // Answer the second CMD0.
+    let silence = core::iter::repeat_n(0xff, 16 + 7);
+    card(|card| card.answers = silence.chain([0x01]).collect());
+    drop(display_port().init().expect("working SPI"));
+    card(|card| {
+        // 74 clocks while deselected, and one byte on release.
+        assert_eq!(card.deselected, [0xff; 11]);
+        let cmd0 = [0x40, 0, 0, 0, 0, 0x95];
+        assert_eq!(card.selected[..6], cmd0);
+        assert_eq!(card.selected[16..22], cmd0);
+        assert_eq!(card.selected.len(), 24);
+        assert!(card.bauds.iter().all(|baud| *baud == 164));
+    });
+    CHIP.with_borrow(|chip| {
+        // The NOP precedes the session. The panel's own reset follows it.
+        assert_eq!(chip.transfers[..2], [(false, vec![0]), (false, vec![1])]);
+    });
+}
+
+#[test]
+fn a_card_sees_only_idle_bytes_while_dma_receives() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    let lcd = lcd();
+    let mut spi = SdSpi::new(&lcd, NoDelay);
+    spi.set_clock(Clock::DATA[3]);
+    let command = [0x51, 0, 0, 0x20, 0, 0x59];
+    // Cross the DMA chunk size and end off a word boundary.
+    let answer: Vec<u8> = (0..1031_u32).map(|i| i.to_le_bytes()[0] ^ 0x5a).collect();
+    card(|card| {
+        card.answers = core::iter::repeat_n(0xff, command.len())
+            .chain(answer.iter().copied())
+            .collect();
+    });
+    let mut received = vec![0xff; answer.len()];
+    ready(spi.transaction(&mut [
+        Operation::Write(&command),
+        Operation::TransferInPlace(&mut received),
+    ]))
+    .expect("transaction");
+    assert_eq!(received, answer);
+    card(|card| {
+        assert_eq!(card.selected[..6], command);
+        assert_eq!(card.selected.len(), 6 + answer.len());
+        assert!(card.selected[6..].iter().all(|word| *word == 0xff));
+        assert_eq!(card.deselected, [0xff]);
+        assert!(card.bauds.iter().all(|baud| *baud == 5));
+    });
+    // The panel saw one NOP and no pixels.
+    CHIP.with_borrow(|chip| assert_eq!(chip.transfers, [(false, vec![0])]));
+    assert_panel_owns_the_bus();
+}
+
+#[test]
+fn a_block_may_start_late_while_the_card_stays_selected() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    let lcd = lcd();
+    let mut spi = SdSpi::new(&lcd, NoDelay);
+    spi.set_clock(Clock::DATA[4]);
+    let command = [0x51, 0, 0, 0x20, 0, 0x59];
+    let data: Vec<u8> = (0..512_u32).map(|i| i.to_le_bytes()[0] ^ 0xa5).collect();
+    // Every position in a chunk, and far beyond one.
+    for idle in (0..66).chain([2_000]) {
+        card(|card| {
+            card.selected.clear();
+            card.deselected.clear();
+            card.answers = core::iter::repeat_n(0xff, command.len() + 1)
+                .chain([0])
+                .chain(core::iter::repeat_n(0xff, idle))
+                .chain([0xfe])
+                .chain(data.iter().copied())
+                .chain([0x12, 0x34])
+                .collect();
+        });
+        let mut block = [0; 512];
+        assert_eq!(ready(spi.read_block(&command, &mut block)), Ok(0x1234));
+        assert_eq!(block.to_vec(), data);
+        card(|card| {
+            assert!(card.answers.is_empty());
+            assert_eq!(card.selected[..6], command);
+            // Nothing past the CRC, and one byte on release.
+            assert_eq!(card.selected.len(), 6 + 2 + idle + 1 + 512 + 2);
+            assert!(card.selected[6..].iter().all(|word| *word == 0xff));
+            assert_eq!(card.deselected, [0xff]);
+        });
+        assert_panel_owns_the_bus();
+    }
+}
+
+#[test]
+fn a_read_reports_why_there_is_no_block() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    let lcd = lcd();
+    let mut spi = SdSpi::new(&lcd, NoDelay);
+    let command = [0x51, 0, 0, 0, 0, 0x55];
+    let mut block = [0; 512];
+    for (answer, error) in [
+        (vec![], ReadError::Timeout),
+        (vec![0x05], ReadError::Rejected(0x05)),
+        (vec![0x00], ReadError::Timeout),
+        (vec![0x00, 0xff, 0x08], ReadError::Rejected(0x08)),
+    ] {
+        card(|card| {
+            card.answers = core::iter::repeat_n(0xff, command.len())
+                .chain(answer)
+                .collect();
+        });
+        assert_eq!(ready(spi.read_block(&command, &mut block)), Err(error));
+        assert_panel_owns_the_bus();
+    }
+}
+
+#[test]
+fn every_operation_keeps_its_bytes_and_order() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    let lcd = lcd();
+    let mut spi = SdSpi::new(&lcd, NoDelay);
+    let block: Vec<u8> = (0..515_u32).map(|i| i.to_le_bytes()[0]).collect();
+    let (mut short, mut read, mut in_place) = ([0; 3], [0; 40], [1, 2]);
+    card(|card| {
+        card.answers = core::iter::repeat_n(0xff, block.len())
+            .chain(0..45)
+            .collect();
+    });
+    ready(spi.transaction(&mut [
+        Operation::Write(&block),
+        Operation::Transfer(&mut short, &[7]),
+        Operation::DelayNs(1),
+        Operation::Read(&mut read),
+        Operation::TransferInPlace(&mut in_place),
+    ]))
+    .expect("transaction");
+    assert_eq!(short, [0, 1, 2]);
+    assert_eq!(read.to_vec(), (3..43).collect::<Vec<u8>>());
+    assert_eq!(in_place, [43, 44]);
+    card(|card| {
+        assert_eq!(card.selected[..515], block);
+        assert_eq!(card.selected[515..518], [7, 0xff, 0xff]);
+        assert!(card.selected[518..558].iter().all(|word| *word == 0xff));
+        assert_eq!(card.selected[558..], [1, 2]);
+    });
+    assert_panel_owns_the_bus();
+}
+
+#[test]
+fn a_transaction_waits_for_pixels_and_returns_the_bus_when_cancelled() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    let lcd = lcd();
+    ready(lcd.lock())
+        .write_rect_buffered(0, 0, 1, 1, &[0xab, 0xcd])
+        .expect("pixels");
+    CHIP.with_borrow_mut(|chip| chip.hold_irq_dma = true);
+    let mut spi = SdSpi::new(&lcd, Forever);
+    let mut received = [0xff; 64];
+    {
+        let mut operations = [Operation::Read(&mut received)];
+        let mut read = pin!(spi.transaction(&mut operations));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        // The pixels went out before the card was selected.
+        CHIP.with_borrow(|chip| {
+            assert!(chip.transfers.contains(&(true, vec![0xab, 0xcd])));
+        });
+        // The card keeps the display until its transaction ends.
+        assert!(poll_once(lcd.lock()).is_pending());
+        CHIP.with_borrow_mut(|chip| {
+            assert!(chip.dma.is_some());
+            chip.dma_stuck = false;
+        });
+    }
+    CHIP.with_borrow(|chip| assert!(chip.dma.is_none()));
+    assert_eq!(read(CON) & (1 << 13), 0);
+    assert_panel_owns_the_bus();
+    ready(lcd.lock())
+        .write_rect(0, 0, 1, 1, &[1, 2])
+        .expect("the panel still draws");
+}
+
+#[test]
+fn waking_ends_an_open_transfer_and_waits_for_the_card() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    let lcd = lcd();
+    let mut spi = SdSpi::new(&lcd, NoDelay);
+    spi.set_clock(Clock::DATA[0]);
+    // Busy for three bytes after CMD12 and its response window.
+    card(|card| {
+        card.answers = core::iter::repeat_n(0xff, 515 + 6 + 8)
+            .chain([0, 0, 0])
+            .collect();
+    });
+    ready(spi.wake()).expect("card idle");
+    card(|card| {
+        assert_eq!(card.deselected, [0xff; 11]);
+        let (block, rest) = card.selected.split_at(515);
+        assert!(block.iter().all(|word| *word == 0xff));
+        assert_eq!(rest[..6], [0x4c, 0, 0, 0, 0, 0x61]);
+        assert!(rest[6..18].iter().all(|word| *word == 0xff));
+        assert_eq!(rest[18], 0xfd);
+        assert!(rest[19..].iter().all(|word| *word == 0xff));
+        assert!(card.bauds.iter().all(|baud| *baud == 164));
+    });
+    assert_panel_owns_the_bus();
+
+    // A card that never finishes must not be reset.
+    card(|card| {
+        card.selected.clear();
+        card.answers = core::iter::repeat_n(0, 10_000).collect();
+    });
+    assert_eq!(ready(spi.wake()), Err(Error::Busy));
+    card(|card| assert!(!card.selected.contains(&0xfd)));
+    assert_panel_owns_the_bus();
+}
+
+#[test]
+fn a_stalled_transfer_reports_the_display_error() {
+    let _display = DISPLAY.lock().expect("exclusive display");
+    let lcd = lcd();
+    let mut spi = SdSpi::new(&lcd, NoDelay);
+    CHIP.with_borrow_mut(|chip| chip.hold_irq_dma = true);
+    let mut received = [0xff; 64];
+    let stalled = Err(Error::Display(display::Error::Timeout));
+    assert_eq!(ready(spi.read(&mut received)), stalled);
+    assert_eq!(read(CON) & 1, 0);
+    assert_eq!(ready(spi.read(&mut received)), stalled);
+    assert_eq!(
+        ready(lcd.lock()).flush(),
+        Err(display::Error::Timeout),
+        "the panel shares the failure"
+    );
+}

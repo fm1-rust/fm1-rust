@@ -4,7 +4,8 @@ Browse FAT32 directories and stream files on the FM-1. The library is
 read-only, forbids unsafe code, and needs neither an allocator nor the
 standard library. [Embassy](https://docs.rs/embassy-usb-host/) handles
 USB enumeration and mass storage. [sdmmc-async](https://docs.rs/sdmmc-async/)
-provides the block interface, FAT32 implementation, and file cursors.
+provides the block interface, FAT32 implementation, and file cursors. The
+optional `sd` feature reads a [microSD card](#microsd-card) instead.
 
 **Power the stick externally.** Plug one drive directly into a powered
 OTG adapter. The FM-1 cannot supply VBUS. Hubs are unsupported. Use a
@@ -95,6 +96,69 @@ Both apps use RTICX. The panel interrupt services Embassy timers and the
 long PLAY gesture even during USB waits. The example linker script reserves
 32 KiB for the CPU0 user stack and 24 KiB for the supervisor stack.
 
+## microSD card
+
+The `sd` feature reads a card on the [m-card][m-card] adapter, which plugs in
+between the LCD cable and the main board. It needs no external power and leaves
+USB0 free. Share the display through a mutex, start the card, and mount it:
+
+```rust
+# #[cfg(feature = "sd")]
+# mod example {
+use embassy_sync::{blocking_mutex::raw::NoopRawMutex, mutex::Mutex};
+use embedded_hal_async::delay::DelayNs;
+use fm1::display::Display;
+use fm1_fat32::{Error, Volume, sd};
+
+async fn header<D: DelayNs + Clone>(
+    lcd: &Mutex<NoopRawMutex, Display>,
+    delay: D,
+) -> Result<[u8; 4], Error<sd::Error>> {
+    let card = sd::open(lcd, delay).await.map_err(Error::Device)?;
+    let mut volume = Volume::mount(card).await?;
+    let mut file = volume.open_file("/FM1DEMO.DAT").await?;
+    let mut bytes = [0; 4];
+    if volume.read_file(&mut file, &mut bytes).await? != bytes.len() {
+        return Err(Error::TruncatedFile);
+    }
+    // The card releases the display between reads.
+    lcd.lock().await.flush().expect("LCD");
+    Ok(bytes)
+}
+# }
+```
+
+Bind SPI1 to `fm1::display::on_spi1_interrupt` and pass a timer with
+microsecond resolution, such as `fm1_rticx::time::DeadlineClock`. `sd::open`
+tries the clocks from 20 MHz down and keeps the fastest one at which every test
+read succeeds at once. How far that goes depends on the adapter and the card. A
+sector that still fails later lowers the clock for good. `Card::clock` reports
+the current one.
+
+Nothing detects a card being inserted or removed. After an error or a cancelled
+read, drop the card with its volume and call `sd::open` again. Starting a card
+takes about a quarter of a second. The example below shows the pattern.
+
+```sh
+./fm1/scripts/build-example.sh sd-card
+```
+
+Flash `target/firmware/sd-card.fwsc`. It shows the card's size and clock
+divider and the first entries of its root directory. It then reads sectors from
+both ends of the card towards the middle, each one twice, and compares the two.
+Tap PLAY to start the card again. Hold PLAY at boot or for two seconds to return
+to download mode.
+
+On one FM-1 with an 8 GB SDHC card, the search chose 10 MHz and a hard
+sector lowered it to 8.6 MHz. A 2 MB read from a file took 3.5 s, about
+570 KB/s.
+
+`sdmmc-async` starts the card. The blocks are read by `SdSpi::read_block` in the
+BSP, which keeps the card selected until the data arrives. That card dropped the
+start of a block when it was deselected while the driver waited for it.
+
+[m-card]: https://github.com/jvitkauskas/m-card
+
 ## USB diagnostic
 
 ```sh
@@ -153,6 +217,7 @@ alone cannot establish whether the stick received a token or sent a NAK.
 cargo test --locked -p fm1-fat32 --no-default-features
 cargo test --locked -p fm1-fat32 --all-features
 cargo test --locked -p fm1 --features usb-host --lib -- usb_host
+cargo test --locked -p fm1 --features sd-card --lib -- sd_card
 ```
 
 Host tests cover sector images, cursor cancellation, and controller

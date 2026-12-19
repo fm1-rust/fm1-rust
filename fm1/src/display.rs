@@ -10,6 +10,8 @@ pub use asynchronous::{AsyncDisplay, on_spi1_interrupt};
 
 #[cfg(feature = "embedded-graphics")]
 pub mod graphics;
+#[cfg(feature = "sd-card")]
+pub mod sd;
 
 use crate::{
     gpio::{ChipSelect, DataCommand, DisplayPins},
@@ -116,6 +118,17 @@ impl Registers {
         }
     }
 
+    fn buf_addr(&self) -> usize {
+        #[cfg(fm1)]
+        {
+            self.spi.buf().as_ptr().addr()
+        }
+        #[cfg(not(fm1))]
+        {
+            self.con_addr().wrapping_add(8)
+        }
+    }
+
     fn dma_addresses(&self) -> (usize, usize) {
         #[cfg(fm1)]
         {
@@ -180,13 +193,18 @@ impl DisplayPort {
         write(self.port.con_addr(), 0x4021);
         write(self.port.baud_addr(), SpiClock::Div5 as u32);
         wait_cycles(100 * 24_000);
-        Spi1 {
+        #[cfg_attr(not(feature = "sd-card"), allow(unused_mut))]
+        let mut spi = Spi1 {
             port: self.port,
             cs,
             dc,
             failed: false,
             pending_since: None,
-        }
+        };
+        // A fresh card takes the panel's traffic for SD bus commands.
+        #[cfg(feature = "sd-card")]
+        sd::select_spi_mode(&mut spi);
+        spi
     }
 }
 
@@ -368,16 +386,22 @@ impl Spi1 {
         self.start_dma(bytes.len(), interrupt);
     }
 
+    fn start_dma(&mut self, len: usize, interrupt: bool) {
+        self.begin(true, interrupt);
+        self.submit_dma(len);
+    }
+
+    // Start a transfer of the strip in the direction and with the pins
+    // already selected by the caller.
     #[allow(
         clippy::cast_possible_truncation,
         reason = "All callers pass 1..=CHUNK bytes."
     )]
-    fn start_dma(&mut self, len: usize, interrupt: bool) {
+    fn submit_dma(&mut self, len: usize) {
         unsafe extern "C" {
             fn fm1_dma_publish(bytes: *const u8, len: u32);
         }
         assert!((1..=CHUNK).contains(&len));
-        self.begin(true, interrupt);
         self.pending_since = Some(cycles());
 
         // Pass the strip through an opaque CSYNC call so the compiler
@@ -411,6 +435,15 @@ impl Spi1 {
         );
     }
     fn finish(&mut self, start: u32) -> Result<(), Error> {
+        self.wait_done(start)?;
+        // A selected card idles its data output high on the D/C line, and the
+        // card is selected whenever the panel is not. Match its level.
+        #[cfg(feature = "sd-card")]
+        let Ok(()) = self.dc.set_high();
+        let Ok(()) = self.cs.set_high();
+        Ok(())
+    }
+    fn wait_done(&mut self, start: u32) -> Result<(), Error> {
         loop {
             let expired = cycles().wrapping_sub(start) >= TIMEOUT_CYCLES;
             if self.port.control() & DONE != 0 {
@@ -424,17 +457,12 @@ impl Spi1 {
             }
         }
         set(self.port.con_addr(), ACK);
-        let Ok(()) = self.cs.set_high();
         Ok(())
     }
     fn command(&mut self, command: u8) -> Result<(), Error> {
         self.wait_dma()?;
         self.begin(false, false);
-        #[cfg(fm1)]
-        let buf = self.port.spi.buf().as_ptr().addr();
-        #[cfg(not(fm1))]
-        let buf = self.port.con_addr().wrapping_add(8);
-        write(buf, u32::from(command));
+        write(self.port.buf_addr(), u32::from(command));
         self.finish(cycles())
     }
     fn command_data(&mut self, command: u8, data: &[u8]) -> Result<(), Error> {

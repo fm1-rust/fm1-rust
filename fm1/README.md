@@ -66,6 +66,7 @@ queries return `None` on the host.
 | `board.panel.into_matrix()` | Select one of 11 columns, sample six switch rows or drive the four LED rows. The application controls scan timing and debounce. |
 | `board.timers` | TIMER4 provides a 24 MHz cycle counter and `DelayNs`. TIMER5 counts 10 ms ticks. `take_alarm()` hands out the independent TIMER2 countdown once. |
 | `board.display.init()` | Initialize the 240 × 240 ST7789 LCD. `write_rect` sends big-endian RGB565 pixels by DMA. `write_rect_buffered` lets drawing overlap the last transfer, `flush` waits for it, and `fill_rect` repeats a solid color from SRAM. |
+| `fm1::display::sd::SdSpi` | With the `sd-card` feature, share the LCD's SPI1 with a microSD card on the m-card adapter. |
 | `board.headphones` | Read the raw PB5 jack switch with `is_inserted()` or `InputPin`. |
 | `board.take_power()` | Read the 5 V detector, charger and boot reset flags. Arm or feed the watchdog and reboot the instrument. For battery level, enable PB1 sampling on either panel scanner. |
 | `board.take_trs_midi()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
@@ -541,6 +542,33 @@ SPI1 replays one strip from the BSP's SRAM across a single panel window.
 The future completes after the last pixels are sent. Cancelling can leave a
 partial rectangle on screen. A subsequent fill or write waits for the pending
 strip before using the buffer again.
+
+## microSD card
+
+The FM-1 has no card slot. The [m-card][m-card] adapter adds one between the
+LCD cable and the main board, with no soldering. The card shares SPI1 with the
+panel and is selected whenever the panel is not.
+
+Enable the `sd-card` feature and share the native `Display` through an
+[`embassy_sync`][embassy-sync] mutex. `display::sd::SdSpi` is an asynchronous
+`embedded-hal` `SpiDevice` for a card driver. It holds the mutex for one
+transaction, so drawing and card traffic take turns. Bind SPI1 to
+`on_spi1_interrupt()` as for asynchronous LCD writes. `SdSpi::read_block` reads a
+block in one go, however long the card takes to find it. The
+[`fm1-fat32`](../fm1-fat32/README.md#microsd-card) crate starts the card and
+reads files. It is the usual way to use this driver.
+
+With the feature enabled, initializing the display first resets the card into
+SPI mode. Until then a freshly powered card takes the panel's traffic for
+commands. The `mipidsi` display owns SPI1 and cannot share it with a card.
+
+While DMA receives, SPI1 repeats the last byte the CPU wrote to its buffer
+register. A card takes that for commands, so the driver sends an idle `0xff`
+before each DMA run. Reads of the panel's memory on a physical FM-1 showed the
+repeated byte. The contents of the DMA buffer made no difference.
+
+[m-card]: https://github.com/jvitkauskas/m-card
+[embassy-sync]: https://docs.rs/embassy-sync/
 
 ## Drawing with embedded-graphics
 

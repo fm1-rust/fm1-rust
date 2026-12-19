@@ -825,6 +825,7 @@ version = "0.3.0-pre"
 dependencies = [
  "crc",
  "critical-section",
+ "embassy-sync",
  "embassy-usb-driver",
  "embedded-graphics",
  "embedded-hal 1.0.0",
@@ -903,11 +904,13 @@ name = "fm1-fat32"
 version = "0.1.0-pre"
 dependencies = [
  "critical-section",
+ "embassy-sync",
  "embassy-time",
  "embassy-time-driver",
  "embassy-time-queue-utils",
  "embassy-usb-driver",
  "embassy-usb-host",
+ "embedded-hal-async",
  "embedded-io-async 0.7.0",
  "fm1",
  "fm1-controls",

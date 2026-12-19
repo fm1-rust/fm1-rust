@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Share SPI1 with a microSD card on the m-card adapter. The `sd-card`
+  feature adds `display::sd::SdSpi`, an asynchronous `SpiDevice` that borrows
+  the display for one transaction at a time, and reads the card's blocks.
 - Allow `Cpu0` to transfer the Bluetooth foreground handle from startup
   to an interrupt task while the radio handlers remain bound to CPU0.
 - Expose `time::ns_to_cycles` so blocking and async drivers can share

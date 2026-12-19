@@ -26,6 +26,8 @@ struct Chip {
     published: Option<(*const u8, usize)>,
     dma: Option<(*const u8, usize)>,
     transfers: Vec<(bool, Vec<u8>)>,
+    #[cfg(feature = "sd-card")]
+    card: sd_card::Card,
     shifted: u16,
     pa_trace: Option<Vec<u32>>,
     latched: Vec<u16>,
@@ -34,6 +36,12 @@ struct Chip {
 impl Chip {
     fn complete_spi_dma(&mut self) {
         if let Some((ptr, len)) = self.dma.take() {
+            #[cfg(feature = "sd-card")]
+            if self.card_session() {
+                self.card_dma(ptr, len);
+                self.spi_done = true;
+                return;
+            }
             // SAFETY: the SPI stub records the driver's permanent SRAM strip and
             // transfer length. Display tests hold DISPLAY while the strip is live.
             let bytes = unsafe { core::slice::from_raw_parts(ptr, len) }.to_vec();
@@ -56,6 +64,9 @@ mod async_display;
 
 #[cfg(feature = "embedded-graphics")]
 mod graphics;
+
+#[cfg(feature = "sd-card")]
+mod sd_card;
 
 pub(crate) fn complete_usb_on_timer_read(value: u8) {
     CHIP.with_borrow_mut(|chip| chip.usb_reply = Some(value));
@@ -145,6 +156,13 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 chip.spi_done = false;
             }
             value &= !((1 << 14) | (1 << 15));
+        }
+        #[cfg(feature = "sd-card")]
+        if addr == 0x11d08 && chip.card_session() {
+            value = chip.card_byte(value);
+            chip.spi_done = true;
+            chip.regs.insert(addr, value);
+            return;
         }
         if addr == 0x11d08 {
             assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0); // CS and DC low
@@ -360,7 +378,10 @@ extern "C" fn fm1_timer5_isr() {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn fm1_dma_publish(p: *const u8, n: u32) {
     CHIP.with_borrow_mut(|chip| {
-        assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0x100); // CS low, DC high
+        // DC is high. CS is low, or high to select the card in its place.
+        let card = cfg!(feature = "sd-card") && chip.regs[&0x11d00] & 8 != 0;
+        let levels = if card { 0x180 } else { 0x100 };
+        assert_eq!(chip.regs[&(PC + OUT)] & 0x180, levels);
         assert_ne!(n, 0);
         // Require an ADR write for each transfer, even with the same strip.
         chip.regs.remove(&0x11d0c);
@@ -488,6 +509,8 @@ fn blink_and_display_use_the_board_api() {
             .iter()
             .filter(|(data, _)| !data)
             .map(|(_, v)| v[0])
+            // A card session before the panel's reset opens with a NOP.
+            .skip(usize::from(cfg!(feature = "sd-card")))
             .collect();
         assert_eq!(
             commands,

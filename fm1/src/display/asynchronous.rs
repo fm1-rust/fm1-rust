@@ -1,6 +1,6 @@
 #[cfg(any(fm1, test))]
 use super::read;
-use super::{CHUNK, DONE, Display, Error, IRQ_ENABLE, TIMEOUT_CYCLES, clear, cycles};
+use super::{CHUNK, DONE, Display, Error, IRQ_ENABLE, Spi1, TIMEOUT_CYCLES, clear, cycles};
 use core::{
     cell::Cell,
     future::poll_fn,
@@ -126,32 +126,38 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
     }
 
     async fn wait_for_dma(&mut self) {
-        let Some(start) = self.lcd.spi.pending_since else {
-            return;
-        };
-        let remaining = TIMEOUT_CYCLES.saturating_sub(cycles().wrapping_sub(start));
-        let port = &self.lcd.spi.port;
-        if port.control() & DONE == 0 && remaining != 0 {
-            let mut timeout = pin!(self.delay.delay_us(remaining.div_ceil(24)));
-            let _registration = Registration;
-            poll_fn(|cx| {
-                let waker = cx.waker().clone();
-                drop(critical_section::with(|cs| {
-                    WAITER.borrow(cs).replace(Some(waker))
-                }));
-                // Completion may have raced registration. DONE stays set until flush.
-                if port.control() & DONE != 0 || timeout.as_mut().poll(cx).is_ready() {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            })
-            .await;
-        }
-        // A fast completion can be observed before its interrupt is dispatched.
-        // Keep the following synchronous window commands out of the IRQ path.
-        clear(port.con_addr(), IRQ_ENABLE);
+        wait_for_dma(&self.lcd.spi, self.delay).await;
     }
+}
+
+/// Wait for the pending transfer to set DONE, or for its deadline. The caller
+/// then settles it with `wait_dma`, which reports a timeout.
+pub(super) async fn wait_for_dma(spi: &Spi1, delay: &mut impl DelayNs) {
+    let Some(start) = spi.pending_since else {
+        return;
+    };
+    let remaining = TIMEOUT_CYCLES.saturating_sub(cycles().wrapping_sub(start));
+    let port = &spi.port;
+    if port.control() & DONE == 0 && remaining != 0 {
+        let mut timeout = pin!(delay.delay_us(remaining.div_ceil(24)));
+        let _registration = Registration;
+        poll_fn(|cx| {
+            let waker = cx.waker().clone();
+            drop(critical_section::with(|cs| {
+                WAITER.borrow(cs).replace(Some(waker))
+            }));
+            // Completion may have raced registration. DONE stays set until flush.
+            if port.control() & DONE != 0 || timeout.as_mut().poll(cx).is_ready() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+    // A fast completion can be observed before its interrupt is dispatched.
+    // Keep the following synchronous window commands out of the IRQ path.
+    clear(port.con_addr(), IRQ_ENABLE);
 }
 
 // A cancelled flush can leave its writer alive for a subsequent wait.

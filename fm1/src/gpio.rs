@@ -109,3 +109,44 @@ impl DisplayPins {
         (ChipSelect::new(), DataCommand::new())
     }
 }
+
+/// PC8 and PC9 while a microSD card uses the LCD's SPI1. PC8 is the panel's
+/// D/C output and the card's data output. PC9 is the clock for both.
+#[cfg(feature = "sd-card")]
+pub(crate) struct CardPins {
+    pulls: u32,
+    digital: u32,
+    drive: u32,
+}
+
+#[cfg(feature = "sd-card")]
+impl CardPins {
+    const CLOCK: u32 = 1 << 9;
+
+    /// Turn PC8 into an input with its pull-up. Call with the card deselected.
+    /// A stronger clock driver raises the highest clock the card reads at.
+    pub(crate) fn lend(_dc: &mut DataCommand) -> Self {
+        const DO: u32 = DataCommand::MASK;
+        let base = Pc::ptr().addr();
+        let saved = |offset: usize, mask| read(base.wrapping_add(offset)) & mask;
+        let pins = Self {
+            pulls: saved(PU, DO),
+            digital: saved(DIE, DO),
+            drive: saved(HD, Self::CLOCK),
+        };
+        pull_up_inputs(base, DO);
+        set(base.wrapping_add(HD), Self::CLOCK);
+        pins
+    }
+
+    /// Give PC8 back to the panel as an output, idling high.
+    pub(crate) fn restore(&self, dc: &mut DataCommand) {
+        const DO: u32 = DataCommand::MASK;
+        let base = Pc::ptr().addr();
+        modify(base.wrapping_add(HD), Self::CLOCK, self.drive);
+        let Ok(()) = dc.set_high();
+        clear(base.wrapping_add(DIR), DO);
+        modify(base.wrapping_add(PU), DO, self.pulls);
+        modify(base.wrapping_add(DIE), DO, self.digital);
+    }
+}
