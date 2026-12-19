@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! WL82 shared memory layout, link setup, and channel programming.
-
-use super::registers::{fm1_ble_col_wr, fm1_ble_link_stop, rfs_le_ble, rfs_rf_up};
-use super::rf::{Step, Trims};
-use super::{Mode, Radio, dma};
-use crate::time::cycles;
-use core::mem::offset_of;
-use core::ptr::{read_volatile, write_volatile};
+//! WL82 shared memory, DMA buffers, and radio configuration records.
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub(super) struct Advertising {
+pub(super) struct ble_hw_adv {
     pub(super) adv: [u8; 39],
     pub(super) adv_len: u8,
     pub(super) scan_rsp: [u8; 39],
@@ -21,7 +14,7 @@ pub(super) struct Advertising {
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub(super) struct ControlBlock {
+pub(super) struct ble_cb {
     pub(super) anchor: u16,
     pub(super) bitoff: u16,
     pub(super) advidx: u16,
@@ -75,10 +68,10 @@ pub(super) struct ControlBlock {
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub(super) struct Baseband {
+pub(super) struct ble_bb {
     pub(super) inst: [u16; 8],
     pub(super) sw: [u8; 48],
-    pub(super) cb: ControlBlock,
+    pub(super) cb: ble_cb,
     pub(super) rx: [RxBuffer; 2],
     pub(super) tx: [TxBuffer; 2],
 }
@@ -97,292 +90,49 @@ pub(super) struct RxBuffer {
 
 #[derive(Copy, Clone)]
 #[repr(C, align(32))]
-pub(super) struct Storage {
-    pub(super) block: Baseband,
+pub(super) struct ble_bb_storage(pub(super) ble_bb_storage_Inner);
+
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub(super) struct ble_bb_storage_Inner {
+    pub(super) block: ble_bb,
+}
+
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub(super) struct ble_hw_stats {
+    pub(super) events: u32,
+    pub(super) rx: u32,
+    pub(super) rx_repeat: u32,
+    pub(super) rx_error: u32,
+    pub(super) tx: u32,
+    pub(super) acked: u32,
+    pub(super) connects: u32,
+    pub(super) late_instant: u32,
+    pub(super) isr_max_ticks: u32,
+}
+
+#[derive(Copy, Clone)]
+#[repr(C, align(32))]
+pub(super) struct ble_pll_storage(pub(super) ble_pll_storage_Inner);
+
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub(super) struct ble_pll_storage_Inner {
+    pub(super) words: [u32; 243],
 }
 
 // C2Rust ignores _Static_assert. Keep the device-visible layout checked in
 // every build, including the actual firmware target.
 const _: () = {
-    use core::mem::align_of;
-    assert!(offset_of!(Storage, block) == 0);
-    assert!(size_of::<ControlBlock>() == 324);
-    assert!(offset_of!(ControlBlock, evtcount) == 0x58);
-    assert!(offset_of!(ControlBlock, txbufcntl) == 0x64);
-    assert!(offset_of!(ControlBlock, wincntl2) == 0x112);
-    assert!(offset_of!(ControlBlock, tx_pwer) == 0x120);
-    assert!(offset_of!(Baseband, cb) == 0x40);
-    assert!(size_of::<Baseband>() == 0x5e4);
-    assert!(align_of::<Storage>() == 32);
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<ble_cb>() == 324);
+    assert!(offset_of!(ble_cb, evtcount) == 0x58);
+    assert!(offset_of!(ble_cb, txbufcntl) == 0x64);
+    assert!(offset_of!(ble_cb, wincntl2) == 0x112);
+    assert!(offset_of!(ble_cb, tx_pwer) == 0x120);
+    assert!(offset_of!(ble_bb, cb) == 0x40);
+    assert!(size_of::<ble_bb>() == 0x5e4);
+    assert!(align_of::<ble_bb_storage>() == 32);
+    assert!(align_of::<ble_pll_storage>() == 32);
 };
-
-// The radio addresses this fixed SRAM block by a 32-bit bus address.
-// Keep the alignment padding outside the size passed to the baseband.
-#[cfg_attr(fm1, unsafe(link_section = ".fm1_radio"))]
-pub(super) static mut BB: Storage = Storage {
-    block: Baseband {
-        inst: [0; 8],
-        sw: [0; 48],
-        cb: ControlBlock {
-            anchor: 0,
-            bitoff: 0,
-            advidx: 0,
-            format: 0,
-            optcntl: 0,
-            bdaddr: [0; 2],
-            txtog: 0,
-            rxtog: 0,
-            txptr: [0; 2],
-            txahdr: [0; 2],
-            txdhdr: [0; 2],
-            rxptr: [0; 2],
-            wincntl: [0; 2],
-            rxahdr: [0; 2],
-            rxdhdr: [0; 2],
-            chmap: [0; 3],
-            lastchmap: 0,
-            rxmaxbuf: 0,
-            rxstat: [0; 2],
-            filtercntl: 0,
-            whitelist: [0; 3],
-            crcword: [0; 2],
-            widen: [0; 2],
-            targetadr: [0; 3],
-            localadr: [0; 3],
-            evtcount: 0,
-            rxbit: 0,
-            ifscnt: 0,
-            rfpriostat: 0,
-            rfpriocntl: 0,
-            intframe: 0,
-            txbufcntl: [0; 2],
-            rxbufcntl: [0; 2],
-            frq_idx0: [0; 40],
-            frq_idx1: [0; 40],
-            frq_tbl0: [0; 40],
-            frq_tbl1: [0; 40],
-            ext: [0; 5],
-            wincntl2: 0,
-            ext2: [0; 3],
-            unused: [0; 3],
-            tx_pwer: 0,
-            rx_gain0: 0,
-            tx_set: 0,
-            rx_set: 0,
-            pll_comp: 0,
-            mdm_set: 0,
-            rssi: [0; 4],
-            anl_out: 0,
-        },
-        rx: [RxBuffer { buf: [0; 284] }; 2],
-        tx: [TxBuffer { buf: [0; 276] }; 2],
-    },
-};
-
-pub(super) unsafe fn start(radio: &mut Radio, trims: &Trims) {
-    radio.timing.start(cycles());
-    // SAFETY: Startup has masked both vectors. The trims live through RF
-    // initialization, and the linker reserves BB for the entire boot.
-    unsafe {
-        radio.rf.step(Step::RfInit);
-        rfs_rf_up(&mut radio.clock, &mut radio.rf, trims);
-        radio.rf.step(Step::BasebandInit);
-        for index in 0..8 {
-            write_volatile(&raw mut BB.block.inst[index], 0);
-        }
-        // The first 16 bytes are volatile instruction words. Clear only the
-        // remaining bytes, including any padding, before starting DMA.
-        let base = &raw mut BB.block;
-        let offset = offset_of!(Baseband, sw);
-        let size = size_of::<Baseband>();
-        base.cast::<u8>().add(offset).write_bytes(0, size - offset);
-        rfs_le_ble(radio, base.addr() as u32, size as u32);
-    }
-    radio.state.mode = Mode::Off;
-}
-
-pub(super) unsafe fn stop(radio: &mut Radio, path: u8, max_us: u32) {
-    let tag = u32::from(path) << 16;
-    radio.rf.stop(0x5d00_0000 | tag);
-    // SAFETY: The exclusive CPU0 owner is stopping link zero.
-    let elapsed = unsafe { fm1_ble_link_stop(radio, 0, max_us) };
-    radio.rf.stop(0x5e00_0000 | tag | elapsed.min(0xffff));
-}
-
-pub(super) unsafe fn set_priority(priority: u16) {
-    // SAFETY: Link setup or its serialized event handler owns both words.
-    unsafe {
-        write_volatile(&raw mut BB.block.cb.rfpriostat, priority);
-        write_volatile(&raw mut BB.block.cb.rfpriocntl, priority);
-    }
-}
-
-pub(super) unsafe fn write_address(register: *mut [u16; 3], address: [u8; 6]) {
-    // The WL82 expects the low byte of each pair first.
-    for (index, &pair) in address.as_chunks::<2>().0.iter().enumerate() {
-        // SAFETY: The caller supplies one aligned three-word address field
-        // in the stopped link. The six-byte address gives exactly three pairs.
-        unsafe { write_volatile(register.cast::<u16>().add(index), u16::from_le_bytes(pair)) };
-    }
-}
-
-// Frequency offsets in MHz from 2402 MHz. The three advertising channels
-// occupy offsets 0, 24, and 78. Space data channels 2 MHz apart, skipping
-// over the middle advertising frequency after data channel 10.
-fn frequency(channel: u8) -> u8 {
-    match channel {
-        37 => 0,
-        38 => 24,
-        39 => 78,
-        0..=10 => 2 * (channel + 1),
-        _ => 2 * (channel + 2),
-    }
-}
-
-fn enabled_channels(map: [u8; 5]) -> impl Iterator<Item = u8> {
-    (0u8..37).filter(move |&channel| map[usize::from(channel / 8)] & (1 << (channel % 8)) != 0)
-}
-
-fn channel_words([a, b, c, d, e]: [u8; 5], count: u8) -> [u16; 3] {
-    // Bits 0..36 select data channels. The count occupies the remaining
-    // high bits of the last word, so discard unused bits from the input.
-    [
-        u16::from_le_bytes([a, b]),
-        u16::from_le_bytes([c, d]),
-        u16::from(e & 0x1f) | u16::from(count) << 5,
-    ]
-}
-
-pub(super) unsafe fn set_channels(map: [u8; 5]) {
-    // SAFETY: Only link setup and the event handler program the tables.
-    // Each table has 37 data entries followed by three advertising entries.
-    unsafe {
-        for channel in 0u8..40 {
-            let index = usize::from(channel);
-            write_volatile(&raw mut BB.block.cb.frq_idx0[index], channel);
-            write_volatile(&raw mut BB.block.cb.frq_tbl0[index], frequency(channel));
-        }
-
-        // Compact enabled data channels in ascending order. Pad the remaining
-        // data entries with zeroes and keep advertising in its original slots.
-        let mut count = 0u8;
-        for channel in enabled_channels(map) {
-            let index = usize::from(count);
-            write_volatile(&raw mut BB.block.cb.frq_idx1[index], channel);
-            write_volatile(&raw mut BB.block.cb.frq_tbl1[index], frequency(channel));
-            count += 1;
-        }
-        for slot in count..40 {
-            let (channel, offset) = if slot < 37 {
-                (0, 0)
-            } else {
-                (slot, frequency(slot))
-            };
-            let index = usize::from(slot);
-            write_volatile(&raw mut BB.block.cb.frq_idx1[index], channel);
-            write_volatile(&raw mut BB.block.cb.frq_tbl1[index], offset);
-        }
-
-        for (index, word) in channel_words(map, count).into_iter().enumerate() {
-            write_volatile(&raw mut BB.block.cb.chmap[index], word);
-        }
-    }
-}
-
-pub(super) unsafe fn set_widening(us: u32) {
-    // SAFETY: The current link owns both words. Preserve the WL82 encoding
-    // of whole 625 us slots and the remaining microseconds.
-    unsafe {
-        write_volatile(&raw mut BB.block.cb.widen[0], (us / 625) as u16);
-        write_volatile(&raw mut BB.block.cb.widen[1], 0x5000 | (us % 625) as u16);
-    }
-}
-
-pub(super) unsafe fn set_window(us: u32) {
-    // SAFETY: Write both halves in order during serialized link programming.
-    unsafe {
-        write_volatile(&raw mut BB.block.cb.wincntl[0], us as u16);
-        write_volatile(&raw mut BB.block.cb.wincntl[1], (us >> 16) as u16);
-    }
-}
-
-pub(super) unsafe fn open(radio: &mut Radio) {
-    // SAFETY: Only the CPU0 owner switches roles. Stop link zero before
-    // rebuilding its control block and assigning its two DMA slots. Keep
-    // individual volatile accesses and repeated column writes in device order.
-    unsafe {
-        radio.rf.step(Step::LinkStop);
-        stop(radio, 4, 200);
-        radio.rf.step(Step::LinkOpen);
-        for column in 0..=16 {
-            fm1_ble_col_wr(radio, 0, column, 0);
-        }
-        fm1_ble_col_wr(radio, 0, 14, 0);
-        (&raw mut BB.block.sw).write([0; 48]);
-        let bytes = (&raw mut BB.block.cb).cast::<u8>();
-        for index in 0..size_of::<ControlBlock>() {
-            write_volatile(bytes.add(index), 0);
-        }
-
-        write_volatile(
-            &raw mut BB.block.inst[0],
-            0x8000 | offset_of!(Baseband, cb) as u16,
-        );
-        let cb = &raw mut BB.block.cb;
-        write_volatile(&raw mut (*cb).anchor, 0);
-        write_volatile(&raw mut (*cb).bitoff, 0);
-        write_volatile(&raw mut (*cb).advidx, 0xd388);
-        write_volatile(&raw mut (*cb).widen[0], 0);
-        write_volatile(&raw mut (*cb).widen[1], 0x51e7);
-        write_volatile(&raw mut (*cb).bdaddr[0], 0xbed6);
-        write_volatile(&raw mut (*cb).bdaddr[1], 0x8e89);
-        write_volatile(&raw mut (*cb).crcword[0], 0x5555);
-        write_volatile(&raw mut (*cb).crcword[1], 0x55);
-        write_volatile(&raw mut (*cb).optcntl, 0x28);
-        let options = &raw mut (*cb).optcntl;
-        write_volatile(options, read_volatile(options) | 0x200);
-        dma::prepare_tx();
-        let frame = &raw mut (*cb).intframe;
-        write_volatile(frame, read_volatile(frame) | 2);
-        write_volatile(frame, read_volatile(frame) | 4);
-        dma::release_rx(0);
-        dma::release_rx(1);
-        write_volatile(&raw mut (*cb).tx_pwer, 0x16);
-        write_volatile(&raw mut (*cb).tx_set, 0x16);
-        write_volatile(&raw mut (*cb).pll_comp, 0);
-        write_volatile(&raw mut (*cb).rfpriocntl, 0x101);
-        write_volatile(&raw mut (*cb).rfpriostat, 1);
-        write_volatile(&raw mut (*cb).txtog, 0);
-        write_volatile(&raw mut (*cb).rxtog, 0);
-        write_volatile(&raw mut (*cb).txahdr[1], 0);
-        write_volatile(
-            &raw mut (*cb).txahdr[0],
-            read_volatile(&raw const (*cb).txahdr[1]),
-        );
-        write_volatile(&raw mut (*cb).txdhdr[1], 1);
-        write_volatile(
-            &raw mut (*cb).txdhdr[0],
-            read_volatile(&raw const (*cb).txdhdr[1]),
-        );
-        write_volatile(&raw mut (*cb).rxmaxbuf, 255);
-        write_volatile(&raw mut (*cb).ifscnt, 0x8295);
-        write_volatile(&raw mut (*cb).filtercntl, 0);
-        set_channels([0xff, 0xff, 0xff, 0xff, 0x1f]);
-    }
-}
-
-#[test]
-fn data_frequencies_skip_all_three_advertising_channels() {
-    assert_eq!([37, 38, 39].map(frequency), [0, 24, 78]);
-    let data = (0..37).map(frequency);
-    assert!(data.eq((2..=76).step_by(2).filter(|&mhz| mhz != 24)));
-}
-
-#[test]
-fn sparse_channel_maps_discard_reserved_bits_and_preserve_bit_order() {
-    let map = [0x81, 0x01, 0, 0x80, 0xf0];
-    assert!(enabled_channels(map).eq([0, 7, 8, 31, 36]));
-    assert_eq!(channel_words(map, 5), [0x0181, 0x8000, 0xb0]);
-    assert_eq!(enabled_channels([0xff; 5]).count(), 37);
-    assert_eq!(enabled_channels([0; 5]).count(), 0);
-}
