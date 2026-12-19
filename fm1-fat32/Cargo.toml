@@ -1,0 +1,57 @@
+[package]
+name = "fm1-fat32"
+description = "Read-only async FAT32 volumes on the M-VAVE FM-1"
+version = "0.1.0-pre"
+edition = "2024"
+rust-version.workspace = true
+license = "MIT"
+repository = "https://github.com/fm1-rust/fm1-rust"
+keywords = ["embedded", "fat32", "fm1", "usb"]
+categories = ["embedded", "no-std", "filesystem"]
+
+[features]
+default = ["usb"]
+usb = ["dep:fm1", "dep:embassy-usb-host", "dep:embassy-usb-driver", "dep:embassy-time", "dep:ssmarshal"]
+
+[dependencies]
+embassy-usb-driver = { version = "0.2.2", optional = true }
+embassy-usb-host = { version = "0.1.0", optional = true }
+embassy-time = { version = "0.5.2", optional = true }
+embedded-io-async = "0.7"
+fm1 = { workspace = true, features = ["usb-host"], optional = true }
+sdmmc-async = { version = "0.3.0", default-features = false, features = ["fat32"] }
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+# The default HID feature of embassy-usb pulls in ssmarshal without std.
+# In workspace builds fm1-cli enables serde/std, so ssmarshal needs its
+# matching std feature to implement std::error::Error.
+ssmarshal = { version = "1", features = ["std"], optional = true }
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+sdmmc-async = { version = "0.3.0", default-features = false, features = ["fat32", "test-support"] }
+
+[dev-dependencies]
+heapless = { version = "0.9.4", default-features = false }
+wavegraph-rbox = "0.2.0"
+
+[target.'cfg(target_os = "none")'.dev-dependencies]
+critical-section = "1"
+embassy-time-driver = { version = "0.2.3", features = ["tick-hz-24_000_000"] }
+embassy-time-queue-utils = "0.3.2"
+fm1 = { workspace = true, features = ["embedded-graphics"] }
+fm1-controls.workspace = true
+fm1-rticx = { version = "0.3.0-pre", path = "../fm1-rticx" }
+static_cell = "2.1.1"
+
+[[example]]
+name = "usb-browser"
+required-features = ["usb"]
+test = true
+
+[[example]]
+name = "usb-diagnostic"
+required-features = ["usb"]
+test = true
+
+[lints]
+workspace = true

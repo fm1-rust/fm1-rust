@@ -1,5 +1,7 @@
 //! Passive observations from the CPU0 USB owner.
 
+use crate::usb::RegisterTimeout;
+
 /// Last enumeration milestone for the current connection attempt.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum EnumerationStage {
@@ -22,15 +24,6 @@ pub enum EnumerationStage {
     Disconnected,
     /// A controller register access timed out. The device detached and will retry.
     Retry,
-}
-
-/// Indexed serial interface engine (SIE) register access that timed out.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RegisterTimeout {
-    /// The controller did not complete a read of this register number.
-    Read(u8),
-    /// The controller did not complete a write to this register number.
-    Write(u8),
 }
 
 /// Reason the control engine last asked EP0 to STALL.

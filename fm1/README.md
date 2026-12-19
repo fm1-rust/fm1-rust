@@ -71,7 +71,7 @@ queries return `None` on the host.
 | `board.take_trs_midi()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
 | `board.bluetooth` | With the `bluetooth` feature, start the WL82 radio once per boot. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
-| `board.take_usb()` | Acquire the idle port. Use `try_into_midi(identity)` when USB is optional or `into_midi(identity)` when startup failure should panic. |
+| `board.take_usb()` | Claim USB0 once for MIDI device mode or, with `usb-host`, for reading a USB drive. |
 | `board.audio.start()` | With the `audio` feature, stream signed Q23 stereo samples to the DAC through ALNK0. Use `into_stream()` to move ownership into an interrupt task. Dropping the stream stops DMA. |
 
 Use `fm1::audio::FRAME_RATE` for tuning and sample-based timing. The stock
@@ -189,6 +189,40 @@ The constructor documents the extra EP4 and copy-engine requirements.
 On the tested black board revision, the `usb-audio` example plays a 441 Hz
 tone on the left and an 882 Hz tone on the right through headphones and USB.
 Select **FM-1 Stereo Test** as a recording input. Press PLAY for download mode.
+
+### USB drive host
+
+Enable `usb-host` to read a USB drive on CPU0. The same `usb::UsbPort`
+selects either host or device mode. Existing imports of `usb_midi::UsbPort`
+still work. The separate `fm1-usb` crate runs on a computer.
+
+**Power the stick externally.** Attach one stick directly through a powered
+OTG adapter. The FM-1 cannot supply VBUS. This driver supports full-speed
+USB with 64-byte bulk endpoints. It does not enumerate hubs.
+
+The BSP implements the `embassy-usb-driver` controller, allocator, and pipe
+traits. [`fm1-fat32`](../fm1-fat32/README.md) uses `embassy-usb-host` for
+enumeration and SCSI commands over Bulk-Only Transport. It opens logical
+unit zero on a drive with 512-byte blocks. Enumeration uses a 320-byte
+configuration descriptor buffer.
+
+Read the safety contract on `UsbPort::into_storage_host` before enabling
+the host. A 64-byte USB packet limit alone cannot establish DMA bounds.
+The port owner must qualify the board and attached devices, including reset
+and disconnect behavior. The driver uses separate permanent buffers for
+control and bulk DMA. No peripheral receives a pointer into a caller's slice.
+
+Leave USB0 interrupts masked, keep TIMER4 running, and schedule the polled
+host below time-critical tasks. Obtain a new `host.embassy_port()` and
+`fm1_fat32::usb::BusState` for each attempt. Discard the mount and all
+cursors on removal, transfer failure, or cancellation. A cached read alone
+cannot detect removal. Use `Port::disconnected` between operations.
+
+The default bulk deadline is 500 ms per packet. Both examples opt in to
+`with_bulk_in_probe()` to observe a pending receive for up to two seconds
+total. The [browser](../fm1-fat32/README.md#usb-browser) remounts after an
+I/O error. The [diagnostic](../fm1-fat32/README.md#usb-diagnostic) keeps
+the failed transfer details on screen until PLAY.
 
 ### TRS MIDI input
 
@@ -986,6 +1020,17 @@ The physical control names follow [Charles Vestal’s panel map][panel-labels].
 The green PLAY indicator uses the position measured by [Araminta][play-green].
 Piano expression uses Felucca’s row-drive and probe wiring and the strike curves
 from Charles Vestal’s [MPL-2.0 `fm1-base` touch library][touch-driver].
+
+The `usb-host` controller adapts the MPL-2.0
+[USB host in felucca-bsp](https://github.com/hugelton/felucca-bsp/blob/eb01a61b0a0fb0a356aadd34838ae6f215f1654b/chip/usb_host.c)
+by Adrien Tibi (Recursive Field Instruments) and Kerem Kilic (Ellic Studio),
+with the [mass-storage extension](https://github.com/mlcmgmt/fm1-usb-stick/tree/4b7a95b71637f42cf123645ae10ef39da9f95d19/upstream)
+by Midlife Crisis Management. Their firmware informed the reset timing
+and endpoint programming. Embassy handles USB enumeration and mass storage.
+
+The root reset frame check, EP0 status length, and delay before the
+first SCSI command follow [FLUTTER's FM-1 hardware observations](https://github.com/substatica/flutter-fm1/blob/beta-usb-stick/docs/DESIGN.md)
+and [USB host changes](https://github.com/substatica/flutter-fm1/blob/beta-usb-stick/patches/bsp/0001-usb-host-msc.patch).
 
 ### Bluetooth sources
 

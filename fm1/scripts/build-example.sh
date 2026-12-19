@@ -18,6 +18,7 @@ case "$example" in
     cpu1-probe) set -- --features cpu1-probe ;;
     graphics) set -- --features embedded-graphics ;;
     tone) set -- --features audio ;;
+    usb-browser|usb-diagnostic) package=fm1-fat32; set -- ;;
     usb-audio) set -- --features audio,usb-audio-capture ;;
     mix-bench) package=fm1-audio; set -- ;;
     usb-window) set -- --features usb-window-probe,embedded-graphics ;;
@@ -42,7 +43,7 @@ case "$example" in
         package=fm1-rticx
         set -- --features audio,async-usb,usb-log,usb-dma-probe ;;
     rticx-timing) package=fm1-rticx; set -- --features audio,async-usb,usb-log ;;
-    *) echo "usage: $0 [blink|cpu1-probe|stack-test|display|graphics|firmware-update|flash-store[-cpu1]|tone|mix-bench|usb-audio|usb-window|usb-log|rticx-battery|rticx-blink|rticx-controls|rticx-cpu1-audio[-portable]|rticx-piano|rticx-tone|rticx-trs-midi|rticx-waveform|rticx-timing|rticx-dma-{midi,bulk,iso,stress}]" >&2; exit 2 ;;
+    *) echo "usage: $0 [blink|cpu1-probe|stack-test|display|graphics|firmware-update|flash-store[-cpu1]|tone|mix-bench|usb-audio|usb-browser|usb-diagnostic|usb-window|usb-log|rticx-battery|rticx-blink|rticx-controls|rticx-cpu1-audio[-portable]|rticx-piano|rticx-tone|rticx-trs-midi|rticx-waveform|rticx-timing|rticx-dma-{midi,bulk,iso,stress}]" >&2; exit 2 ;;
 esac
 : "${RUSTC:?set RUSTC to the patched pi32v2 rustc}"
 : "${PI32V2_BIN:?set PI32V2_BIN to the pi32v2 LLVM bin directory}"
@@ -61,6 +62,7 @@ export CARGO_TARGET_PI32V2_NONE_LINKER="$root/scripts/pi32v2-ld.sh"
 export RUSTFLAGS="${PI32V2_RUSTFLAGS:-${CARGO_BUILD_RUSTFLAGS:-} -Dlinker-messages} -C link-arg=-Tfm1.ld"
 case "$example" in
     stack-test) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tstack-test.x -C llvm-args=-pi32v2-large-program=true" ;;
+    usb-browser|usb-diagnostic) RUSTFLAGS="$RUSTFLAGS -C link-arg=-T$root/../fm1-fat32/examples/usb-browser/stack.x" ;;
     firmware-update|flash-store*) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tfm1-storage.x -C link-arg=--emit-relocs" ;;
 esac
 case "$example" in

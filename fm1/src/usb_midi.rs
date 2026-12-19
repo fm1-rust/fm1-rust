@@ -29,20 +29,17 @@ pub use sysex::{SysEx, SysExPackets, SysExTx};
 pub mod update;
 #[cfg(feature = "usb-window-probe")]
 mod window;
-pub use status::{ControlStall, EnumerationStage, RegisterTimeout, UsbStatus};
+pub use status::{ControlStall, EnumerationStage, UsbStatus};
 #[cfg(feature = "usb-dma-probe")]
 mod dma_probe;
 #[cfg(feature = "usb-dma-probe")]
 pub use dma_probe::{ProbeDisplay, ProbeProfile, ProbeReading};
 #[cfg(feature = "usb-log")]
 mod log;
-use crate::{
-    Board, Token,
-    time::{Timers, cycles},
-};
+use crate::time::{Timers, cycles};
+pub use crate::usb::{RegisterTimeout, UsbPort};
 use control::{Control, Interface, Reply};
 use controller::{CSR0, INDEX, rd, wr};
-use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "usb-log")]
 pub use log::{InvalidLogLine, UsbLog};
 
@@ -89,33 +86,11 @@ impl core::fmt::Display for UsbError {
 
 impl core::error::Error for UsbError {}
 
-/// Exclusive CPU0 handle for the USB0 full-speed device port.
-#[derive(Debug)]
-pub struct UsbPort(Token);
-
 /// An exclusive port whose owner has established the normal MIDI RX DMA contract.
 /// It has no public fields and can be consumed once to start a MIDI device.
 /// Dropping it unused releases the port without starting USB0.
 #[derive(Debug)]
 pub struct QualifiedMidiPort(UsbPort);
-
-static CLAIMED: AtomicBool = AtomicBool::new(false);
-
-impl Board {
-    /// Acquire the USB0 port before moving other board fields into tasks.
-    /// Returns `None` while an existing port or MIDI device owns the controller.
-    /// Acquiring the port leaves the USB pads alone.
-    #[must_use]
-    pub fn take_usb(&self) -> Option<UsbPort> {
-        (!CLAIMED.swap(true, Ordering::Acquire)).then(|| UsbPort(Token::new()))
-    }
-}
-
-impl Drop for UsbPort {
-    fn drop(&mut self) {
-        CLAIMED.store(false, Ordering::Release);
-    }
-}
 
 impl UsbPort {
     /// Start normal USB-MIDI with the board's receive DMA protection.

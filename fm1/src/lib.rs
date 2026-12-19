@@ -31,6 +31,9 @@ pub mod storage;
 mod test_board;
 pub mod time;
 pub mod trs_midi;
+pub mod usb;
+#[cfg(feature = "usb-host")]
+pub mod usb_host;
 pub mod usb_midi;
 use core::marker::PhantomData;
 use embedded_hal::digital::{ErrorType, InputPin};

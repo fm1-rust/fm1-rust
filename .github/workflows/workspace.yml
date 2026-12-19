@@ -131,7 +131,7 @@ jobs:
       - *install-alsa
       # fm1-cli is binary-only. Remove each unreleased library exclusion
       # once its first release provides a baseline on crates.io.
-      - run: cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth --exclude wl82-pac --all-features
+      - run: cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth --exclude fm1-fat32 --exclude wl82-pac --all-features
 
   typos:
     runs-on: ubuntu-latest
@@ -162,7 +162,7 @@ jobs:
       - name: Check peripheral affinity, audio refill, display DMA, Bluetooth vectors, and USB-MIDI
         run: >-
           cargo miri test --locked --all-features -p fm1 --lib --
-          cpu0:: audio:: usb_midi:: bluetooth::hardware::registers:: test_board::async_display::
+          cpu0:: audio:: usb:: usb_host:: usb_midi:: bluetooth::hardware::registers:: test_board::async_display::
           test_board::completion_before_resuming_after_preemption_wins
 
   careful:

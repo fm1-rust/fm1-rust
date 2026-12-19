@@ -1,0 +1,52 @@
+name: fm1-fat32
+
+on:
+  pull_request:
+    paths: &fm1-fat32-paths
+      - 'fm1/**'
+      - 'fm1-fat32/**'
+      - 'fm1-controls/**'
+      - 'fm1-rticx/**'
+      - 'fm1-cli/**'
+      - 'rticx-pi32v2/**'
+      - 'rticx-pi32v2-macro/**'
+      - 'wl82-pac/**'
+      - Cargo.toml
+      - Cargo.lock
+      - '.cargo/**'
+      - .github/scripts/build-firmware.sh
+      - .github/workflows/fm1-fat32.yml
+      - .github/workflows/pi32v2-build.yml
+      - .github/workflows/pi32v2-firmware.yml
+  push:
+    branches: [main]
+    paths: *fm1-fat32-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable test -p fm1 --lib --features usb-host --locked -- usb_host
+      - run: cargo +stable test -p fm1-fat32 --no-default-features --locked
+      - run: cargo +stable test -p fm1-fat32 --all-features --locked
+
+  firmware:
+    uses: ./.github/workflows/pi32v2-firmware.yml
+    with:
+      package: fm1-fat32
