@@ -17,7 +17,9 @@ struct Chip {
     usb_reply: Option<u8>,
     p33_output: Vec<u8>,
     p33_input: VecDeque<u8>,
+    p33_frame_start: usize,
     p33_stall_at: Option<usize>,
+    p33_stall_from: Option<usize>,
     // When present, P33 commands act on these registers.
     p33_regs: Option<BTreeMap<u8, u8>>,
     spi_done: bool,
@@ -109,21 +111,32 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             // Acknowledge a BBP command without simulating the RF front end.
             value &= !(1 << 17);
         }
+        if addr == 0x13e08 && value & 0x11 == 1 {
+            // A retry selects P33 again, even after an incomplete command.
+            chip.p33_frame_start = chip.p33_output.len();
+        }
         if addr == 0x13e08 && value & 0x10 != 0 {
             assert_eq!(value & 0x101, 1, "P33 selected outside the RTC domain");
             let byte = chip.regs[&0x13e0c].to_le_bytes()[0];
             chip.p33_output.push(byte);
             value &= !0x10;
-            if chip.p33_stall_at == Some(chip.p33_output.len()) {
+            let byte_count = chip.p33_output.len();
+            if chip.p33_stall_at == Some(byte_count)
+                || chip.p33_stall_from.is_some_and(|first| byte_count >= first)
+            {
                 value |= 2;
             }
             if let Some(reply) = chip.p33_input.pop_front() {
                 chip.regs.insert(0x13e0c, u32::from(reply));
             }
             if let Some(p33) = &mut chip.p33_regs
-                && let ([.., command, address, data], 0) =
-                    (&chip.p33_output[..], chip.p33_output.len() % 3)
+                && let [command, address, data] = &chip.p33_output[chip.p33_frame_start..]
             {
+                // The simulated counter advances even when disabled. Check
+                // that the supply ramp can actually use TIMER4 for its delays.
+                if *address == 0x06 {
+                    assert_eq!(chip.regs.get(&0x10800), Some(&0x4009), "TIMER4 not running");
+                }
                 let reg = p33.entry(*address).or_default();
                 match command {
                     0x80 => {}
@@ -257,13 +270,9 @@ fn p33_reads_only_status_registers_and_releases_the_bridge_after_timeout() {
     assert!(board.take_power().is_some());
 }
 
-#[test]
-fn supplies_reach_the_stock_levels_and_recover_from_a_failed_transfer() {
-    use crate::power::Error;
-    let _lock = POWER.lock().expect("P33 fixture");
-    let _board = Board::init();
-    // The values m-bootloader left on an FM-1, and those of the stock V15.
-    let boot = BTreeMap::from([
+// P33 values left by m-bootloader on one FM-1.
+fn boot_supplies() -> BTreeMap<u8, u8> {
+    BTreeMap::from([
         (0x00, 0x77),
         (0x01, 0x60),
         (0x02, 0x18),
@@ -271,8 +280,12 @@ fn supplies_reach_the_stock_levels_and_recover_from_a_failed_transfer() {
         (0x06, 0x03),
         (0x09, 0x0b),
         (0x16, 0x00),
-    ]);
-    let stock = BTreeMap::from([
+    ])
+}
+
+// Expected settings after the V15 startup sequence used by Felucca.
+fn configured_supplies() -> BTreeMap<u8, u8> {
+    BTreeMap::from([
         (0x00, 0xfb),
         (0x01, 0x20),
         (0x02, 0x58),
@@ -283,13 +296,81 @@ fn supplies_reach_the_stock_levels_and_recover_from_a_failed_transfer() {
         (0x09, 0x0f),
         (0x16, 0x00),
         (0x74, 0xc0),
-    ]);
+    ])
+}
+
+#[test]
+fn board_startup_configures_supplies_and_retries_an_interrupted_ramp() {
+    // Call the same startup path that hands out the radio. A direct call
+    // to set_up_supplies would miss a board that skipped this step (#222).
+    // Byte seven starts the next read after one voltage step.
+    for stall_at in [None, Some(7)] {
+        CHIP.with_borrow_mut(|chip| {
+            *chip = Chip {
+                p33_regs: Some(boot_supplies()),
+                p33_stall_at: stall_at,
+                ..Chip::default()
+            };
+        });
+        let _board = Board::init();
+        CHIP.with_borrow(|chip| {
+            assert_eq!(
+                chip.p33_regs,
+                Some(configured_supplies()),
+                "stall at {stall_at:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn board_startup_limits_retries_and_resumes_the_ramp_after_reset() {
+    CHIP.with_borrow_mut(|chip| {
+        chip.p33_regs = Some(boot_supplies());
+        chip.p33_stall_from = Some(7);
+    });
+    let _board = Board::init();
+    CHIP.with_borrow_mut(|chip| {
+        // The first increment took effect. The next read and both retries
+        // timed out on their first byte. The bridge must be deselected.
+        assert_eq!(chip.p33_output, [0x80, 6, 0x5e, 0, 6, 4, 0x80, 0x80, 0x80]);
+        assert_eq!(chip.regs[&0x13e08], 0);
+        let retained = chip.p33_regs.take().expect("P33 registers");
+        assert_eq!(retained[&0x06], 4);
+        *chip = Chip {
+            p33_regs: Some(retained),
+            ..Chip::default()
+        };
+    });
+    let _board = Board::init();
+    CHIP.with_borrow(|chip| assert_eq!(chip.p33_regs, Some(configured_supplies())));
+}
+
+#[test]
+fn board_startup_finishes_a_regulator_switch_interrupted_by_reset() {
+    // The converter starts before the linear regulator stops. A reset
+    // between the two writes can leave both enabled in the P33 domain.
+    let mut retained = boot_supplies();
+    retained.insert(0x06, 7);
+    retained.insert(0x09, 15);
+    retained.insert(0x00, 0x77 | (1 << 3));
+    CHIP.with_borrow_mut(|chip| chip.p33_regs = Some(retained));
+    let _board = Board::init();
+    CHIP.with_borrow(|chip| assert_eq!(chip.p33_regs, Some(configured_supplies())));
+}
+
+#[test]
+fn supplies_reach_the_stock_levels_and_recover_from_a_failed_transfer() {
+    use crate::power::Error;
+    let _lock = POWER.lock().expect("P33 fixture");
+    let _board = Board::init();
+    let stock = configured_supplies();
     let start = |stall_at| {
         CHIP.with_borrow_mut(|chip| {
             chip.p33_output.clear();
             chip.p33_input.clear();
             chip.p33_stall_at = stall_at;
-            chip.p33_regs = Some(boot.clone());
+            chip.p33_regs = Some(boot_supplies());
         });
     };
     let regs = || CHIP.with_borrow(|chip| chip.p33_regs.clone().expect("P33 registers"));

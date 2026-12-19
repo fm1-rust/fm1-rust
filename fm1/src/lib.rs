@@ -134,9 +134,9 @@ impl Board {
             peripherals.timer5,
         );
         // The delays need TIMER4. Nothing loads the supplies yet, and no
-        // interrupt can use P33. If the bridge keeps failing, start at the
-        // bootloader's levels, which are enough without the radio.
-        #[cfg(fm1)]
+        // interrupt can use P33. If all attempts fail, startup continues
+        // with any writes already applied.
+        #[cfg(any(fm1, test))]
         let _ = (0..3).any(|_| power::set_up_supplies().is_ok());
         Self {
             #[cfg(feature = "audio")]
