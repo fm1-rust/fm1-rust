@@ -37,20 +37,23 @@ pub struct BootloaderId {
 }
 
 impl BootloaderId {
-    /// Check the signature and lowercase, NUL-padded alphanumeric board tag.
+    /// Check the signature and the board tag of one to eight lowercase
+    /// ASCII letters or digits. Unused bytes in the tag must be NUL.
     /// A missing build description does not invalidate the board tag.
     #[must_use]
     pub fn parse(bytes: &[u8; 48]) -> Option<Self> {
         let body = bytes.strip_prefix(b"AC79BLID")?;
         let (board, description) = body.split_first_chunk::<8>()?;
-        let end = board.iter().position(|&b| b == 0).unwrap_or(board.len());
-        if end == 0
-            || !board[..end]
-                .iter()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            || board[end..].iter().any(|&b| b != 0)
-        {
+        if board[0] == 0 {
             return None;
+        }
+        let mut padding = false;
+        for &byte in board {
+            match byte {
+                0 => padding = true,
+                b'a'..=b'z' | b'0'..=b'9' if !padding => (),
+                _ => return None,
+            }
         }
         Some(Self {
             board: *board,
@@ -59,15 +62,21 @@ impl BootloaderId {
     }
 
     /// The loader's printable ASCII version or build description, when present
-    /// and NUL-terminated within the 32-byte field.
+    /// and NUL-terminated within the 32-byte field. Ignore bytes after the NUL.
     #[must_use]
     pub fn version(&self) -> Option<&str> {
-        let end = self.description.iter().position(|&b| b == 0)?;
-        let text = &self.description[..end];
-        if text.is_empty() || !text.iter().all(|b| matches!(b, b' '..=b'~')) {
-            return None;
+        core::str::from_utf8(self.version_bytes()?).ok()
+    }
+
+    fn version_bytes(&self) -> Option<&[u8]> {
+        for (end, &byte) in self.description.iter().enumerate() {
+            match byte {
+                0 if end != 0 => return self.description.get(..end),
+                b' '..=b'~' => (),
+                _ => return None,
+            }
         }
-        core::str::from_utf8(text).ok()
+        None
     }
 }
 
@@ -95,6 +104,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn board_can_fill_the_field_or_use_a_single_byte() {
+        let mut bytes = [0xff; 48];
+        bytes[..8].copy_from_slice(b"AC79BLID");
+        for tag in [*b"a0z9g7b3", *b"0\0\0\0\0\0\0\0"] {
+            bytes[8..16].copy_from_slice(&tag);
+            assert_eq!(BootloaderId::parse(&bytes).expect("valid tag").board, tag);
+        }
+        for tag in [
+            [0; 8],
+            *b"fm\0x\0\0\0\0",
+            *b"FM1\0\0\0\0\0",
+            *b"fm-1\0\0\0\0",
+        ] {
+            bytes[8..16].copy_from_slice(&tag);
+            assert!(BootloaderId::parse(&bytes).is_none());
+        }
+    }
+
+    #[test]
+    fn version_requires_a_terminator_but_ignores_trailing_bytes() {
+        let mut id = BootloaderId {
+            board: FM1_BOARD,
+            description: [b'~'; 32],
+        };
+        assert_eq!(id.version(), None);
+        id.description[31] = 0;
+        assert_eq!(id.version().map(str::len), Some(31));
+        id.description[..4].copy_from_slice(b" ~\0\xff");
+        assert_eq!(id.version(), Some(" ~"));
+        for byte in [0, 0x1f, 0x7f, 0x80, 0xff] {
+            id.description[0] = byte;
+            assert_eq!(id.version(), None);
+        }
+    }
+
+    #[test]
     fn reject_bad_signature_or_padding_and_bound_the_description() {
         let mut bytes = [0; 48];
         bytes[..8].copy_from_slice(b"AC79BLID");
@@ -114,5 +159,59 @@ mod tests {
         }
         assert_eq!(chip_id(), None);
         assert_eq!(bootloader(), None);
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn loader_record_accepts_exactly_well_formed_tags() {
+        let bytes = kani::any::<[u8; 48]>();
+        let parsed = BootloaderId::parse(&bytes);
+
+        // A valid tag has a nonempty alphanumeric prefix, then only zeroes.
+        let tag = &bytes[8..16];
+        let end = tag.iter().position(|&b| b == 0).unwrap_or(tag.len());
+        let valid = &bytes[..8] == b"AC79BLID"
+            && end != 0
+            && tag[..end]
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && tag[end..].iter().all(|&b| b == 0);
+        assert_eq!(parsed.is_some(), valid);
+        if let Some(id) = parsed {
+            assert_eq!(id.board, tag);
+            // Check every description byte with one arbitrary position
+            // so the bound only needs to cover the eight-byte tag.
+            let index = usize::from(kani::any::<u8>() & 31);
+            assert_eq!(id.description[index], bytes[16 + index]);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn loader_version_bytes_match_the_printable_prefix() {
+        let id = BootloaderId {
+            board: FM1_BOARD,
+            description: kani::any(),
+        };
+        let version = id.version_bytes();
+
+        // Find the first NUL independently of the character checks.
+        let end = id.description.iter().position(|&b| b == 0);
+        let valid = end.is_some_and(|n| {
+            n != 0
+                && id.description[..n]
+                    .iter()
+                    .all(|&b| b.is_ascii_graphic() || b == b' ')
+        });
+        assert_eq!(version.is_some(), valid);
+        if let Some(text) = version {
+            assert_eq!(Some(text.len()), end);
+            assert_eq!(text.as_ptr(), id.description.as_ptr());
+        }
     }
 }

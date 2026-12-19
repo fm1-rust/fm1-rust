@@ -46,6 +46,18 @@ fm1_crt_start:
 5:	call main
 6:	goto 6b
 
+/* A second PAC claim violates the reset contract. Keep the first
+   owner's peripheral and interrupt state intact. The halted PC
+   distinguishes this case from the application's panic handler. */
+	.section .text.fm1_board_claim_failed,"ax",@progbits
+	.globl fm1_board_claim_failed
+fm1_board_claim_failed:
+	cli
+	csync
+	.globl fm1_board_claim_halted
+fm1_board_claim_halted:
+	goto fm1_board_claim_halted
+
 /* The pi32v2 LLVM backend can lower a trap (e.g. in an async timeout) to
    abort. A freestanding application may override this default halt. */
 	.section .text.abort,"ax",@progbits

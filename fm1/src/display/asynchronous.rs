@@ -82,7 +82,7 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
         {
             self.wait_for_dma().await;
             self.lcd.spi.wait_dma()?;
-            self.lcd.spi.start_dma(len, true);
+            self.lcd.spi.start_dma(len, true)?;
         }
         self.flush().await
     }
@@ -110,7 +110,7 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
         for chunk in pixels.chunks(CHUNK) {
             self.wait_for_dma().await;
             self.lcd.spi.wait_dma()?;
-            self.lcd.spi.stage_bytes(chunk, true);
+            self.lcd.spi.stage_bytes(chunk, true)?;
         }
         Ok(())
     }

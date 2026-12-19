@@ -13,6 +13,8 @@ use embedded_hal_nb::{nb, serial};
 #[cfg(feature = "midly")]
 mod events;
 mod hw;
+#[cfg(kani)]
+mod proofs;
 #[cfg(feature = "midly")]
 pub use events::{MidlyRx, midly};
 #[cfg(feature = "embedded-io")]

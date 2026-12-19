@@ -44,7 +44,7 @@ jobs:
       - run: cargo +stable test -p fm1 --all-features --locked
 
   kani:
-    name: Kani - power and radio startup
+    name: Kani - board startup and drivers
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

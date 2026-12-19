@@ -29,6 +29,29 @@ the caller. Bind TIMER5 and call `board.timers.on_interrupt()` in its handler
 to maintain the tick count. [The FM-1 RTICX crate][fm1-rticx] uses this
 entry path.
 
+## Reset and panic checks
+
+If the PAC is already claimed, `Board::take()` returns `None`. The
+`fm1::entry!` path runs once after the CRT clears RAM and has no caller
+to recover the board. A duplicate claim there stops CPU0 with interrupts
+masked at `fm1_board_claim_halted`, before driver setup. Inspect that PC
+in the ELF to distinguish the halt from an application panic.
+
+CI links the `startup-no-panic` example with the firmware profile and
+an intentionally undefined panic target. A surviving reference to the
+panic handler fails the link. The example retains the CPU1 hold routine,
+both board constructors, TIMER5, the loader identity and version readers,
+the reset snapshot, one TRS MIDI read, and display initialization. This
+checks the optimized pi32v2 image for that feature set. Applications and
+other driver operations can still panic. A stalled clock can still block
+a delay.
+
+The `board-claim` interpreter check starts both blink and the link fixture
+with poisoned SRAM. It checks the CRT's `.data` copy and `.bss` clear,
+verifies the TIMER5 vector and priority, then reenters `main` with the
+claim intact and peripheral registers unmapped. Only the named halt with
+interrupts masked passes the second entry.
+
 ## Board peripherals
 
 Board startup claims [`wl82-pac`](../wl82-pac/) once on CPU0. Let the
@@ -307,8 +330,17 @@ cargo kani setup
 cargo kani -p fm1 --lib --features bluetooth -Z stubbing --output-format terse -j 2
 ```
 
-The power harness varies the result of each setup attempt and checks the
-call count and reported outcome. Host tests exercise the P33 transfers.
+The startup harnesses run sequentially with modeled register accesses.
+They check CPU1 hold and debug-state restoration, the loader tag and
+printable version bytes, the board handoff, and TIMER5 installation and
+tick rollover. Separate P33 checks cover release on timeout, voltage
+steps, settling before retries, and the outcome of up to three attempts.
+The UART1 model checks claim, restart, and release. The SPI1 models check
+the DMA strip bounds and simulate completion or a stalled transfer during
+display startup. Host tests also exercise the final UTF-8 conversion.
+These checks cannot establish bus timing, DMA coherence, or behavior
+under concurrent execution.
+
 The radio harnesses check trim list construction and use (including a
 damaged length or ID), the V15 section five batch, analog register access
 in all three modes and neutral transmit setup. They use the compiled

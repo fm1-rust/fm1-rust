@@ -1,0 +1,45 @@
+//! Link-only check of the optimized pi32v2 reset path and first driver use.
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(target_os = "none", no_main)]
+
+use core::hint::{black_box, spin_loop};
+
+fm1::entry!(app);
+
+fn app(board: fm1::Board) -> ! {
+    // Retain the external runtime's constructor and the pre-CRT hold
+    // routine without executing either after the board has started.
+    black_box::<fn() -> Option<fm1::Board>>(fm1::Board::take);
+    #[cfg(target_os = "none")]
+    {
+        unsafe extern "C" {
+            fn fm1_cpu1_try_hold() -> core::ffi::c_int;
+        }
+        black_box::<unsafe extern "C" fn() -> core::ffi::c_int>(fm1_cpu1_try_hold);
+    }
+    black_box(board.supply_setup);
+    black_box(board.take_power().map(|power| power.reset_cause()));
+    if let Some(id) = fm1::identity::bootloader() {
+        black_box(id.version());
+    }
+    if let Some(mut rx) = board.take_trs_midi() {
+        let mut bytes = [0; 32];
+        let _ = black_box(rx.try_read(&mut bytes));
+        black_box(bytes);
+    }
+    let _display = black_box(board.display.init());
+    loop {
+        spin_loop();
+    }
+}
+
+#[cfg(target_os = "none")]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    // Intentionally undefined. If a panic edge survives optimization and
+    // section garbage collection, the firmware link must fail.
+    unsafe extern "C" {
+        safe fn fm1_startup_must_not_panic() -> !;
+    }
+    fm1_startup_must_not_panic()
+}

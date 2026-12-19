@@ -11,6 +11,9 @@ pub use asynchronous::{AsyncDisplay, on_spi1_interrupt};
 #[cfg(feature = "embedded-graphics")]
 pub mod graphics;
 
+#[cfg(kani)]
+mod proofs;
+
 use crate::{
     gpio::{ChipSelect, DataCommand, DisplayPins},
     registers::*,
@@ -30,6 +33,10 @@ const CHUNK: usize = SIZE as usize * 2 * 8;
 #[repr(C, align(4))]
 struct Staging([u8; CHUNK]);
 static mut DMA_BUFFER: Staging = Staging([0; CHUNK]);
+
+unsafe extern "C" {
+    fn fm1_dma_publish(bytes: *const u8, len: u32);
+}
 
 /// SPI1 clock relative to the peripheral (LSB) clock inherited from the bootloader.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -320,7 +327,7 @@ impl Spi1 {
     fn write_bytes_buffered(&mut self, bytes: &[u8]) -> Result<(), Error> {
         for chunk in bytes.chunks(CHUNK) {
             self.wait_dma()?;
-            self.stage_bytes(chunk, false);
+            self.stage_bytes(chunk, false)?;
         }
         Ok(())
     }
@@ -328,7 +335,7 @@ impl Spi1 {
     fn repeat_rgb565(&mut self, pixel: [u8; 2], count: usize) -> Result<(), Error> {
         for len in self.solid_transfers(pixel, count)? {
             self.wait_dma()?;
-            self.start_dma(len, false);
+            self.start_dma(len, false)?;
         }
         Ok(())
     }
@@ -346,37 +353,48 @@ impl Spi1 {
     ) -> Result<impl Iterator<Item = usize> + use<>, Error> {
         const PIXELS: usize = CHUNK / 2;
         self.wait_dma()?;
-        self.staging()[..count.min(PIXELS) * 2]
+        self.staging()?
             .as_chunks_mut::<2>()
             .0
+            .get_mut(..count.min(PIXELS))
+            .ok_or(Error::InvalidRegion)?
             .fill(pixel);
         let tail = (count % PIXELS) * 2;
         Ok(core::iter::repeat_n(CHUNK, count / PIXELS).chain((tail != 0).then_some(tail)))
     }
 
-    fn staging(&mut self) -> &mut [u8; CHUNK] {
-        debug_assert!(!self.failed && self.pending_since.is_none());
+    // Only a confirmed completion releases the strip. A timeout clears
+    // pending_since but leaves failed set, even if DMA later finishes.
+    fn check_idle(&self) -> Result<(), Error> {
+        if self.failed || self.pending_since.is_some() {
+            return Err(Error::Timeout);
+        }
+        Ok(())
+    }
+
+    fn staging(&mut self) -> Result<&mut [u8; CHUNK], Error> {
+        self.check_idle()?;
         let staging = &raw mut DMA_BUFFER;
         // SAFETY: the sole SPI1 transport owns the initialized static. Callers wait for
         // DMA completion and propagate timeouts before reaching here. The returned
         // borrow of self prevents starting another transfer while the slice is live.
-        unsafe { &mut (*staging).0 }
+        Ok(unsafe { &mut (*staging).0 })
     }
 
-    fn stage_bytes(&mut self, bytes: &[u8], interrupt: bool) {
-        self.staging()[..bytes.len()].copy_from_slice(bytes);
-        self.start_dma(bytes.len(), interrupt);
+    fn stage_bytes(&mut self, bytes: &[u8], interrupt: bool) -> Result<(), Error> {
+        self.staging()?
+            .get_mut(..bytes.len())
+            .ok_or(Error::InvalidRegion)?
+            .copy_from_slice(bytes);
+        self.start_dma(bytes.len(), interrupt)
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "All callers pass 1..=CHUNK bytes."
-    )]
-    fn start_dma(&mut self, len: usize, interrupt: bool) {
-        unsafe extern "C" {
-            fn fm1_dma_publish(bytes: *const u8, len: u32);
+    fn start_dma(&mut self, len: usize, interrupt: bool) -> Result<(), Error> {
+        self.check_idle()?;
+        if !(1..=CHUNK).contains(&len) {
+            return Err(Error::InvalidRegion);
         }
-        assert!((1..=CHUNK).contains(&len));
+        let len = u32::try_from(len).map_err(|_| Error::InvalidRegion)?;
         self.begin(true, interrupt);
         self.pending_since = Some(cycles());
 
@@ -386,9 +404,10 @@ impl Spi1 {
         let bytes = (&raw const DMA_BUFFER).cast::<u8>();
         // SAFETY: The first len bytes are initialized. The aligned strip is
         // reserved permanently and only reused after confirmed completion.
-        unsafe { fm1_dma_publish(bytes, len as u32) };
+        unsafe { fm1_dma_publish(bytes, len) };
         write(adr, bus_address(bytes));
-        write(cnt, len as u32);
+        write(cnt, len);
+        Ok(())
     }
 
     fn wait_dma(&mut self) -> Result<(), Error> {
