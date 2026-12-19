@@ -15,7 +15,7 @@ pub mod bluetooth;
 mod cpu0;
 #[cfg(feature = "cpu1-probe")]
 pub mod cpu1;
-#[cfg(fm1)]
+#[cfg(any(fm1, kani))]
 mod cpu1_hold;
 pub use cpu0::Cpu0;
 pub mod display;
@@ -111,6 +111,10 @@ impl Board {
 
     /// Called once by the runtime at the bootloader entry point.
     ///
+    /// If the PAC was already claimed, halt with interrupts masked before
+    /// touching any peripheral. The application cannot safely recover with
+    /// another set of handles.
+    ///
     /// # Safety
     ///
     /// Requires an FM-1 running on CPU0 with interrupts disabled, .data
@@ -118,16 +122,25 @@ impl Board {
     #[doc(hidden)]
     #[must_use]
     pub unsafe fn from_reset() -> Self {
+        #[cfg(fm1)]
+        let Some(peripherals) = wl82_pac::take() else {
+            unsafe extern "C" {
+                fn fm1_board_claim_failed() -> !;
+            }
+            // SAFETY: CPU0 is still in the masked reset prefix. The CRT
+            // halt touches no driver, stack data, or interrupt vector.
+            unsafe { fm1_board_claim_failed() }
+        };
         let board = Self::init(
             #[cfg(fm1)]
-            wl82_pac::take().expect("WL82 already claimed before board startup"),
+            peripherals,
         );
         time::install_tick_interrupt();
         board
     }
 
     fn init(#[cfg(fm1)] peripherals: wl82_pac::Peripherals) -> Self {
-        #[cfg(fm1)]
+        #[cfg(any(fm1, kani))]
         power::snapshot_reset_cause();
         let panel = panel::Play::init(
             #[cfg(fm1)]
@@ -147,9 +160,9 @@ impl Board {
         );
         // TIMER4 now provides the settling delays. Keep the last error
         // available to applications even if P33 remains inaccessible.
-        #[cfg(any(fm1, test))]
+        #[cfg(any(fm1, test, kani))]
         let supply_setup = power::setup_with_retries(power::set_up_supplies);
-        #[cfg(not(any(fm1, test)))]
+        #[cfg(not(any(fm1, test, kani)))]
         let supply_setup = power::SupplySetup::Unavailable;
         Self {
             supply_setup,

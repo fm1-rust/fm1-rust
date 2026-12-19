@@ -29,7 +29,7 @@ const CHIP_RESET: u8 = 1 << 4;
 static SYSTEM_RESET: AtomicU32 = AtomicU32::new(0);
 static P33_RESET: AtomicU32 = AtomicU32::new(u32::MAX);
 
-#[cfg(any(fm1, test))]
+#[cfg(any(fm1, test, kani))]
 pub(crate) fn snapshot_reset_cause() {
     SYSTEM_RESET.store(registers::read(0x100c0), Ordering::Relaxed);
     let flags = read_p33(0x12).map_or(u32::MAX, u32::from);
@@ -253,6 +253,15 @@ pub(crate) fn setup_with_retries(mut setup: impl FnMut() -> Result<(), Error>) -
     }
 }
 
+// A timeout on the final byte can leave the new setting in effect. Always
+// allow time to settle before returning the result, including to a retry.
+#[cfg(any(fm1, test, kani))]
+fn change_and_settle(command: u8, address: u8, data: u8, cycles: u32) -> Result<(), Error> {
+    let result = transfer(command, address, data);
+    crate::time::wait_cycles(cycles);
+    result.map(|_| ())
+}
+
 /// Set the on-chip supplies up as the stock firmware does. The bootloader
 /// leaves the 1.3 V supply on its linear regulator and the core at lower
 /// voltages. The radio calibration then stops at a random step or reads flash
@@ -263,7 +272,7 @@ pub(crate) fn setup_with_retries(mut setup: impl FnMut() -> Result<(), Error>) -
 /// and `fm1_power_stock`, which come from stock V15. Settings can survive a
 /// reset, so each step first checks or accepts that it's already done. Call
 /// again after an error.
-#[cfg(any(fm1, test))]
+#[cfg(any(fm1, test, kani))]
 pub(crate) fn set_up_supplies() -> Result<(), Error> {
     const LDO13: u8 = 1 << 2;
     const DCDC13: u8 = 1 << 3;
@@ -279,11 +288,7 @@ pub(crate) fn set_up_supplies() -> Result<(), Error> {
             }
             // The level occupies the low bits and is below its maximum, so
             // the increment can't carry into the other fields.
-            // The write may take effect even if its final byte times out.
-            // Allow the step to settle before the caller can retry.
-            let result = transfer(WRITE, address, value.wrapping_add(1));
-            crate::time::wait_cycles(100 * CYCLES_PER_US);
-            result?;
+            change_and_settle(WRITE, address, value.wrapping_add(1), 100 * CYCLES_PER_US)?;
         }
     }
 
@@ -291,10 +296,7 @@ pub(crate) fn set_up_supplies() -> Result<(), Error> {
     // regulator. Allow 1 ms to settle after each step.
     if read_p33(0x00)? & (LDO13 | DCDC13) != DCDC13 {
         for (command, bits) in [(OR, LDO13), (OR, DCDC13), (AND, !LDO13)] {
-            // As above, a timeout can leave the new setting in effect.
-            let result = transfer(command, 0x00, bits);
-            crate::time::wait_cycles(1000 * CYCLES_PER_US);
-            result?;
+            change_and_settle(command, 0x00, bits, 1000 * CYCLES_PER_US)?;
         }
     }
     transfer(WRITE, 0x01, 0x20)?;
@@ -321,20 +323,31 @@ fn transfer(command: u8, address: u8, data: u8) -> Result<u8, Error> {
     }
     let selected = (idle & !RTC) | SELECT;
     registers::write(CON, selected);
-    for byte in [command, address, data] {
+    let result = exchange(selected, [command, address, data]);
+    registers::write(CON, idle);
+    result
+}
+
+fn exchange(selected: u32, frame: [u8; 3]) -> Result<u8, Error> {
+    for byte in frame {
         registers::write(DAT, u32::from(byte));
         registers::write(CON, selected | START);
         // Read back the posted start before testing BUSY (Felucca's p33_xfer).
         let _ = registers::read(CON);
-        if !(0..1024).any(|_| registers::read(CON) & BUSY == 0) {
-            registers::write(CON, idle);
-            return Err(Error::Timeout);
-        }
+        wait_ready()?;
     }
-    let value = registers::read(DAT).to_le_bytes()[0];
-    registers::write(CON, idle);
-    Ok(value)
+    Ok(registers::read(DAT).to_le_bytes()[0])
 }
+
+fn wait_ready() -> Result<(), Error> {
+    (0..1024)
+        .any(|_| registers::read(CON) & BUSY == 0)
+        .then_some(())
+        .ok_or(Error::Timeout)
+}
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(kani)]
 #[kani::proof]

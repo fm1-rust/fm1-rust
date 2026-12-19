@@ -50,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stop at `fm1_board_claim_halted` on a duplicate reset claim. Reject
+  invalid SPI1 DMA lengths and attempts to reuse a busy or failed strip
+  before publishing it to hardware.
 - Allow voltage and regulator steps to settle before retrying a timed-out
   P33 write that may already have taken effect.
 - Reject invalid WL82 trim lists before the affected write. Report the

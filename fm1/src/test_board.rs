@@ -19,6 +19,7 @@ struct Chip {
     p33_output: Vec<u8>,
     p33_input: VecDeque<u8>,
     p33_frame_start: usize,
+    p33_busy_reads: usize,
     p33_stall_at: Option<usize>,
     p33_stall_from: Option<usize>,
     // TIMER4 count at the last supply step and its settling time in cycles.
@@ -100,6 +101,10 @@ pub(crate) fn read(addr: usize) -> u32 {
                 chip.regs.insert(0x11804, 0x8000 | u32::from(value));
             }
             chip.ticks
+        }
+        0x13e08 if chip.p33_busy_reads != 0 && chip.regs[&addr] & 1 != 0 => {
+            chip.p33_busy_reads = chip.p33_busy_reads.saturating_sub(1);
+            chip.regs[&addr] | 2
         }
         0x11d00 => {
             if !chip.dma_stuck {
@@ -225,6 +230,27 @@ pub(crate) fn write(addr: usize, mut value: u32) {
         }
         chip.regs.insert(addr, value);
     })
+}
+
+#[test]
+fn p33_poll_budget_excludes_the_posted_read() {
+    let _lock = POWER.lock().expect("P33 fixture");
+    let mut power = Board::init().take_power().expect("exclusive P33 owner");
+    const CON: usize = 0x13e08;
+    const IDLE: u32 = 0x108;
+    write(CON, IDLE);
+    // A posted read followed by 0..1023 busy polls must still leave
+    // room for a successful last poll. The next case must time out.
+    for busy in 0..=1024 {
+        CHIP.with_borrow_mut(|chip| chip.p33_busy_reads = 1 + busy);
+        let result = power.supply_status().map(|_| ());
+        if busy < 1024 {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert_eq!(result, Err(power::Error::Timeout));
+        }
+        assert_eq!(read(CON), IDLE);
+    }
 }
 
 #[test]
@@ -592,7 +618,8 @@ extern "C" fn fm1_timer5_isr() {
 unsafe extern "C" fn fm1_dma_publish(p: *const u8, n: u32) {
     CHIP.with_borrow_mut(|chip| {
         assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0x100); // CS low, DC high
-        assert_ne!(n, 0);
+        assert!((1..=3_840).contains(&n), "SPI1 strip length");
+        assert_eq!(p.addr() % 4, 0, "SPI1 strip alignment");
         // Require an ADR write for each transfer, even with the same strip.
         chip.regs.remove(&0x11d0c);
         assert!(chip.published.replace((p, n as usize)).is_none());

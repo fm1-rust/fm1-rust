@@ -108,12 +108,12 @@ impl Interface for SpiInterface {
                 clippy::arithmetic_side_effects,
                 reason = "The strip has at most CHUNK slots."
             )]
-            for (slot, byte) in self.0.staging().iter_mut().zip(&mut bytes) {
+            for (slot, byte) in self.0.staging()?.iter_mut().zip(&mut bytes) {
                 *slot = byte;
                 len += 1;
             }
             if len != 0 {
-                self.0.start_dma(len, false);
+                self.0.start_dma(len, false)?;
                 self.0.wait_dma()?;
             }
             if len < CHUNK {
