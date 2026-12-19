@@ -20,8 +20,13 @@ reads the jack switch. The second 3.5 mm jack accepts MIDI. The published board
 interfaces expose no microphone or analog line input. [Board inspection][teardown]
 and [manufacturer specifications][specs].
 
-Call `Output::render` from the ALNK0 interrupt. At the board's physical rate
-of 24 MHz / 544, the application has 69,632 TIMER4 ticks (2.90 ms) per half.
+Use `fm1_audio::FRAME_RATE` for oscillator tuning and sequencer timing.
+At the [stock rate][audio-clock] of 24 MHz / 544 (about 44,117.647 Hz),
+a sequence scheduled at 44,100 frames per second finishes 24 ms early
+per minute.
+
+Call `Output::render` from the ALNK0 interrupt. Each 128-frame half lasts
+`128 x 544 = 69,632` TIMER4 ticks (about 2.90 ms).
 The BSP reserves the last eighth of the service period for the DMA copy.
 Render into the cleared block, adding sources in signed Q23 units. The
 output applies a linear MASTER ramp and clips the mix once to the DAC range.
@@ -144,6 +149,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-audio.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
+[audio-clock]: https://github.com/fm1-rust/fm1-rust/blob/main/docs/audio-clock/README.md
 [teardown]: https://note.com/kurogedelix/n/n225a8e2374cd?hl=en
 [specs]: https://www.cuvave.com/product?id=fm-1
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-audio/LICENSE

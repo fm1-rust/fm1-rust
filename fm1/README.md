@@ -73,8 +73,13 @@ queries return `None` on the host.
 | `board.take_usb()` | Acquire the idle port. Use `try_into_midi(identity)` when USB is optional or `into_midi(identity)` when startup failure should panic. |
 | `board.audio.start()` | With the `audio` feature, stream signed Q23 stereo samples to the DAC through ALNK0. Use `into_stream()` to move ownership into an interrupt task. Dropping the stream stops DMA. |
 
-By default audio consumes 256 stereo frames about every 5.8 ms at the stock clock rate
-of 24 MHz / 544. `start_with_frames` and `into_stream_with_frames` select a
+Use `fm1::audio::FRAME_RATE` for tuning and sample-based timing. The stock
+ALNK0 clock runs at 24 MHz / 544 (about 44,117.647 stereo frames per second).
+A [ten-minute hardware measurement][audio-clock] found 544.000002 TIMER4
+ticks per frame. The USB audio input advertises a nominal 44,100 Hz.
+
+By default audio consumes 256 stereo frames about every 5.8 ms.
+`start_with_frames` and `into_stream_with_frames` select a
 smaller DMA half at startup. Submit a prepared block with `try_write`, or use
 `try_write_with` to render when the next half becomes available. A long blocking
 LCD transfer can miss the refill deadline and cause old samples to repeat.
@@ -1016,6 +1021,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.2.6/fm1/examples/blink.rs
 [rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-1
 [llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-1
+[audio-clock]: https://github.com/fm1-rust/fm1-rust/blob/main/docs/audio-clock/README.md
 [flasher]: https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md
 [felucca]: https://github.com/hugelton/felucca-bsp/tree/2a5af3dfc8bccb92e37d48a3e7e0bf9a5827e51f/boards/fm1
 [play-green]: https://github.com/Wulgaren/Araminta/blob/62911ec19b1010b16d2ab508e91eed08775386e6/firmware/src/ui_input.c#L29-L30

@@ -20,7 +20,12 @@ use crate::{
 pub const BLOCK_FRAMES: usize = 256;
 /// A block of left/right signed Q23 samples. Values outside the range are saturated on copy.
 pub type Block<const N: usize = BLOCK_FRAMES> = [[i32; 2]; N];
-/// Physical frame rate in hertz as a numerator and denominator.
+/// Nominal ALNK0 stereo frame rate in hertz as a numerator and denominator.
+///
+/// The stock clock uses 544 TIMER4 ticks per frame. At 24 MHz this gives
+/// about 44,117.647 Hz. Keep the ratio for tuning and sample-based timing.
+/// The rate measured against an external clock varies with the clocks' accuracy.
+/// See the [FM-1 clock measurement](https://github.com/fm1-rust/fm1-rust/blob/main/docs/audio-clock/README.md).
 pub const FRAME_RATE: (u32, u32) = (24_000_000, 544);
 
 const CON0: usize = 0x12e00;
