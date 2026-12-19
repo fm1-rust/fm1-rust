@@ -168,6 +168,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-hci"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0048816dbf43511d51f46514fada281890aa0190ada5170cf7bbb66259b611e7"
+dependencies = [
+ "bt-hci-transport",
+ "btuuid",
+ "embassy-sync",
+ "embedded-io",
+ "embedded-io-async",
+ "futures-intrusive",
+ "heapless 0.9.4",
+]
+
+[[package]]
 name = "bt-hci-transport"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -722,7 +737,7 @@ name = "fm1-bluetooth"
 version = "0.2.0-pre"
 dependencies = [
  "aes",
- "bt-hci",
+ "bt-hci 0.11.0",
  "ccm",
  "critical-section",
  "embassy-sync",
@@ -1723,7 +1738,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19a566cc37ceaff5cc2a6ff8cc02debd1ee6b95d59ced8830d005da8b080cbe9"
 dependencies = [
- "bt-hci",
+ "bt-hci 0.10.1",
  "embassy-futures",
  "embassy-sync",
  "embassy-time",
