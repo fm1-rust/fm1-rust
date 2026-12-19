@@ -1,0 +1,159 @@
+# fm1-fat32
+
+Browse FAT32 directories and stream files on the FM-1. The library is
+read-only, forbids unsafe code, and needs neither an allocator nor the
+standard library. [Embassy](https://docs.rs/embassy-usb-host/) handles
+USB enumeration and mass storage. [sdmmc-async](https://docs.rs/sdmmc-async/)
+provides the block interface, FAT32 implementation, and file cursors.
+
+**Power the stick externally.** Plug one drive directly into a powered
+OTG adapter. The FM-1 cannot supply VBUS. Hubs are unsupported. Use a
+setup meeting the [USB host DMA requirements](../fm1/README.md#usb-drive-host).
+Both examples use the same USB0 port as USB MIDI and the downloader.
+
+## USB browser
+
+Build the app-only image from the workspace root with the
+[pi32v2 toolchain](../fm1/README.md#build-and-flash).
+
+```sh
+./fm1/scripts/build-example.sh usb-browser
+```
+
+Flash `target/firmware/usb-browser.fwsc`. The app opens ROOT as soon as it
+mounts a drive. It accepts a FAT32 volume starting at sector zero or in the
+first supported MBR partition, with 512-byte logical blocks. This build
+does not support GPT, exFAT, or FAT16.
+
+| Control | Action |
+| --- | --- |
+| SELECT encoder | Move through the directory, six entries per page |
+| SEL | Open the highlighted folder or file |
+| HOME | Close the file or return to the parent folder |
+| PLAY | Drop the current mount and rescan |
+| Hold PLAY at boot or for two seconds while running | Return to download mode |
+
+Opening a file shows its size and first 32 bytes. To see a waveform, open
+a rekordbox DAT or EXT file under `PIONEER/USBANLZ`. The browser recognizes
+the PMAI header and streams records through [wavegraph-rbox](https://docs.rs/wavegraph-rbox/),
+an example dependency. It does not load the playlist database or decode audio.
+
+A PWAV overview covers the whole track. A PWV3 detail view and the PQTZ
+beat strip cover the first 7.2 seconds. Amber marks beat one of a bar.
+The overview and beat strip have different time scales. The display uses
+only the records present in the selected file.
+
+Long filenames are kept intact for opening. Labels longer than 22 characters
+are shortened in the middle. The browser remembers the selected row in
+up to 24 parent folders and holds a 1,024-byte UTF-8 path.
+
+The browser checks for removal while waiting for input, even on a cached
+file view. Removal discards the mount and all cursors. A read error shows
+the failing operation briefly before the app attempts a fresh connection.
+Tap PLAY to rescan after a fast swap.
+
+## Read a file
+
+The default `usb` feature uses the [BSP's USB host](../fm1/README.md#usb-drive-host).
+With `default-features = false`, any asynchronous `BlockDevice` can supply
+the sectors without linking the BSP or Embassy.
+
+After qualifying USB0 and starting the Embassy clock, borrow a fresh
+port and create a bus state per attempt. Open logical unit zero once.
+The resulting drive implements `BlockDevice` directly.
+
+```rust
+use fm1::usb_host::{Error as UsbError, StorageHost};
+use fm1_fat32::{Error, Volume, usb};
+
+async fn header(host: &mut StorageHost) -> Result<[u8; 4], Error<UsbError>> {
+    let port = host.embassy_port();
+    let bus = usb::BusState::new();
+    let device = usb::enumerate(&port, &bus).await.map_err(Error::Device)?;
+    let drive = device.open().await.map_err(Error::Device)?;
+    let mut volume = Volume::mount(drive).await?;
+    let mut file = volume.open_file("/FM1DEMO.DAT").await?;
+    let mut bytes = [0; 4];
+    if volume.read_file(&mut file, &mut bytes).await? != bytes.len() {
+        return Err(Error::TruncatedFile);
+    }
+    Ok(bytes)
+}
+```
+
+Use slash-separated paths. ASCII letters match case-insensitively. Keep a
+`File` cursor per stream. Borrow the mount and one cursor temporarily with
+`Reader::new(&mut volume, &mut file)` for asynchronous `embedded-io-async`
+reads and seeks. Each `read` stops at the next sector boundary to give the
+caller a chance to service another stream. Use `read_exact` for larger buffers.
+
+The USB driver stages a sector before publishing it to the cache. Discard
+the mount and all cursors on removal, failed I/O, or cancellation of a
+pending USB read. Never wait for the USB host inside the audio interrupt.
+
+Both apps use RTICX. The panel interrupt services Embassy timers and the
+long PLAY gesture even during USB waits. The example linker script reserves
+32 KiB for the CPU0 user stack and 24 KiB for the supervisor stack.
+
+## USB diagnostic
+
+```sh
+./fm1/scripts/build-example.sh usb-diagnostic
+```
+
+Flash `target/firmware/usb-diagnostic.fwsc`. No test file is needed. After
+attachment the test reads whole 4 KiB groups from alternating ends of
+the drive towards the middle. It skips a final partial group and repeats.
+Each group compares eight 512-byte reads with one 4 KiB read, alternating
+which goes first. A match establishes repeatability for that group. The
+drive may cache data, and neither copy is an independent reference.
+
+| Control | Action |
+| --- | --- |
+| SEL | Pause after the current group or resume |
+| HOME | Enter the browser. At ROOT, return to the previous run or pause state |
+| PLAY | Reconnect with fresh counters |
+| Hold PLAY for two seconds | Return to download mode |
+
+The dashboard reports cumulative KiB/s and the longest successful request
+in microseconds. TIMER4 measures the entire read including retries. Display
+updates, comparisons, and pauses are outside these intervals. The FAT32 row
+counts reads that reached the drive while mounting or browsing.
+
+- `VERIFIED` counts matching groups.
+- `RETRY` counts packet reissues.
+- `BOT` counts bulk-only recovery resets. It excludes the initial reset.
+  Embassy 0.1.0 can issue two resets for a bad status tag, one immediately
+  and another before retrying the command.
+- `LATE` counts pending bulk IN packets that completed during observation.
+
+Both apps use `with_bulk_in_probe()`. If USB0 still shows `BULK IN  CSR 0x20`
+at 500 ms, the driver observes the same request for up to 1,500 ms more.
+It never resends the request or reads its DMA buffer while waiting. The
+usual byte count and status checks still apply.
+
+A diagnostic failure detaches the controller and keeps the report on
+screen until PLAY. Photograph the screen before restarting. A register
+timeout identifies a local SIE access. A packet timeout shows the direction
+and last endpoint status byte. For a failed read the report includes the
+operation, phase, starting sector, sector count, bytes received, and time.
+CBW is the command, DATA is its payload, and CSW is its status reply.
+A mismatch identifies the sector and zero-based byte within it.
+
+The gap before the read includes any idle time, measured in 10 ms ticks.
+If a bulk IN packet remains pending, `USB FRAMES` replaces the gap line.
+It shows the local frame counter advance during the extra observation.
+Expect about one frame per millisecond. Zero indicates no observed advance.
+A question mark means the samples were inconclusive. A running counter
+alone cannot establish whether the stick received a token or sent a NAK.
+
+## Check on a computer
+
+```sh
+cargo test --locked -p fm1-fat32 --no-default-features
+cargo test --locked -p fm1-fat32 --all-features
+cargo test --locked -p fm1 --features usb-host --lib -- usb_host
+```
+
+Host tests cover sector images, cursor cancellation, and controller
+behavior. Check power, DMA, timing, and disconnects on the board.

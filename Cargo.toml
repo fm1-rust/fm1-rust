@@ -5,6 +5,7 @@ members = [
     "fm1-assets",
     "fm1-audio",
     "fm1-bluetooth",
+    "fm1-fat32",
     "fm1-cli",
     "fm1-controls",
     "fm1-graphics",

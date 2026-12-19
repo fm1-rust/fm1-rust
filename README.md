@@ -32,9 +32,10 @@ on screen, press **FX** to halve the output level and watch the trace shrink.
 | [`fm1-audio`](fm1-audio/) | Stereo output, master gain and interrupt timing | [![crates.io][fm1-audio-version]][fm1-audio-crate] | [![docs.rs][fm1-audio-docs-badge]][fm1-audio-docs] | [![Build status][fm1-audio-build]][fm1-audio-ci] |
 | [`fm1-cli`](fm1-cli/) | The `fm1` command for firmware packaging, USB logs and timing reports | [![crates.io][fm1-cli-version]][fm1-cli-crate] | [![CLI guide on docs.rs][fm1-cli-docs-badge]][fm1-cli-docs] | [![Build status][fm1-cli-build]][fm1-cli-ci] |
 | [`fm1-controls`](fm1-controls/) | Front-panel input and async scan delivery | [![crates.io][fm1-controls-version]][fm1-controls-crate] | [![docs.rs][fm1-controls-docs-badge]][fm1-controls-docs] | [![Build status][fm1-controls-build]][fm1-controls-ci] |
+| [`fm1-fat32`](fm1-fat32/) | Async read-only FAT32 files on USB drives | Unreleased | [Guide](fm1-fat32/README.md) | [CI](.github/workflows/fm1-fat32.yml) |
 | [`fm1-graphics`](fm1-graphics/) | Text grids and waveform plots over the BSP display | [![crates.io][fm1-graphics-version]][fm1-graphics-crate] | [![docs.rs][fm1-graphics-docs-badge]][fm1-graphics-docs] | [![Build status][fm1-graphics-build]][fm1-graphics-ci] |
 | [`fm1-rticx`](fm1-rticx/) | RTICX tasks and clocks for the FM-1 | [![crates.io][fm1-rticx-version]][fm1-rticx-crate] | [![docs.rs][fm1-rticx-docs-badge]][fm1-rticx-docs] | [![Build status][fm1-rticx-build]][fm1-rticx-ci] |
-| [`fm1-usb`](fm1-usb/) | Host USB discovery, bidirectional MIDI and log snapshots | [![crates.io][fm1-usb-version]][fm1-usb-crate] | [![docs.rs][fm1-usb-docs-badge]][fm1-usb-docs] | [![Build status][fm1-usb-build]][fm1-usb-ci] |
+| [`fm1-usb`](fm1-usb/) | Computer-side USB discovery, bidirectional MIDI, and log snapshots | [![crates.io][fm1-usb-version]][fm1-usb-crate] | [![docs.rs][fm1-usb-docs-badge]][fm1-usb-docs] | [![Build status][fm1-usb-build]][fm1-usb-ci] |
 | [`rticx-pi32v2`](rticx-pi32v2/) | RTICX runtime for AC791N CPU0 | [![crates.io][pi32v2-version]][pi32v2-crate] | [![docs.rs][pi32v2-docs-badge]][pi32v2-docs] | [![Build status][pi32v2-build]][pi32v2-ci] |
 | [`rticx-pi32v2-macro`](rticx-pi32v2-macro/) | Application macros for the pi32v2 runtime and FM-1 board crate | [![crates.io][macro-version]][macro-crate] | [![docs.rs][macro-docs-badge]][macro-docs] | [![Build status][macro-build]][macro-ci] |
 | [`wl82-pac`](wl82-pac/) | Owned peripheral handles generated from the [WL82 SVD](wl82-pac/wl82.svd) | Unreleased | [Register map and sources](wl82-pac/README.md) | [CI](https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-pac.yml) |
@@ -52,6 +53,8 @@ return to USB download mode on a physical FM-1.
 | [`display`](fm1/examples/display.rs) | Three vertical bars fill the screen in red, green and blue. |
 | [`graphics`](fm1/examples/graphics.rs) | RGB swatches with the label ST7789. Hold PLAY at startup for the framebuffer version of the card. |
 | [`tone`](fm1/examples/tone.rs) | A quiet, continuous square wave at about 441 Hz. |
+| [`usb-browser`](fm1-fat32/README.md#usb-browser) | Browse a FAT32 stick through a powered OTG adapter and view rekordbox ANLZ waveforms and beat grids. |
+| [`usb-diagnostic`](fm1-fat32/README.md#usb-diagnostic) | Compare 512-byte and 4 KiB reads, inspect USB errors, and switch to the browser with HOME. |
 
 The blink, display and tone examples have been observed on an FM-1 running M-Bootloader
 `2.4-395E6CC`. Start with the [firmware build and flashing instructions](fm1/README.md#build-and-flash).

@@ -1,49 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
-//! AC791N USB0 device PHY, indexed MUSB registers and endpoint DMA.
+//! AC791N USB0 device PHY and endpoint DMA.
 //! The CPU0 USB handle serializes all SIE and DMA accesses.
 
-pub(super) use crate::registers::csync as sync_tx;
-use crate::{
-    registers::{bus_address, clear, read, set, write},
-    time::{Timers, cycles},
+use crate::registers::{bus_address, clear, set, write};
+pub(super) use crate::registers::{csync as sync_tx, ssync as sync_rx};
+use crate::usb::{
+    CLOCK, CON1, EP0_ADR, EP0_CNT, EP1_CNT, EP1_RX, EP1_TX, IO, POWER, RX_ADDRESSES, RX_ENABLE,
+    RX_MAX, RXCSR, TX_ENABLE, TX_MAX, TXCSR, USB_ENABLE,
+};
+pub(super) use crate::usb::{
+    CON0, COUNT, CSR0, FADDR, INDEX, MAX_PACKET, detach, frame_number, rd, wr,
 };
 
-pub(super) const CON0: usize = 0x11800;
-const CON1: usize = 0x11804;
-const EP0_CNT: usize = 0x11808;
-const EP1_CNT: usize = 0x1180c;
-const EP0_ADR: usize = 0x11818;
-const EP1_TX: usize = 0x1181c;
-const EP1_RX: usize = 0x11820;
 #[cfg(feature = "usb-audio-capture")]
 const EP4_CNT: usize = 0x11834;
 #[cfg(feature = "usb-audio-capture")]
 const EP4_TX: usize = 0x11838;
-const IO: usize = 0x51000;
-const CLOCK: usize = 0x10010;
 
-pub(super) const FADDR: u8 = 0;
 pub(super) const INTR_TX: u8 = 2;
 pub(super) const INTR_RX: u8 = 4;
 pub(super) const INTR_USB: u8 = 6;
-const POWER: u8 = 1;
-const TX_ENABLE: u8 = 7;
-const RX_ENABLE: u8 = 9;
-const USB_ENABLE: u8 = 11;
 pub(super) const SUSPEND: u8 = 1;
 pub(super) const RESUME: u8 = 1 << 1;
 pub(super) const RESET: u8 = 1 << 2;
 pub(super) const DISCONNECT: u8 = 1 << 5;
-const FRAME: u8 = 12;
-pub(super) const INDEX: u8 = 14;
-pub(super) const CSR0: u8 = 17;
-const TXCSR: u8 = 17;
-const RXCSR: u8 = 20;
-const TX_MAX: u8 = 16;
-const RX_MAX: u8 = 19;
-pub(super) const COUNT: u8 = 22;
-pub(super) const MAX_PACKET: usize = 64;
 #[cfg(feature = "usb-audio-capture")]
 static mut AUDIO_TX: Buffer<192> = Buffer([0; 192]);
 
@@ -160,16 +141,6 @@ fn select_mode(mode: &core::sync::atomic::AtomicU8, desired: u8) -> bool {
 
 pub(super) type Result<T> = core::result::Result<T, super::RegisterTimeout>;
 
-pub(super) fn sync_rx() {
-    crate::registers::ssync();
-}
-
-pub(super) fn detach() {
-    write(CON0, 0);
-    write(CON1, 0);
-    write(IO, 0x0c);
-}
-
 fn guards() -> [(&'static str, *mut [u32; 4]); 2] {
     // SAFETY: project raw pointers to permanent fields without borrowing or
     // reading the payloads, which USB0 may own.
@@ -235,7 +206,7 @@ pub(super) fn attach() -> Result<()> {
     // Enumeration can write EP0 before a host application opens a MIDI port.
     // Activation must already cover control traffic and outstanding old writes.
     write(EP0_ADR, bus_address(Endpoint::Control.address()));
-    for reg in [EP1_RX, 0x11828, 0x11830, 0x1183c] {
+    for reg in RX_ADDRESSES {
         write(reg, bus_address(Endpoint::Out.address()));
     }
     set(IO, (1 << 10) | (1 << 9));
@@ -347,40 +318,6 @@ pub(super) fn service_capture(
     sync_tx();
     // Set TXPKTRDY and clear a previous isochronous underrun indication.
     wr(TXCSR, 1)
-}
-
-// Keep this transaction out of line. A powered FM-1 without a data host can
-// leave DONE clear indefinitely. Bound one transaction, then back off.
-#[inline(never)]
-fn transaction(command: u32) -> Option<u8> {
-    write(CON1, command);
-    sync_tx();
-    let start = cycles();
-    loop {
-        // The audio ISR can preempt a poll for longer than the timeout. Read DONE
-        // after sampling the deadline so a completed transfer always wins.
-        let expired = cycles().wrapping_sub(start) >= Timers::CRYSTAL_HZ / 10_000;
-        let value = read(CON1);
-        if value & 0x8000 != 0 {
-            return Some(value.to_le_bytes()[0]);
-        }
-        if expired {
-            return None;
-        }
-    }
-}
-
-pub(super) fn rd(reg: u8) -> Result<u8> {
-    transaction((u32::from(reg) << 8) | 0x4000).ok_or(super::RegisterTimeout::Read(reg))
-}
-pub(super) fn wr(reg: u8, val: u8) -> Result<()> {
-    transaction((u32::from(reg) << 8) | u32::from(val))
-        .map(|_| ())
-        .ok_or(super::RegisterTimeout::Write(reg))
-}
-
-pub(super) fn frame_number() -> Result<u16> {
-    Ok(u16::from_le_bytes([rd(FRAME)?, rd(FRAME + 1)? & 7]))
 }
 
 pub(super) fn halt(input: bool, halted: bool) -> Result<()> {
@@ -567,10 +504,11 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::usb_midi::{Identity, UsbError};
-
-    // The host MMIO fixture is thread-local. The USB claim and buffers are shared.
-    static USB: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::{
+        registers::read,
+        usb::tests::USB,
+        usb_midi::{Identity, UsbError},
+    };
 
     const ID: Identity = Identity {
         vendor_id: 0x1209,
@@ -685,12 +623,5 @@ mod tests {
         assert_eq!(read(CON0), 1);
         assert!(std::panic::catch_unwind(|| check_packet_count("EP0 byte count", 65)).is_err());
         assert_eq!(read(CON0), 0);
-    }
-
-    #[test]
-    fn a_completed_sie_read_wins_after_preemption() {
-        crate::test_board::complete_usb_on_timer_read(42);
-        assert_eq!(rd(INDEX).ok(), Some(42));
-        assert!(rd(INDEX).is_err()); // A controller that stays busy still times out.
     }
 }
