@@ -63,3 +63,58 @@ fn saved_wakers_only_wake_their_own_task() {
     dispatch();
     assert!(saved(&SECOND).is_none());
 }
+
+// The generated dispatcher borrows the same nonzero-sized task again after
+// the previous future has been dropped. Keep a reference into that task and
+// another into the future itself live across suspension.
+#[test]
+fn reborrow_task_after_pinned_drop() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use rticx_pi32v2::asynchronous::yield_now::yield_now;
+
+    struct Task(u32);
+    static mut TASK: Task = Task(0);
+    static BINDING: Binding<Task, u32> = Binding::new(|| {});
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    struct Held<'a>(&'a mut u32);
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            *self.0 = self.0.wrapping_add(1);
+            DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    async fn work(task: &mut Task, expected: u32) {
+        let held = Held(&mut task.0);
+        let mut bytes = [0_u8; 256];
+        let last = &mut bytes[255];
+        *last = 42;
+        yield_now().await;
+        assert_eq!(*last, 42);
+        assert_eq!(*held.0, expected);
+    }
+
+    let slot = Box::leak(Box::new(Slot::new(work)));
+    // SAFETY: this test is the sole owner of this permanent slot and binding.
+    unsafe { BINDING.install(slot) };
+    for n in 0_usize..2 {
+        // SAFETY: the single dispatcher only lends TASK after reserving the
+        // empty slot. No other code accesses TASK. The prior poll has dropped
+        // the previous future before this closure can be invoked again.
+        let started = unsafe {
+            BINDING.try_start(|| {
+                let expected = u32::try_from(DROPS.load(Ordering::Relaxed)).expect("two runs");
+                let task = &raw mut TASK;
+                (&mut *task, expected)
+            })
+        };
+        assert!(started);
+        // SAFETY: this thread exclusively drives the installed dispatcher.
+        unsafe { BINDING.poll() };
+        assert_eq!(DROPS.load(Ordering::Relaxed), n);
+        // SAFETY: the same dispatcher handles the self-wake from yield_now.
+        unsafe { BINDING.poll() };
+        assert_eq!(DROPS.load(Ordering::Relaxed), n.wrapping_add(1));
+    }
+}
