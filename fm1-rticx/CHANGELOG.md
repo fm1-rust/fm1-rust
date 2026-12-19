@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fm1_rticx::rticx::asynchronous::channel` and scan errors from
   `fm1_controls`. These types no longer share the `rtic-sync` definitions.
 
+### Fixed
+
+- Stop TIMER2 and clear its pending interrupt when starting `DeadlineClock`
+  with an already armed alarm. An empty queue could leave TIMER2 running.
+
 ## 0.2.2 (2026-12-12)
 
 ### Added

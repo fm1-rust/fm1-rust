@@ -4,6 +4,7 @@ use crate::{
     machine::{Memory, Region},
     symbol,
 };
+use elf::abi;
 use fm1_core::{Bus, Cpu};
 
 const RAM: u32 = 0x01c0_0000;
@@ -20,17 +21,46 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
     let data_end = symbol(elf, "__data_end")?;
     let load = symbol(elf, "__data_load")?;
     let bss = symbol(elf, "__bss_start")?..symbol(elf, "__bss_end")?;
-    // Blink has an empty .data section. The larger startup fixture also
-    // exercises the CRT's flash-to-SRAM copy before the first claim.
-    if data_start != data_end {
-        let data = elf
-            .section_header_by_name(".data")?
-            .ok_or("missing .data")?;
+    // The CRT uses these same symbols. Check them against the sections
+    // before trusting the ranges, including blink's empty .data.
+    let data = elf
+        .section_header_by_name(".data")?
+        .ok_or("missing .data")?;
+    let zero = elf.section_header_by_name(".bss")?.ok_or("missing .bss")?;
+    for (name, section, range) in [
+        (".data", &data, data_start..data_end),
+        (".bss", &zero, bss.clone()),
+    ] {
+        assert_eq!(
+            u64::from(range.start),
+            section.sh_addr,
+            "wrong {name} start"
+        );
+        assert_eq!(
+            u64::from(range.end),
+            section.sh_addr + section.sh_size,
+            "wrong {name} end"
+        );
+    }
+    if data.sh_size != 0 {
+        // fm1-cli places file bytes in flash at the PT_LOAD physical
+        // address. The section can begin partway through the segment.
+        let segment = elf
+            .segments()
+            .ok_or("missing ELF segments")?
+            .iter()
+            .find(|p| {
+                p.p_type == abi::PT_LOAD
+                    && p.p_offset <= data.sh_offset
+                    && data.sh_offset + data.sh_size <= p.p_offset + p.p_filesz
+                    && p.p_vaddr + (data.sh_offset - p.p_offset) == data.sh_addr
+            })
+            .ok_or("missing load segment for .data")?;
+        let flash = segment.p_paddr + (data.sh_offset - segment.p_offset);
+        assert_eq!(u64::from(load), flash, "wrong .data load address");
         let (bytes, _) = elf.section_data(&data)?;
-        assert_eq!(data.sh_addr, u64::from(data_start));
-        assert_eq!(bytes.len(), (data_end - data_start) as usize);
         mem.data.push(Region {
-            start: load,
+            start: flash.try_into()?,
             data: bytes.to_vec(),
             writable: false,
         });
