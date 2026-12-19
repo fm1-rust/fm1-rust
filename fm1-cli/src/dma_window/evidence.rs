@@ -221,7 +221,7 @@ impl Header {
         };
         let expected_word = if h.tag == WND3 { base } else { h.dest };
         if !base.is_multiple_of(64)
-            || !(0x01c4_0000..=0x01c7_a000).contains(&base)
+            || !(0x01c0_0000..=0x01c7_a000).contains(&base)
             || h.address_word != expected_word
             || h.tag == WND3
                 && controls

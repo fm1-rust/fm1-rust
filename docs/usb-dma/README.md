@@ -238,7 +238,7 @@ confinement mechanism or a justified bound on USB0's address generator.
 
 The separately named `axi_ram_write_range_limit`
 accepts addresses in `0x01bfe000..0x01c00000`. The BSP links ordinary data
-from `0x01c40000`. That routine cannot directly protect these buffers.
+from `0x01c00000`. That routine cannot directly protect these buffers.
 [WL82 AXI limits](https://github.com/tuya/TuyaOpen-JieLi/blob/8521d32608e3723b4016b1bf5a5e93c5de5674bc/chip/wl82/AC79_AIoT_SDK/cpu/wl82/debug.c#L1030-L1050) ·
 [BSP linker map](../../fm1/runtime/fm1.ld)
 

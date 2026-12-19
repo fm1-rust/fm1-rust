@@ -249,7 +249,7 @@ previous encoder so they run without RF hardware.
 
 For BLE MIDI, add [`fm1-bluetooth`][ble-stack] with its default `fm1`
 feature. This enables `fm1/bluetooth` and provides the `BluetoothExt`
-trait for `board.bluetooth`. Link XIP firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.
+trait for `board.bluetooth`.
 Call any `board.take_*` methods you need before moving `board.bluetooth`,
 since those methods borrow the whole board. Start the radio on CPU0 before
 launching CPU1 or streaming audio. Startup consumes the only Bluetooth port.
@@ -800,34 +800,40 @@ RTICX tasks and resource ceilings on the FM-1 continue to execute on CPU0.
 [cpu1-sequence]: https://github.com/jvitkauskas/pi32v2-isa/blob/058b89bb835d12b194a9f13f51ec153c1d6cc24b/docs/CPU1.md
 [cpu1-units]: https://sbegueria.github.io/fm1-dev-wiki/Second-Core.html
 
-### Stack watermarks and additional XIP RAM
+### SRAM and stack watermarks
 
-The following linker fragments are independent. Include either one after
-`fm1.ld` or `fm1-assets.ld` in the final application linker script.
+`fm1.ld` gives an application one 496 KiB SRAM region,
+`0x01c00000..0x01c7c000`. The two CPU0 stacks take the top 16 KiB. The rest
+holds statics, in this order:
 
-- `INCLUDE fm1-stack-watermark.x` paints the stacks at startup. Include it
-  after any custom stack layout, including `fm1-cpu1-stack.x`. Reserve the
-  entire range exclusively and set `__fm1_cpu0_stack_floor` for a custom
-  CPU0 supervisor stack. The defaults are 8 KiB per CPU0 stack and 1 KiB per
-  CPU1 probe stack. Call `fm1::stack::watermarks()` on each core outside
-  deadline-sensitive work. Untouched slots or values matching the paint can
-  overstate free space. Keep the hardware stack monitor enabled.
-- `INCLUDE fm1-xip-ram.x` exposes the regions below to flash-resident
-  applications that **reset on exit**. These areas can belong to the loader,
-  update stage, or download plug-ins at other times. Never return to those
-  programs or share their workspace while it is live. Check the
-  [m-bootloader memory map][loader-spec] for the target loader.
+| Section | Contents |
+| --- | --- |
+| `.fm1_uninit` | Storage the startup code neither copies nor clears. The Bluetooth driver keeps its 2.5 KiB of radio buffers here. |
+| `.bss` | Zeroed statics |
+| `.data` | Initialized statics and the code that runs from SRAM, at `0x01c40000` or above |
 
-| Input section | Start | Size |
-| --- | --- | --- |
-| `.fm1_stage` | `0x01c0c000` | 80 KiB |
-| `.fm1_plugins` | `0x01c20000` | 64 KiB |
-| `.fm1_app` | `0x01c30000` | 64 KiB |
+An ordinary `static` needs no attributes and can be as large as the space
+allows. For a large buffer that the firmware fills before reading, use
+`#[unsafe(link_section = ".fm1_uninit")]` on dedicated `MaybeUninit`
+storage. Startup then doesn't spend time clearing it.
 
-These sections are `NOLOAD`. Use `#[unsafe(link_section = ".fm1_app")]` on
-dedicated `MaybeUninit` storage, initialize it before reading, and keep
-initialization flags in ordinary RAM. Startup neither copies nor clears
-this storage. The default RAM region and firmware payload stay unchanged.
+The region includes memory that the bootloader, its update stage and the
+download plug-ins use at other times. An application never returns to them.
+It must hand over by a reset, as `enter_download_mode()` does. Check the
+[m-bootloader memory map][loader-spec] for the target loader.
+
+A direct call on pi32v2 reaches 4 MiB. Code at the bottom of SRAM would be out
+of reach of code in flash, so `.data` starts at `0x01c40000` even when little
+lies below it.
+
+Include `fm1-stack-watermark.x` after `fm1.ld` or `fm1-assets.ld` in the
+final application linker script to paint the stacks at startup. Include it
+after any custom stack layout, including `fm1-cpu1-stack.x`. Reserve the
+entire range exclusively and set `__fm1_cpu0_stack_floor` for a custom
+CPU0 supervisor stack. The defaults are 8 KiB per CPU0 stack and 1 KiB per
+CPU1 probe stack. Call `fm1::stack::watermarks()` on each core outside
+deadline-sensitive work. Untouched slots or values matching the paint can
+overstate free space. Keep the hardware stack monitor enabled.
 
 [loader-spec]: https://github.com/jvitkauskas/m-bootloader/blob/eb4f2c1f83f30f99508d065cb98089e086b2440e/docs/SPEC.md
 

@@ -3,7 +3,6 @@
 //! The BSP owns the registers, DMA arena, and interrupt vectors 29 and 45.
 //! A [`Handler`] owns the state that interprets link packets. For the BLE MIDI
 //! central and peripheral, use the `fm1-bluetooth` crate with its `fm1` feature.
-//! Link radio firmware with `-Tfm1.ld -Tfm1-xip-ram.x`.
 
 mod hardware;
 pub use hardware::adapter::{Foreground, Radio, Storage};

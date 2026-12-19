@@ -39,7 +39,7 @@ impl PreparedController {
 impl Controller<'static> {
     /// Start the WL82 in the idle state on CPU0. Configure its random
     /// address through HCI before initiating a connection or active scan.
-    /// Call before starting CPU1. Link with `-Tfm1.ld -Tfm1-xip-ram.x`.
+    /// Call before starting CPU1.
     ///
     /// # Errors
     /// Returns the BSP startup error if the radio cannot be initialized.

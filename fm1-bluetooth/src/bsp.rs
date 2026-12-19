@@ -63,8 +63,8 @@ pub struct BleMidi {
 /// Either role consumes the `bluetooth` field of [`fm1::Board`]. A failed
 /// start or a dropped endpoint leaves the radio reserved until reset.
 ///
-/// Link XIP firmware with `-Tfm1.ld -Tfm1-xip-ram.x`. Start from CPU0 before
-/// the audio worker. The radio owns CPU0 interrupts 29 and 45 at priority 2.
+/// Start from CPU0 before the audio worker. The radio owns CPU0 interrupts
+/// 29 and 45 at priority 2.
 pub trait BluetoothExt {
     /// Calibrate the radio and advertise as `FM-1 XXXX` with a new random
     /// static address. No flash settings are read or written. Call once in

@@ -212,46 +212,41 @@ impl Linker {
         fs::write(&source, main)?;
         self.assemble(&source, "test.o")?;
         let plain = ["-Tfm1.ld", "startup.a"];
-        let extra = ["-Tfm1.ld", "-Tfm1-xip-ram.x", "startup.a"];
         let original = self.link_objects(&plain, None)?;
         self.check_stack_paint(main, &original)?;
         self.check_wrapped_start(main)?;
 
         let ram = format!(
             "{main}
+            .section .fm1_uninit,\"aw\",@nobits
+            .space 131072
             .section .fm1_stage,\"aw\",@nobits
-            .space 81920
-            .section .fm1_plugins,\"aw\",@nobits
-            .space 65536
-            .section .fm1_app,\"aw\",@nobits
+            .space 2528
+            .bss
             .space 65536
         "
         );
         fs::write(&source, &ram)?;
         self.assemble(&source, "test.o")?;
-        self.link_objects(&plain, Some("include fm1-xip-ram.x"))?;
-        let image = self.link_objects(&extra, None)?;
+        let image = self.link_objects(&plain, None)?;
         assert_eq!(
-            load_regions(&original, true, &[])?.app,
-            load_regions(&image, true, &[])?.app
+            load_regions(&original, true, &[])?.app.len(),
+            load_regions(&image, true, &[])?.app.len()
         );
         let elf = super::ElfBytes::<super::LittleEndian>::minimal_parse(&image)
             .map_err(super::invalid)?;
         for (name, address) in [
-            (".fm1_stage", 0x01c0_c000),
-            (".fm1_plugins", 0x01c2_0000),
-            (".fm1_app", 0x01c3_0000),
+            (".fm1_uninit", 0x01c0_0000),
+            (".bss", 0x01c0_0000 + 131_072 + 2528),
         ] {
             let section = super::named_section(&elf, name)?;
             assert_eq!(section.sh_type, super::abi::SHT_NOBITS);
             assert_eq!(section.sh_addr, address);
         }
-        let painted = [
-            "-Tfm1.ld",
-            "-Tfm1-xip-ram.x",
-            "-Tfm1-stack-watermark.x",
-            "startup.a",
-        ];
+        self.sram_code(main)?;
+        fs::write(&source, &ram)?;
+        self.assemble(&source, "test.o")?;
+        let painted = ["-Tfm1.ld", "-Tfm1-stack-watermark.x", "startup.a"];
         let image = self.link_objects(&painted, None)?;
         assert!(
             load_regions(&image, true, &[])?.app.len()
@@ -261,7 +256,7 @@ impl Linker {
         bad.extend(painted);
         self.link_objects(&bad, Some("invalid CPU0 stack watermark bounds"))?;
 
-        // Combine all three SRAM regions with XIP assets and one factory slot.
+        // Combine uninitialized SRAM with XIP assets and one factory slot.
         // Only initialized data belongs in the application payload.
         fs::write(
             &source,
@@ -284,7 +279,6 @@ impl Linker {
             "--defsym=__fm1_storage_copy_sectors=3",
             "-Tfm1-assets.ld",
             "-Tfm1-storage.x",
-            "-Tfm1-xip-ram.x",
             "-Tfm1-stack-watermark.x",
             "startup.a",
         ];
@@ -329,9 +323,35 @@ impl Linker {
         self.assemble(&source, "test.o")?;
         self.link_objects(&combined, Some("overflow"))?;
 
-        fs::write(&source, format!("{ram}.space 1\n"))?;
-        self.assemble(&source, "test.o")?;
-        self.link_objects(&extra, Some("overflow"))?;
+        Ok(())
+    }
+
+    // Code in .data must stay within a direct call of flash, however little
+    // .bss there is, and one static can still take all the SRAM but the stacks.
+    fn sram_code(&self, main: &str) -> io::Result<()> {
+        const STATICS: u64 = 0x7c000 - 0x4000; // less the two 8 KiB stacks
+        let source = self.dir.path().join("sram.s");
+        for (bss, data, error) in [
+            (4, 0x01c4_0000, None),
+            (0x40000, 0x01c4_0000, None),
+            (0x40004, 0x01c4_0004, None),
+            (STATICS - 4, 0x01c0_0000 + STATICS - 4, None),
+            (STATICS, 0, Some("overlap reserved stacks")),
+        ] {
+            fs::write(
+                &source,
+                format!("{main}.data\n.long 1\n.bss\n.space {bss}\n"),
+            )?;
+            self.assemble(&source, "test.o")?;
+            let image = self.link_objects(&["-Tfm1.ld", "startup.a"], error)?;
+            if error.is_none() {
+                let elf = super::ElfBytes::<super::LittleEndian>::minimal_parse(&image)
+                    .map_err(super::invalid)?;
+                assert_eq!(super::named_section(&elf, ".data")?.sh_addr, data);
+                // NOLOAD storage below .data must not become zeros in the file.
+                assert!(load_regions(&image, true, &[])?.app.len() < 4096);
+            }
+        }
         Ok(())
     }
 }
