@@ -131,7 +131,9 @@ jobs:
       - *install-alsa
       # fm1-cli is binary-only. Remove each unreleased library exclusion
       # once its first release provides a baseline on crates.io.
-      - run: cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth --exclude fm1-fat32 --exclude wl82-pac --all-features
+      - run: >-
+          cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth
+          --exclude fm1-fat32 --exclude wl82-hal --exclude wl82-pac --all-features
 
   typos:
     runs-on: ubuntu-latest

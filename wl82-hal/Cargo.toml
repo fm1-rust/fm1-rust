@@ -1,0 +1,16 @@
+[package]
+name = "wl82-hal"
+description = "Hardware abstraction for the JieLi WL82 (AC791N) microcontroller"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license = "MIT"
+repository = "https://github.com/fm1-rust/fm1-rust"
+keywords = ["wl82", "ac791n", "pi32v2"]
+categories = ["embedded", "hardware-support", "no-std"]
+
+[dependencies]
+wl82-pac.workspace = true
+
+[lints]
+workspace = true

@@ -72,6 +72,17 @@ pub struct Board {
     pub bluetooth: bluetooth::BluetoothPort,
     /// Shared 74HC595 column selector, PLAY LED and button.
     pub panel: panel::Play,
+    /// Independent countdown in 24 MHz crystal cycles. Only converting
+    /// the handle to an alarm touches TIMER2.
+    ///
+    /// ```compile_fail,E0382
+    /// fn duplicate(board: fm1::Board) {
+    ///     let alarm = board.timer2.into_alarm();
+    ///     drop(alarm);
+    ///     let again = board.timer2.into_alarm();
+    /// }
+    /// ```
+    pub timer2: time::Timer2,
     /// Free-running crystal timer and 100 Hz interrupt clock.
     pub timers: time::Timers,
     /// SPI1 and ST7789 panel. Call `init` when the screen is needed.
@@ -130,8 +141,6 @@ impl Board {
         // accessed through the existing drivers remain reserved until reset.
         let timers = time::Timers::start(
             #[cfg(fm1)]
-            peripherals.timer2,
-            #[cfg(fm1)]
             peripherals.timer4,
             #[cfg(fm1)]
             peripherals.timer5,
@@ -157,6 +166,12 @@ impl Board {
                 rng: peripherals.rng,
             },
             panel,
+            #[cfg(fm1)]
+            timer2: time::Timer2::new(peripherals.timer2),
+            #[cfg(all(test, not(fm1)))]
+            timer2: time::Timer2::simulated(test_board::write),
+            #[cfg(not(any(fm1, test)))]
+            timer2: time::Timer2::simulated(|_, _| {}),
             timers,
             display: display::DisplayPort::new(
                 pc.display,

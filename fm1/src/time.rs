@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT-0
 //! AC791N timers referenced to the 24 MHz crystal.
 
-mod alarm;
-pub use alarm::Alarm;
+pub use wl82_hal::timer::{Alarm, Timer2};
 
 use crate::{Token, panel::Controls, registers::write};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -101,7 +100,6 @@ impl<const BASE: usize> Timer<wl82_pac::Periph<wl82_pac::timer0::RegisterBlock, 
 #[derive(Debug)]
 pub struct Timers {
     _core: Token,
-    alarm: Option<Timer<wl82_pac::Timer2>>,
     _clock: Timer<wl82_pac::Timer4>,
     tick: Timer<wl82_pac::Timer5>,
 }
@@ -112,7 +110,6 @@ impl Timers {
     pub const TICK_HZ: u32 = 100;
 
     pub(crate) fn start(
-        #[cfg(fm1)] alarm: wl82_pac::Timer2,
         #[cfg(fm1)] clock: wl82_pac::Timer4,
         #[cfg(fm1)] tick: wl82_pac::Timer5,
     ) -> Self {
@@ -127,10 +124,6 @@ impl Timers {
         SUBTICKS.store(0, Relaxed);
         let mut timers = Self {
             _core: Token::new(),
-            alarm: Some(Timer::new(
-                #[cfg(fm1)]
-                alarm,
-            )),
             _clock: clock,
             tick: Timer::new(
                 #[cfg(fm1)]
@@ -142,12 +135,6 @@ impl Timers {
         timers.tick.period(Self::CRYSTAL_HZ / 4 / Self::TICK_HZ - 1);
         timers.tick.control(0x4019);
         timers
-    }
-
-    /// Take the independent TIMER2 alarm once. TIMER4 and TIMER5 keep running.
-    #[must_use]
-    pub fn take_alarm(&mut self) -> Option<Alarm> {
-        self.alarm.take().map(Alarm::new)
     }
 
     /// Acknowledge TIMER5 and advance the 100 Hz clock when due. Call once per interrupt

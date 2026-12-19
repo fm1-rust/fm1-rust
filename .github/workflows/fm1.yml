@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &fm1-paths
       - 'fm1/**'
+      - 'wl82-hal/**'
       - 'wl82-pac/**'
       - 'fm1-cli/**'
       - 'tools/firmware-checks/**'

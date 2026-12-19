@@ -517,15 +517,16 @@ timeouts. The clock wraps after 2³² ticks of 10 ms. Keep deadlines less
 than 2³¹ ticks ahead. The blink example advances an absolute deadline each
 period so work done in the task does not accumulate as drift.
 
-For finer deadlines, take TIMER2 before moving the board timers into the
-panel or 100 Hz clock task. The deadline clock owns its interrupt handler.
-The const argument sets its RTICX priority.
+For finer deadlines, pass the independent TIMER2 alarm to the deadline
+clock. The clock owns its interrupt handler. The const argument sets
+its RTICX priority. You can move `board.timers` into the panel or 100 Hz
+clock task first.
 
 ```rust
 use fm1_rticx::time::{DeadlineClock, ExtU32, Timebase};
 
-# fn init(board: &mut fm1_rticx::bsp::Board) -> DeadlineClock {
-let delay = DeadlineClock::start::<3>(board.timers.take_alarm().expect("one TIMER2 alarm"));
+# fn init(board: fm1_rticx::bsp::Board) -> DeadlineClock {
+let delay = DeadlineClock::start::<3>(board.timer2.into_alarm());
 # delay
 # }
 
@@ -566,13 +567,15 @@ delay that needs a slot panics when all slots are in use.
 Use `start_with_slots` to choose a different budget per clock. For example,
 an application using `static_cell` can give TIMER2 room for 32 pending waits.
 
-```rust,ignore
+```rust
 use fm1_rticx::time::{DeadlineClock, TimerSlot};
 use static_cell::ConstStaticCell;
 
+# fn init(board: fm1_rticx::bsp::Board) {
 static SLOTS: ConstStaticCell<[TimerSlot; 32]> =
     ConstStaticCell::new([const { TimerSlot::EMPTY }; 32]);
-DeadlineClock::start_with_slots::<3>(board.timers.take_alarm().unwrap(), SLOTS.take());
+DeadlineClock::start_with_slots::<3>(board.timer2.into_alarm(), SLOTS.take());
+# }
 ```
 
 The queue scans the slot array with interrupts masked when finding the next

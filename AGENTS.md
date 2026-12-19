@@ -87,10 +87,12 @@ can return with only part of the supply setup applied.
 
 # BSP and protocol crates
 
-Keep hardware drivers in `fm1`. The BSP claims the `wl82-pac` handles
-and owns DMA buffers, interrupt entry points, and the synchronization
-needed to lend a peripheral safely. Gate optional drivers behind Cargo
-features.
+Put chip-specific operations that need only an owned PAC handle in
+`wl82-hal`. For example, TIMER2 can stop, acknowledge, and rearm without
+knowing which board or scheduler uses it. The FM-1 BSP claims
+`wl82-pac` once, assigns peripherals, and owns board wiring, startup
+order, DMA buffers, interrupt entry points, and synchronization. Gate
+optional drivers behind Cargo features.
 
 Put protocol state machines and application behavior in higher-level
 crates. Dependencies point from those crates to `fm1`. Keep hardware

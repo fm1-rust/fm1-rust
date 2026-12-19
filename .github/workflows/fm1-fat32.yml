@@ -10,6 +10,7 @@ on:
       - 'fm1-cli/**'
       - 'rticx-pi32v2/**'
       - 'rticx-pi32v2-macro/**'
+      - 'wl82-hal/**'
       - 'wl82-pac/**'
       - Cargo.toml
       - Cargo.lock

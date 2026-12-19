@@ -12,6 +12,7 @@ categories = ["embedded", "hardware-support", "no-std"]
 [dependencies]
 embedded-hal = "1"
 embedded-hal-nb = "1"
+wl82-hal.workspace = true
 wl82-pac.workspace = true
 
 # optional dependencies
