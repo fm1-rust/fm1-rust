@@ -13,6 +13,7 @@ use registers::*;
 #[derive(Default)]
 struct Chip {
     regs: BTreeMap<usize, u32>,
+    timer2_writes: Vec<(usize, u32)>,
     ticks: u32,
     usb_reply: Option<u8>,
     p33_output: Vec<u8>,
@@ -181,6 +182,9 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             if rising & 2 != 0 {
                 chip.latched.push(chip.shifted);
             }
+        }
+        if (0x10600..0x10610).contains(&addr) {
+            chip.timer2_writes.push((addr, value));
         }
         if addr == 0x10600 {
             let pending = chip.regs.get(&addr).copied().unwrap_or_default() & (1 << 15);
@@ -596,23 +600,54 @@ unsafe extern "C" fn fm1_dma_publish(p: *const u8, n: u32) {
 }
 
 #[test]
+fn unused_timer2_keeps_the_bootloaders_settings() {
+    CHIP.with_borrow_mut(|chip| {
+        chip.regs.insert(0x10600, 0x8009);
+    });
+    {
+        let _board = Board::init();
+    }
+    CHIP.with_borrow(|chip| assert!(chip.timer2_writes.is_empty()));
+    assert_eq!(read(0x10600), 0x8009);
+}
+
+#[test]
 fn timer2_alarm_arms_acknowledges_and_leaves_other_timers_alone() {
-    let mut timers = time::Timers::start();
+    CHIP.with_borrow_mut(|chip| {
+        chip.regs.insert(0x10600, 0x8009);
+    });
+    let board = Board::init();
+    let _clocks = board.timers;
     let clocks = (read(0x10800), read(0x10900));
-    let mut alarm = timers.take_alarm().expect("first claim");
-    assert!(timers.take_alarm().is_none());
+    let mut alarm = board.timer2.into_alarm();
+    assert_eq!(read(0x10600), 0);
     alarm.arm_after(500_000);
     assert_eq!(
         (read(0x10600), read(0x10604), read(0x10608)),
         (9, 0, 500_000)
     );
+    CHIP.with_borrow_mut(|chip| {
+        chip.regs.insert(0x10600, 0x8009);
+        chip.regs.insert(0x10604, 123);
+        chip.timer2_writes.clear();
+    });
     alarm.arm_after(0);
+    CHIP.with_borrow(|chip| {
+        assert_eq!(
+            chip.timer2_writes,
+            [(0x10600, 0x4000), (0x10604, 0), (0x10608, 1), (0x10600, 9)]
+        );
+    });
+    assert_eq!(read(0x10600), 9);
     assert_eq!(read(0x10608), 1);
+    alarm.cancel();
+    assert_eq!(read(0x10600), 0);
+    alarm.arm_after(u32::MAX);
+    assert_eq!(read(0x10608), u32::MAX);
     CHIP.with_borrow_mut(|chip| {
         chip.regs.insert(0x10600, 9 | (1 << 15));
     });
     drop(alarm);
-    assert!(timers.take_alarm().is_none());
     assert_eq!(read(0x10600), 0);
     assert_eq!((read(0x10800), read(0x10900)), clocks);
 }

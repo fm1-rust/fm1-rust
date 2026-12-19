@@ -13,6 +13,7 @@ members = [
     "fm1-usb",
     "rticx-pi32v2",
     "rticx-pi32v2-macro",
+    "wl82-hal",
     "wl82-pac",
 ]
 # Keep the default firmware workspace build independent of the host MIDI stack.
@@ -38,6 +39,7 @@ fm1-graphics = { version = "0.3.0-pre", path = "fm1-graphics" }
 fm1-usb = { version = "0.2", path = "fm1-usb" }
 rticx-pi32v2 = { version = "0.3.0", path = "rticx-pi32v2" }
 rticx-pi32v2-macro = { version = "0.3.0", path = "rticx-pi32v2-macro" }
+wl82-hal = { version = "0.1.0", path = "wl82-hal" }
 wl82-pac = { version = "0.1", path = "wl82-pac" }
 
 [workspace.lints.clippy]

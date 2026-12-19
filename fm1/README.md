@@ -34,9 +34,10 @@ entry path.
 Board startup claims [`wl82-pac`](../wl82-pac/) once on CPU0. Let the
 BSP make that claim. Calling `wl82_pac::take()` first prevents the board
 from starting. Move the board fields into their tasks. For example,
-`board.display` owns SPI1 and `board.timers` owns TIMER2, TIMER4, and
-TIMER5. Taking an alarm moves TIMER2 out of the clock driver. With
-`bluetooth` enabled, `board.bluetooth` owns the BLE baseband and RNG.
+`board.display` owns SPI1 and `board.timers` owns TIMER4 and TIMER5.
+`board.timer2` is an independent [WL82 HAL](../wl82-hal/) handle. Move
+it into an alarm before or after moving `board.timers`. With `bluetooth`
+enabled, `board.bluetooth` owns the BLE baseband and RNG.
 
 The display and codec share GPIO port C. Startup separates the display
 lines (PC7 through PC10) from the audio lines (PC0, PC1, PC2, and PC6).
@@ -64,7 +65,8 @@ queries return `None` on the host.
 | `board.panel.into_controls()` | Scan 14 panel buttons, 27 piano keys and their indicators, seven encoders, both PLAY/STOP LED channels, and the 10-bit MASTER potentiometer. |
 | `board.panel.into_touch_controls()` | Scan the same panel with per-key strike velocity and polyphonic aftertouch. |
 | `board.panel.into_matrix()` | Select one of 11 columns, sample six switch rows or drive the four LED rows. The application controls scan timing and debounce. |
-| `board.timers` | TIMER4 provides a 24 MHz cycle counter and `DelayNs`. TIMER5 counts 10 ms ticks. `take_alarm()` hands out the independent TIMER2 countdown once. |
+| `board.timer2.into_alarm()` | Stop TIMER2 and clear any retained interrupt. Arm it in 24 MHz crystal cycles. |
+| `board.timers` | TIMER4 provides a 24 MHz cycle counter and `DelayNs`. TIMER5 counts 10 ms ticks. |
 | `board.display.init()` | Initialize the 240 × 240 ST7789 LCD. `write_rect` sends big-endian RGB565 pixels by DMA. `write_rect_buffered` lets drawing overlap the last transfer, `flush` waits for it, and `fill_rect` repeats a solid color from SRAM. |
 | `board.headphones` | Read the raw PB5 jack switch with `is_inserted()` or `InputPin`. |
 | `board.take_power()` | Read the 5 V detector, charger and boot reset flags. Arm or feed the watchdog and reboot the instrument. For battery level, enable PB1 sampling on either panel scanner. |

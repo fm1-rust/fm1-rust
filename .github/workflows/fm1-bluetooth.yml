@@ -11,6 +11,7 @@ on:
       - 'rticx-pi32v2/**'
       - 'rticx-pi32v2-macro/**'
       - 'fm1/**'
+      - 'wl82-hal/**'
       - 'wl82-pac/**'
       - 'fm1-cli/**'
       - 'tools/ble-hercules/**'
