@@ -1,5 +1,10 @@
 # wl82-pac
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 A partial, community-maintained peripheral access crate for the JieLi WL82
 (AC791N) in the M-VAVE FM-1. It covers the BLE baseband, RNG, timers,
 clocks, pin routing, GPIO, SPI, UART, ALNK0, DMA, and DCP. Firmware builds use
@@ -227,6 +232,14 @@ width against the expanded SVD without touching hardware. The PAC tests
 also check selected offsets against independent evidence, ownership, and
 compile-time restrictions.
 
+[crate-badge]: https://img.shields.io/crates/v/wl82-pac?logo=rust
+[crate]: https://crates.io/crates/wl82-pac
+[docs-badge]: https://docs.rs/wl82-pac/badge.svg
+[docs]: https://docs.rs/wl82-pac/
+[ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-pac.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-pac.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/2yUMXqcHpk
 [facts]: https://github.com/w0ts/optimist/blob/3274ce561fcf95c77fecdb1cbb6b838d1fbe7ee3/docs/BLE-HW-FACTS.md#L22-L89
 [radio]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/fm1_ble.h#L22-L91
 [rand]: https://github.com/msr002/fw-AC79_AIoT_SDK/blob/e30b1ee375d1f2993fc23bf92c8b99006a6e5f9d/include_lib/driver/cpu/wl82/asm/WL82.h#L778-L785

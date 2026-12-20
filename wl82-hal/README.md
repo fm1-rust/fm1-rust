@@ -1,5 +1,10 @@
 # wl82-hal
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
+[![Build status][ci-badge]][ci]
+[![Project Chat][chat-image]][chat-link]
+
 Allocation-free `no_std` drivers for the JieLi WL82 (AC791N). A driver
 takes an owned [PAC][pac] handle. The board support package
 chooses the peripheral and configures clocks, pins, and interrupt routing.
@@ -202,6 +207,14 @@ coalesced events across TIMER4 rollover.
 These checks use a host register model. Test interrupt delivery and
 latency with the [timing example][timing].
 
+[crate-badge]: https://img.shields.io/crates/v/wl82-hal?logo=rust
+[crate]: https://crates.io/crates/wl82-hal
+[docs-badge]: https://docs.rs/wl82-hal/badge.svg
+[docs]: https://docs.rs/wl82-hal/
+[ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-hal.yml/badge.svg?branch=main&event=push
+[ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-hal.yml
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/2yUMXqcHpk
 [pac]: https://docs.rs/wl82-pac/0.3.0/wl82_pac/
 [gpio]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/gpio.rs
 [display]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/display.rs
