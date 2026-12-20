@@ -2,7 +2,7 @@
 
 Browse FAT32 directories and stream files on the FM-1. The library is
 read-only, forbids unsafe code, and needs neither an allocator nor the
-standard library. [Embassy](https://docs.rs/embassy-usb-host/) handles
+standard library. [Embassy](https://docs.rs/embassy-usb/0.7.0/embassy_usb/host/) handles
 USB enumeration and mass storage. [sdmmc-async](https://docs.rs/sdmmc-async/)
 provides the block interface, FAT32 implementation, and file cursors.
 
@@ -122,9 +122,11 @@ counts reads that reached the drive while mounting or browsing.
 
 - `VERIFIED` counts matching groups.
 - `RETRY` counts packet reissues.
-- `BOT` counts bulk-only recovery resets. It excludes the initial reset.
-  Embassy 0.1.0 can issue two resets for a bad status tag, one immediately
-  and another before retrying the command.
+- `BOT` counts bulk-only recovery resets. Embassy USB 0.7.0 skips the
+  bulk-only reset on open. During recovery it waits six seconds after
+  each successful reset request before clearing the endpoint halts.
+  A bad status tag can cause two such waits, one on detection and
+  another before the read retry.
 - `LATE` counts pending bulk IN packets that completed during observation.
 
 Both apps use `with_bulk_in_probe()`. If USB0 still shows `BULK IN  CSR 0x20`

@@ -93,13 +93,13 @@ impl Port<'_> {
         self
     }
 
-    /// Root controller for [`embassy_usb_host::bus`](https://docs.rs/embassy-usb-host/0.1.0/embassy_usb_host/fn.bus.html).
+    /// Root controller for [`embassy_usb::host::bus`](https://docs.rs/embassy-usb/0.7.0/embassy_usb/host/fn.bus.html).
     pub fn controller(&self) -> impl UsbHostController<'_, Allocator = &Self> {
         Root(self)
     }
 
-    /// Most recent packet and recovery counters. The class driver's initial
-    /// bulk-only reset is excluded from the recovery count.
+    /// Most recent packet and recovery counters. Count bulk-only resets
+    /// from the first SCSI command onward.
     #[must_use]
     pub fn diagnostics(&self) -> Diagnostics {
         self.trace.get()
@@ -484,12 +484,12 @@ mod tests {
 
     #[test]
     fn direct_control_and_bulk_endpoints_only() {
-        let mut ep = EndpointInfo {
-            addr: 0.into(),
-            ep_type: EndpointType::Control,
-            max_packet_size: 8,
-            interval_ms: 0,
-        };
+        let mut ep = EndpointInfo::new(
+            0.into(),
+            EndpointType::Control,
+            8,
+            embassy_usb_driver::EndpointInterval::NONE,
+        );
         assert_eq!(
             validate::<pipe::Control, pipe::InOut>(0, &ep, None),
             Ok(Slot::Control)
