@@ -19,6 +19,7 @@ pub mod cpu1;
 mod cpu1_hold;
 pub use cpu0::Cpu0;
 pub mod display;
+mod dma;
 mod gpio;
 pub mod identity;
 pub mod panel;

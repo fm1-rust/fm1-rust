@@ -2,6 +2,7 @@
 //! WL82 copy engine transfers fixed-size payloads and guards through private staging.
 use super::{controller as hw, controller::Endpoint};
 use crate::{
+    dma::{Budget, Decision},
     registers::{bus_address, read, write},
     time::{Timers, cycles},
 };
@@ -259,20 +260,23 @@ impl Engine {
         write(TASK_ADDRESS, bus_address(&raw const TASK));
         write(CON, read(CON) | 0x103);
         hw::sync_tx();
-        let start = cycles();
+        let budget = Budget::new(cycles(), Timers::CRYSTAL_HZ / 500);
         loop {
-            // Check completion after measuring the deadline so a preempting
-            // audio interrupt cannot turn a completed copy into a timeout.
-            let expired = cycles().wrapping_sub(start) >= Timers::CRYSTAL_HZ / 500;
-            let s = read(CON);
-            if s & ERROR != 0 {
-                fault(CopyFaultKind::BusError, s);
-            }
-            if s & DONE != 0 {
-                break;
-            }
-            if expired {
-                fault(CopyFaultKind::Timeout, s);
+            // Keep the exact word that decided the outcome. A second read
+            // for diagnostics could report a later completion instead.
+            let mut control = 0;
+            let decision = budget.poll(cycles(), || {
+                control = read(CON);
+                if control & ERROR != 0 {
+                    return Err(CopyFaultKind::BusError);
+                }
+                Ok(control & DONE != 0)
+            });
+            match decision {
+                Err(kind) => fault(kind, control),
+                Ok(Decision::Complete) => break,
+                Ok(Decision::Expired) => fault(CopyFaultKind::Timeout, control),
+                Ok(Decision::Pending) => {}
             }
         }
         acquire_copy();

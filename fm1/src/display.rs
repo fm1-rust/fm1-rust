@@ -15,17 +15,17 @@ pub mod graphics;
 mod proofs;
 
 use crate::{
+    dma::{Budget, Decision},
     gpio::{ChipSelect, DataCommand, DisplayPins},
     registers::*,
     time::{cycles, wait_cycles},
 };
+use core::{convert::Infallible, num::NonZeroU32};
 use embedded_hal::digital::OutputPin;
+use wl82_hal::spi;
 
 /// Width and height of the addressable panel area, in pixels.
 pub const SIZE: u16 = 240;
-const DONE: u32 = 1 << 15;
-const ACK: u32 = 1 << 14;
-const IRQ_ENABLE: u32 = 1 << 13;
 const TIMEOUT_CYCLES: u32 = 50 * 24_000;
 const CHUNK: usize = SIZE as usize * 2 * 8;
 
@@ -33,33 +33,21 @@ const CHUNK: usize = SIZE as usize * 2 * 8;
 #[repr(C, align(4))]
 struct Staging([u8; CHUNK]);
 static mut DMA_BUFFER: Staging = Staging([0; CHUNK]);
+const _: () = assert!(align_of::<Staging>() >= 4 && size_of::<Staging>() == CHUNK);
 
 unsafe extern "C" {
     fn fm1_dma_publish(bytes: *const u8, len: u32);
 }
 
-/// SPI1 clock relative to the peripheral (LSB) clock inherited from the bootloader.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(u32)]
-pub enum SpiClock {
-    /// LSB / 5, the original BSP setting.
-    #[default]
-    Div5 = 4,
-    /// Full LSB clock, as used by DUB-1 for pixel transfers.
-    Div1 = 0,
-}
+/// SPI1 divider relative to the peripheral (LSB) clock inherited from the
+/// bootloader. The original BSP uses Div5. DUB-1 uses Div1 for pixels.
+pub use wl82_hal::spi::Divider as SpiClock;
 
 /// Exclusive SPI1 and display pins before ST7789 initialization.
 #[derive(Debug)]
 pub struct DisplayPort {
     pins: DisplayPins,
-    port: Registers,
-}
-
-#[derive(Debug)]
-struct Registers {
-    #[cfg(fm1)]
-    spi: wl82_pac::Spi1,
+    port: spi::Spi1,
 }
 /// An initialized panel. Dropping it waits for pending DMA. Use [`Display::flush`]
 /// to observe a transfer error before releasing the handle.
@@ -71,11 +59,21 @@ pub struct Display {
 
 #[derive(Debug)]
 struct Spi1 {
-    port: Registers,
+    port: spi::Tx,
+    #[cfg(feature = "async-display")]
+    interrupt: Option<spi::Interrupt>,
     cs: ChipSelect,
     dc: DataCommand,
-    failed: bool,
-    pending_since: Option<u32>,
+    transfer: Transfer,
+}
+
+// Only Idle lends out the strip. Neither cancelling the waiter nor
+// disabling the controller can move a timed-out transfer back to Idle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Transfer {
+    Idle,
+    Pending(u32),
+    Faulted,
 }
 
 /// Display validation and transport errors.
@@ -87,68 +85,14 @@ pub enum Error {
     Timeout,
 }
 
-impl Registers {
-    // Keep control updates on the BSP's interrupt-masked read-modify-write
-    // path. The SPI1 interrupt also clears IRQ_ENABLE in this register.
-    fn con_addr(&self) -> usize {
-        #[cfg(fm1)]
-        {
-            self.spi.con().as_ptr().addr()
-        }
-        #[cfg(not(fm1))]
-        {
-            wl82_pac::Spi1::ptr().addr()
-        }
-    }
-
-    fn control(&self) -> u32 {
-        #[cfg(fm1)]
-        {
-            self.spi.con().read().bits()
-        }
-        #[cfg(not(fm1))]
-        {
-            read(self.con_addr())
-        }
-    }
-
-    fn baud_addr(&self) -> usize {
-        #[cfg(fm1)]
-        {
-            self.spi.baud().as_ptr().addr()
-        }
-        #[cfg(not(fm1))]
-        {
-            self.con_addr().wrapping_add(4)
-        }
-    }
-
-    fn dma_addresses(&self) -> (usize, usize) {
-        #[cfg(fm1)]
-        {
-            (
-                self.spi.adr().as_ptr().addr(),
-                self.spi.cnt().as_ptr().addr(),
-            )
-        }
-        #[cfg(not(fm1))]
-        {
-            (
-                self.con_addr().wrapping_add(0x0c),
-                self.con_addr().wrapping_add(0x10),
-            )
-        }
-    }
-}
-
 impl DisplayPort {
     pub(crate) fn new(pins: DisplayPins, #[cfg(fm1)] spi: wl82_pac::Spi1) -> Self {
         Self {
             pins,
-            port: Registers {
-                #[cfg(fm1)]
-                spi,
-            },
+            #[cfg(fm1)]
+            port: spi::Spi1::new(spi),
+            #[cfg(not(fm1))]
+            port: spi::Spi1::simulated(read, write),
         }
     }
 
@@ -174,7 +118,7 @@ impl DisplayPort {
         spi.command_data(0x36, &[0])?; // RGB, origin at top left
         spi.command(0x21)?; // IPS inversion
         spi.command(0x13)?; // normal mode
-        write(spi.port.baud_addr(), clock as u32);
+        spi.port.set_divider(clock);
         Ok(Display {
             spi,
             visible: false,
@@ -184,15 +128,17 @@ impl DisplayPort {
     fn start_spi(self) -> Spi1 {
         set(0x51020, 0x10);
         let (cs, dc) = self.pins.configure();
-        write(self.port.con_addr(), 0x4021);
-        write(self.port.baud_addr(), SpiClock::Div5 as u32);
+        let (port, interrupt) = self.port.start(SpiClock::Div5);
+        #[cfg(not(feature = "async-display"))]
+        let _ = interrupt;
         wait_cycles(100 * 24_000);
         Spi1 {
-            port: self.port,
+            port,
+            #[cfg(feature = "async-display")]
+            interrupt: Some(interrupt),
             cs,
             dc,
-            failed: false,
-            pending_since: None,
+            transfer: Transfer::Idle,
         }
     }
 }
@@ -272,10 +218,10 @@ impl Display {
     /// # Errors
     /// Returns [`Error::Timeout`] if SPI1 stalls or a previous transfer failed.
     pub fn flush(&mut self) -> Result<(), Error> {
-        if self.spi.failed {
+        if self.spi.transfer == Transfer::Faulted {
             return Err(Error::Timeout);
         }
-        if self.spi.pending_since.is_some() {
+        if matches!(self.spi.transfer, Transfer::Pending(_)) {
             self.spi.wait_dma()?;
             if !self.visible {
                 self.spi.command(0x29)?;
@@ -300,7 +246,7 @@ impl Display {
     }
 
     fn region_bytes(&self, x: u16, y: u16, width: u16, height: u16) -> Result<usize, Error> {
-        if self.spi.failed {
+        if self.spi.transfer == Transfer::Faulted {
             return Err(Error::Timeout);
         }
         region_bytes(x, y, width, height)
@@ -363,13 +309,11 @@ impl Spi1 {
         Ok(core::iter::repeat_n(CHUNK, count / PIXELS).chain((tail != 0).then_some(tail)))
     }
 
-    // Only a confirmed completion releases the strip. A timeout clears
-    // pending_since but leaves failed set, even if DMA later finishes.
     fn check_idle(&self) -> Result<(), Error> {
-        if self.failed || self.pending_since.is_some() {
-            return Err(Error::Timeout);
+        match self.transfer {
+            Transfer::Idle => Ok(()),
+            Transfer::Pending(_) | Transfer::Faulted => Err(Error::Timeout),
         }
-        Ok(())
     }
 
     fn staging(&mut self) -> Result<&mut [u8; CHUNK], Error> {
@@ -391,69 +335,71 @@ impl Spi1 {
 
     fn start_dma(&mut self, len: usize, interrupt: bool) -> Result<(), Error> {
         self.check_idle()?;
-        if !(1..=CHUNK).contains(&len) {
+        if len > CHUNK {
             return Err(Error::InvalidRegion);
         }
-        let len = u32::try_from(len).map_err(|_| Error::InvalidRegion)?;
+        let len = u32::try_from(len)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or(Error::InvalidRegion)?;
         self.begin(true, interrupt);
-        self.pending_since = Some(cycles());
+        self.transfer = Transfer::Pending(cycles());
 
-        // Pass the strip through an opaque CSYNC call so the compiler
-        // makes its contents visible before writing the transfer count.
-        let (adr, cnt) = self.port.dma_addresses();
         let bytes = (&raw const DMA_BUFFER).cast::<u8>();
-        // SAFETY: The first len bytes are initialized. The aligned strip is
-        // reserved permanently and only reused after confirmed completion.
-        unsafe { fm1_dma_publish(bytes, len) };
-        write(adr, bus_address(bytes));
-        write(cnt, len);
+        // SAFETY: The checked prefix fits the sole four-byte-aligned,
+        // initialized SRAM strip, permanently reserved for SPI1. Publish
+        // it through the opaque CSYNC call before writing ADR and CNT.
+        // Pending excludes CPU mutation until fresh DONE is acknowledged.
+        // On timeout Faulted keeps the strip reserved even after late DONE.
+        unsafe {
+            fm1_dma_publish(bytes, len.get());
+            self.port.start_dma(bus_address(bytes), len);
+        }
         Ok(())
     }
 
     fn wait_dma(&mut self) -> Result<(), Error> {
-        if self.failed {
-            return Err(Error::Timeout);
+        match self.transfer {
+            Transfer::Idle => Ok(()),
+            Transfer::Pending(start) => self.finish(start),
+            Transfer::Faulted => Err(Error::Timeout),
         }
-        if let Some(start) = self.pending_since.take() {
-            self.finish(start)?;
-        }
-        Ok(())
     }
 
     fn begin(&mut self, data: bool, interrupt: bool) {
         let Ok(()) = self.dc.set_state(data.into());
         let Ok(()) = self.cs.set_low();
-        modify(
-            self.port.con_addr(),
-            IRQ_ENABLE,
-            ACK | if interrupt { IRQ_ENABLE } else { 0 },
-        );
+        with_interrupts_masked(|| self.port.prepare(interrupt));
     }
+
     fn finish(&mut self, start: u32) -> Result<(), Error> {
+        let budget = Budget::new(start, TIMEOUT_CYCLES);
         loop {
-            let expired = cycles().wrapping_sub(start) >= TIMEOUT_CYCLES;
-            if self.port.control() & DONE != 0 {
-                break;
-            }
-            if expired {
-                clear(self.port.con_addr(), 1);
-                let Ok(()) = self.cs.set_high();
-                self.failed = true;
-                return Err(Error::Timeout);
+            // The IRQ only masks notification. Consume the fresh completion
+            // here, even when preemption carried us past the deadline.
+            let Ok(decision) = budget.poll(cycles(), || Ok::<_, Infallible>(self.port.is_done()));
+            match decision {
+                Decision::Pending => continue,
+                Decision::Complete => {
+                    with_interrupts_masked(|| self.port.acknowledge());
+                    let Ok(()) = self.cs.set_high();
+                    self.transfer = Transfer::Idle;
+                    return Ok(());
+                }
+                Decision::Expired => {
+                    self.transfer = Transfer::Faulted;
+                    with_interrupts_masked(|| self.port.disable());
+                    let Ok(()) = self.cs.set_high();
+                    return Err(Error::Timeout);
+                }
             }
         }
-        set(self.port.con_addr(), ACK);
-        let Ok(()) = self.cs.set_high();
-        Ok(())
     }
+
     fn command(&mut self, command: u8) -> Result<(), Error> {
         self.wait_dma()?;
         self.begin(false, false);
-        #[cfg(fm1)]
-        let buf = self.port.spi.buf().as_ptr().addr();
-        #[cfg(not(fm1))]
-        let buf = self.port.con_addr().wrapping_add(8);
-        write(buf, u32::from(command));
+        self.port.send_byte(command);
         self.finish(cycles())
     }
     fn command_data(&mut self, command: u8, data: &[u8]) -> Result<(), Error> {
