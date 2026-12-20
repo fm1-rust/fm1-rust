@@ -39,7 +39,7 @@ on screen, press **FX** to halve the output level and watch the trace shrink.
 | [`rticx-pi32v2`](rticx-pi32v2/) | RTICX runtime for AC791N CPU0 | [![crates.io][pi32v2-version]][pi32v2-crate] | [![docs.rs][pi32v2-docs-badge]][pi32v2-docs] | [![Build status][pi32v2-build]][pi32v2-ci] |
 | [`rticx-pi32v2-macro`](rticx-pi32v2-macro/) | Application macros for the pi32v2 runtime and FM-1 board crate | [![crates.io][macro-version]][macro-crate] | [![docs.rs][macro-docs-badge]][macro-docs] | [![Build status][macro-build]][macro-ci] |
 | [`wl82-hal`](wl82-hal/) | WL82 peripheral drivers, starting with the TIMER2 alarm | Unreleased | [Guide](wl82-hal/README.md) | [CI](https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-hal.yml) |
-| [`wl82-pac`](wl82-pac/) | Owned peripheral handles generated from the [WL82 SVD](wl82-pac/wl82.svd) | Unreleased | [Register map and sources](wl82-pac/README.md) | [CI](https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-pac.yml) |
+| [`wl82-pac`](wl82-pac/) | Owned peripheral handles generated from the [WL82 SVD](wl82-pac/wl82.svd) | [![crates.io][wl82-pac-version]][wl82-pac-crate] | [![docs.rs][wl82-pac-docs-badge]][wl82-pac-docs] | [![Build status][wl82-pac-build]][wl82-pac-ci] |
 
 ## Examples
 
@@ -68,6 +68,11 @@ repainting the LCD.
 For development on a host, run `cargo test --workspace --all-features` with
 Rust 1.95 or newer. Building firmware uses the community pi32v2 toolchain.
 Downstream projects can cross-build with the [reusable GitHub Actions workflow](fm1/README.md#github-actions-ci).
+
+After changing local crate versions, run `./tools/update-lockfiles.sh` once.
+It refreshes the workspace and standalone tools while keeping compatible
+third-party dependencies pinned. Use `./tools/update-lockfiles.sh --locked`
+to check for stale lockfiles without writing them.
 
 The [USB OUT DMA investigation](docs/usb-dma/README.md) records the physical
 FM-1 measurements, the receiver's safety requirements and how to reproduce them.
@@ -149,3 +154,10 @@ for the upstream sources and credits.
 [fm1-usb-docs]: https://docs.rs/fm1-usb/
 [fm1-usb-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-usb.yml/badge.svg?branch=main&event=push
 [fm1-usb-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-usb.yml
+
+[wl82-pac-version]: https://img.shields.io/crates/v/wl82-pac?logo=rust
+[wl82-pac-crate]: https://crates.io/crates/wl82-pac
+[wl82-pac-docs-badge]: https://docs.rs/wl82-pac/badge.svg
+[wl82-pac-docs]: https://docs.rs/wl82-pac/
+[wl82-pac-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-pac.yml/badge.svg?branch=main&event=push
+[wl82-pac-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-pac.yml
