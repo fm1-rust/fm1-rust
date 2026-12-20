@@ -67,7 +67,9 @@ pub(super) fn start(
     // SAFETY: The exclusive CPU0 radio borrow serializes link changes.
     // Configure stops the old link before programming addresses or slots.
     unsafe {
-        scanning::configure(radio, interval, window, 26);
+        if !scanning::configure(radio, interval, window, 26) {
+            return;
+        }
         fm1_ble_col_wr(radio, 0, 6, 0x2100 | 37);
         write_address(&raw mut BB.block.cb.localadr, own);
         write_volatile(&raw mut BB.block.cb.format, 8);
@@ -124,11 +126,7 @@ pub(super) fn start(
 }
 
 pub(super) fn stop(radio: &mut Radio) {
-    // SAFETY: The adapter serializes all link changes on CPU0.
-    unsafe { baseband::stop(radio, 2, 40_000) };
-    radio.state.attempt = None;
-    radio.state.mode = Mode::Off;
-    radio.state.reconfigured = true;
+    baseband::stop(radio, baseband::Stop::Initiating);
 }
 
 // At 1 Mbit/s a byte occupies eight microseconds. Include one preamble

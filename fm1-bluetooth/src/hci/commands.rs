@@ -38,10 +38,13 @@ pub(super) struct Parameters {
 
 impl Controller<'_> {
     pub(super) fn require_idle(&self) -> Result<()> {
-        if !self.radio.poll(|rx| rx.idle()) {
-            return Err(Status::CMD_DISALLOWED.into());
-        }
-        Ok(())
+        self.radio.poll(|rx| {
+            rx.check_radio()?;
+            if !rx.idle() {
+                return Err(Status::CMD_DISALLOWED.into());
+            }
+            Ok(())
+        })
     }
 }
 

@@ -73,8 +73,9 @@ pub enum Failure {
 }
 
 /// A single-link MIDI client. While scanning, drain [`Self::try_scan`]
-/// regularly. The radio resumes scanning after a disconnect. Choose a fresh
-/// report before reconnecting, since the peer's address may have changed.
+/// regularly. The radio resumes scanning after a disconnect unless it
+/// enters [`Link::StopFailed`]. Choose a fresh report before reconnecting,
+/// since the peer's address may have changed.
 #[derive(Debug)]
 pub struct MidiCentral {
     pub(super) endpoint: BleMidi,
@@ -99,7 +100,8 @@ impl MidiCentral {
         Report::parse(self.endpoint.foreground.report(&mut pdu)?)
     }
 
-    /// Start connecting to this peripheral. Returns false if already busy.
+    /// Start connecting to this peripheral. Returns false if already busy
+    /// or if the radio failed to stop. Check [`Self::link`] for [`Link::StopFailed`].
     /// Stopping the scan can wait for the end of a radio window (up to
     /// 40 ms). Call this from foreground code, outside the audio callback.
     /// GATT discovery and subscription run in the radio interrupts. Call
@@ -112,6 +114,7 @@ impl MidiCentral {
     /// Cancel initiation or request disconnection. Stopping initiation may
     /// take up to one radio window (40 ms). An established connection
     /// closes asynchronously. Wait for [`Link::Scanning`] before retrying.
+    /// [`Link::StopFailed`] requires a board reset.
     pub fn cancel(&mut self) {
         self.endpoint.foreground.cancel();
     }

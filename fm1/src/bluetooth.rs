@@ -69,7 +69,8 @@ impl BluetoothPort {
     ///
     /// # Errors
     /// Returns [`StartError`] if another runtime owns the vectors, CPU1 is
-    /// running, calibration or address generation fails, or this is a host.
+    /// running, calibration or address generation fails, the initial link
+    /// cannot be stopped, or this is a host.
     pub fn start<C: Handler>(
         self,
         storage: &'static Storage<C>,
@@ -101,6 +102,9 @@ pub enum StartError {
     Calibration,
     /// The random source returned only reserved addresses. Reset before retrying.
     Address,
+    /// The baseband stayed busy during initial link configuration.
+    /// Reset the board before retrying.
+    StopFailed,
     /// There is no FM-1 radio on the host.
     Unavailable,
 }
@@ -173,6 +177,12 @@ pub struct ConnectionUpdate {
 /// The driver owns DMA storage. Received packets are snapshots, and a
 /// transmit packet is copied to the available slot after the callback.
 pub trait Handler: Send + 'static {
+    /// A link stop timed out. Discard pending work and report the failure.
+    /// Called once after the operation that failed, before an interrupt
+    /// takes its waker or a foreground call returns. No further link
+    /// operations are possible until the board resets.
+    fn stop_failed(&mut self) {}
+
     /// Return a pending foreground notification after an interrupt.
     /// The BSP releases its device borrow before waking the task. Executors
     /// must support wakeups from an interrupt on CPU0.

@@ -653,7 +653,7 @@ fn watchdog_commands_and_boot_reset_flags() {
 }
 #[cfg(feature = "bluetooth")]
 #[unsafe(no_mangle)]
-extern "C" fn fm1_ble_irq_save() -> u32 {
+extern "C" fn fm1_irq_save() -> u32 {
     // The SRAM burst must restore this value through fm1_set_icfg.
     0x300
 }

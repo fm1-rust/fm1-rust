@@ -2,7 +2,7 @@
 //! CPU0 critical sections for the foreground monitors. RTICX supplies its own.
 
 unsafe extern "C" {
-    fn fm1_ble_irq_save() -> u32;
+    fn fm1_irq_save() -> u32;
     fn fm1_set_icfg(saved: u32);
 }
 
@@ -15,7 +15,7 @@ critical_section::set_impl!(Cpu0);
 unsafe impl critical_section::Impl for Cpu0 {
     unsafe fn acquire() -> u32 {
         // SAFETY: This returns the previous ICFG and masks CPU0 interrupts.
-        unsafe { fm1_ble_irq_save() }
+        unsafe { fm1_irq_save() }
     }
 
     unsafe fn release(saved: u32) {

@@ -39,7 +39,12 @@ impl Queues {
     }
 
     pub(crate) fn transition(&mut self, link: Link) {
-        if link == self.idle && matches!(self.link, Link::Connected | Link::Ready) {
+        if self.link == Link::StopFailed {
+            return;
+        }
+        if (link == self.idle || link == Link::StopFailed)
+            && matches!(self.link, Link::Connected | Link::Ready)
+        {
             self.rx.clear();
             self.gap = Gap::Error(ReceiveError::Disconnected);
         }
@@ -117,6 +122,24 @@ mod tests {
         assert!(q.tx.is_empty());
         assert_eq!(q.receive(), Err(ReceiveError::Disconnected));
         assert_eq!(q.receive(), Ok(None));
+    }
+
+    #[test]
+    fn failed_stop_discards_both_queues_and_prevents_reconnection() {
+        let mut q = Queues::new();
+        q.transition(Link::Ready);
+        assert_eq!(q.send(START, 10), Ok(()));
+        q.incoming(EVENT);
+        q.transition(Link::StopFailed);
+        assert_eq!(q.peek(), None);
+        assert!(!q.sysex);
+        assert_eq!(q.receive(), Err(ReceiveError::Disconnected));
+        assert_eq!(q.receive(), Ok(None));
+
+        q.transition(Link::Advertising);
+        q.transition(Link::Ready);
+        assert_eq!(q.link, Link::StopFailed);
+        assert_eq!(q.send(NOTE, 11), Err(SendError::NotReady));
     }
 
     #[test]

@@ -35,6 +35,10 @@ queues. To advertise as a peripheral, call
 Both roles consume the port. If startup fails or you drop the endpoint,
 reset the board before starting the radio again.
 
+Handle `Link::StopFailed` separately from an ordinary disconnect. The
+WL82 stayed busy while stopping the previous link. The endpoint discards
+queued MIDI and stays unavailable until you reset the board.
+
 `Pairing::Disabled` allows only open links. `Pairing::OnRequest` allows
 LE Legacy Pairing on request or when discovery requires it.
 `Pairing::Proactive` also lets a central request encryption before
@@ -74,6 +78,10 @@ pass the controller's `address()` to `Address::random` before moving
 the controller into `trouble_host::new`. Call `set_random_address` on
 the builder. Keep the host runner alive across connections. The executor
 must accept wakeups from radio interrupts.
+
+If the radio fails to stop, a pending HCI read wakes with
+`hci::Error::StopFailed`. Radio commands, including HCI Reset, report
+Hardware Failure. Reset the FM-1 before starting another connection.
 
 For RTICX, call `hci::Controller::prepare(board.bluetooth)` during CPU0
 initialization, before starting audio or CPU1. This completes RF calibration

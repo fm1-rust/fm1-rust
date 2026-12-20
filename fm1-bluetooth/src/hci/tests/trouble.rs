@@ -78,7 +78,7 @@ impl EventHandler for Reports {
 }
 
 #[derive(Default)]
-struct Notification(AtomicBool);
+pub(super) struct Notification(pub(super) AtomicBool);
 
 impl Wake for Notification {
     fn wake(self: Arc<Self>) {
@@ -104,6 +104,28 @@ where
         );
         notification.0.store(false, Ordering::Relaxed);
     }
+}
+
+#[test]
+fn failed_stop_in_irq_wakes_and_terminates_runner_without_a_packet() {
+    let radio = SimulatedRadio::new();
+    let controller = Controller::simulated(&radio).expect("idle simulated radio");
+    let mut resources = HostResources::<DefaultPacketPool, 1, 1, 0, 0>::new();
+    let stack = trouble_host::new(controller, &mut resources).build();
+    let mut runner = stack.runner();
+    let mut run = pin!(runner.run());
+    let notification = Arc::new(Notification::default());
+    let waker = Waker::from(Arc::clone(&notification));
+    let mut cx = Context::from_waker(&waker);
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    notification.0.store(false, Ordering::Relaxed);
+
+    radio.fail_stop_in_irq();
+    assert!(notification.0.load(Ordering::Relaxed));
+    assert!(matches!(
+        run.as_mut().poll(&mut cx),
+        Poll::Ready(Err(BleHostError::Controller(crate::hci::Error::StopFailed)))
+    ));
 }
 
 #[test]

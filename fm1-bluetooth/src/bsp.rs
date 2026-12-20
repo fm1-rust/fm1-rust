@@ -26,6 +26,8 @@ pub enum Link {
     Connected,
     /// MIDI notifications are enabled. Both directions are ready.
     Ready,
+    /// The radio failed to stop. The endpoint is unavailable until board reset.
+    StopFailed,
 }
 
 /// A packet could not be queued. The caller retains the original event.
@@ -48,8 +50,8 @@ pub enum ReceiveError {
     Overrun,
 }
 
-/// Exclusive CPU0 BLE MIDI endpoint. Dropping it stops the radio and
-/// disconnects locally. The radio stays reserved until the next reset.
+/// Exclusive CPU0 BLE MIDI endpoint. Dropping it requests a radio stop
+/// and disconnects locally. The radio stays reserved until the next reset.
 ///
 /// Both queues live in static SRAM. No application code runs from a radio
 /// interrupt. A central may write MIDI before subscribing to notifications.

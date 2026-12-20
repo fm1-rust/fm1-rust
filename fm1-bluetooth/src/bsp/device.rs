@@ -35,6 +35,19 @@ pub(crate) fn controller_io(radio: &mut hw::Radio) -> impl Radio + '_ {
 }
 
 impl Controller {
+    // The fault callback can run on the interrupt stack. Leave the protocol
+    // buffers in place and hide the old session until the board resets.
+    fn live_stack(&self) -> Option<&Stack> {
+        (self.queues.link != Link::StopFailed).then_some(&self.stack)
+    }
+
+    fn report<'a>(&mut self, pdu: &'a mut [u8; 39]) -> Option<&'a [u8]> {
+        if self.queues.link != Link::Scanning {
+            return None;
+        }
+        self.stack.report(pdu).map(|(packet, _)| packet)
+    }
+
     fn with<R>(&mut self, radio: &mut hw::Radio, f: impl FnOnce(Session<'_, Io<'_>>) -> R) -> R {
         let mut io = Io {
             radio,
@@ -87,38 +100,52 @@ impl Foreground {
     }
 
     pub(super) fn report<'a>(&mut self, pdu: &'a mut [u8; 39]) -> Option<&'a [u8]> {
-        self.0
-            .poll(|c| c.stack.report(pdu))
-            .map(|(packet, _)| packet)
+        self.0.poll(|c| c.report(pdu))
     }
 
     pub(super) fn connect(&mut self, peer: Peer) -> bool {
-        self.0
-            .with(|controller, radio| controller.with(radio, |mut session| session.connect(peer)))
+        self.0.with(|controller, radio| {
+            // A successful protocol transition can still fail to stop the
+            // scan or to reopen the link for initiation in the same call.
+            controller.queues.link == Link::Scanning
+                && controller.with(radio, |mut session| session.connect(peer))
+                && !radio.stop_failed()
+        })
     }
 
     pub(super) fn cancel(&mut self) {
         self.0.with(|controller, radio| {
-            controller.with(radio, |mut session| session.cancel());
+            if controller.queues.link != Link::StopFailed {
+                controller.with(radio, |mut session| session.cancel());
+            }
         });
     }
 
     pub(super) fn failure(&self) -> Option<(CentralFailure, u8)> {
-        self.0.read(|c| c.stack.failure())
+        self.0.read(|c| c.live_stack().and_then(Stack::failure))
     }
 
     pub(super) fn encryption(&self) -> Encryption {
-        self.0.read(|c| c.stack.encryption())
+        self.0.read(|c| {
+            c.live_stack()
+                .map_or_else(Encryption::default, Stack::encryption)
+        })
     }
 
     pub(super) fn passkey(&self) -> Option<u32> {
-        self.0.read(|c| c.stack.passkey())
+        self.0.read(|c| c.live_stack().and_then(Stack::passkey))
     }
 }
 
 impl hw::Handler for Controller {
+    fn stop_failed(&mut self) {
+        self.queues.transition(Link::StopFailed);
+    }
+
     fn stop(&mut self, radio: &mut hw::Radio) {
-        self.with(radio, |mut session| session.stop());
+        if self.queues.link != Link::StopFailed {
+            self.with(radio, |mut session| session.stop());
+        }
     }
 
     fn advertisement(&mut self, radio: &mut hw::Radio, pdu: &[u8], rssi: u16) {
@@ -262,4 +289,27 @@ impl Radio for Io<'_> {
     fn chmap_update(&mut self, map: &[u8; 5], instant: u16) {
         self.radio.chmap_update(map, instant);
     }
+}
+
+#[test]
+fn failed_scan_stop_hides_queued_reports_and_the_old_session() {
+    let mut controller = Controller {
+        stack: Stack::new(),
+        queues: Queues::new(),
+        pairing: Pairing::Disabled,
+    };
+    controller.queues.transition(Link::Scanning);
+    let mut radio = crate::stack::simulation::Radio::new();
+    let mut session = controller.stack.bind(&mut radio);
+    session.start(&[1, 2, 3, 4, 5, 0xc0], Role::Central);
+    let adv = [0x40, 6, 6, 5, 4, 3, 2, 0xc0];
+    session.advertisement(&adv, 100);
+    session.advertisement(&adv, 100);
+    let mut pdu = [0; 39];
+    assert_eq!(controller.report(&mut pdu), Some(adv.as_slice()));
+
+    hw::Handler::stop_failed(&mut controller);
+    assert_eq!(controller.queues.link, Link::StopFailed);
+    assert!(controller.report(&mut pdu).is_none());
+    assert!(controller.live_stack().is_none());
 }

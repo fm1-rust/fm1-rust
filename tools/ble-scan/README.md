@@ -32,7 +32,7 @@ This firmware plays a continuous tone, including during scans and pairing.
 1. Start with MASTER down. Raise it slowly and listen for a steady 220 Hz
    tone. The trace shows the left channel after MASTER gain. Hold FX for
    440 Hz and release it to return to 220 Hz.
-2. Turn on the Hercules. Look for `RTICX C / ENCRYPTED` and `MIDI READY`.
+2. Turn on the Hercules. Look for `RTICX D / ENCRYPTED` and `MIDI READY`.
    Spin both platters and move the faders. Check that `EVENTS` and
    `BLOCKS` advance, `BAD` and `XR` stay at zero, and the tone stays clean.
 3. Tap PLAY to disconnect and reconnect. Power cycle the Hercules, then
@@ -41,6 +41,11 @@ This firmware plays a continuous tone, including during scans and pairing.
    host or failed radio startup needs a reboot.
 4. Photograph the counters after the test. Hold PLAY for two seconds to
    return to M-Flasher. Holding PLAY at boot also enters download mode.
+
+If you see `WL82 BUSY / RESET`, record which transition failed and
+whether `BLOCKS` still advances. The driver could not confirm that the
+radio stopped. Its DMA slots stay reserved until you reset the FM-1.
+`STOP TIMEOUT` refers to a separate wait for disconnection.
 
 `BAD` counts invalid MIDI headers on the current attempt. `MISS` counts
 link establishment timeouts since boot. The other diagnostics also span
@@ -67,7 +72,7 @@ The display uses the independent RTICX delay queue.
 
 ### Diagnosing startup
 
-The test C image prints the radio startup result before enabling RTICX.
+The test D image prints the radio startup result before enabling RTICX.
 Only the display task starts immediately. It paints text and a waveform,
 waits for the RTICX clock, then queues the host and yields.
 
