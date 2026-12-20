@@ -126,6 +126,65 @@ can return with only part of the supply setup applied.
 
 [scan]: tools/ble-scan/README.md#repeat-the-startup-check
 
+## RTICX dispatch and forward progress
+
+- Bound the work in each interrupt and each poll. An `.await` on a ready
+  future can continue immediately. Test sustained input as well as silence.
+  If work remains after a batch, arrange another poll and return control
+  to the dispatcher. Repeatedly pending the same priority can still starve
+  lower priorities. Check that both peers and lower priorities make progress.
+- Copy shared state under the [ceiling lock](rticx-pi32v2/src/export.rs),
+  then release it before drawing, formatting, or waiting for I/O. Restore
+  [saved masks](rticx-pi32v2/src/mask.rs) in reverse lock order. Each lock
+  restores only the sources it disabled. Enabling a source unconditionally
+  can break an outer lock.
+- For interrupt-driven tasks, the [waker](rticx-pi32v2/src/executor.rs)
+  sets the task's pending flag before requesting the software interrupt.
+  Acknowledge the interrupt at entry and consume the flag before polling.
+  Clearing either on return can erase a wake. Test a wake during `poll`
+  with unrelated wake sources quiet.
+- Keep a diagnostic's heartbeat and download-mode controls independent of
+  the dispatcher under test. Bound waits with a free-running counter such
+  as TIMER4. A timeout scheduled on a stalled executor cannot rescue it.
+  If the counter itself might stop, also limit the number of polls as in
+  [cache selection](fm1/runtime/cache_ram.S).
+
+In [`rticx-timing`](fm1-rticx/examples/rticx-timing.rs), TIMER5 can keep
+scanning the panel while SOFT0 (screen) or SOFT1 (input, wake probe, and
+USB) stalls. In separate emulator runs, dropping one SOFT0 request and
+suppressing SPI1 DONE both left `IDLE LCD` on screen while the firmware
+still answered USB log requests. Disabling SOFT1 alone stopped those
+replies while the screen reached `DONE`. The on-device stalls remain
+unexplained.
+
+On one FM-1, an isolated SOFT1 test passed 1,000 rounds each of ordinary
+delivery, a request under a ceiling lock, a second request from the active
+handler after acknowledgement, and that second request under the lock.
+The board counted 6,000 requests and 6,000 entries with SOFT1 enabled
+at the end. This did not exercise the async executor or preemption by
+other sources. Multiple requests can coalesce into one entry under load.
+
+Before retrying, use a higher-priority interrupt to take two samples
+about a second apart. Check which ceilings can mask the observer. Use
+atomic counters and flags so sampling never needs the lock under test.
+Record the source enable, handler activity and entry count, plus each
+task's pending flag and counts of poll starts and returns. Resolve the
+interrupted PC against the matching ELF.
+
+- If the handler stays active with no new entries, check for preemption
+  or a poll that never returns. Masking does not stop an active handler.
+- If the source stays disabled, trace the last mask change and its matching
+  restore. A single sample can catch a legitimate lock.
+- If the dispatcher stays enabled but idle with a task flag set and no
+  new entries, [pend the interrupt](rticx-pi32v2/src/export.rs) once.
+  Preserve the source enables and avoid calling the task's waker, which
+  sets the flag itself. Compare a third sample. Recovery alone cannot
+  prove a lost interrupt. Periodic rescue interrupts can hide the stall.
+- If entries advance, check whether the affected task gets polled. Trace
+  its event source and waker registration if it does not. If polls keep
+  returning, follow the work through completion. For USB, check that the
+  device saw the request and queued a reply, then verify host receipt.
+
 # BSP and protocol crates
 
 Put chip-specific operations that need only an owned PAC handle in
