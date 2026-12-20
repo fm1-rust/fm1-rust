@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Port the first-stage Firmware Hub updater to Rust. Keep the existing
+  `FirmwareUpdate` API and error codes. Check the USB session deadline
+  during retries and reject inconsistent loader headers before erasing NOR.
 - Skip repeated DATA levels when shifting a panel column. A sweep now
   takes 36 DATA writes instead of 176, with all 16 clocks per column.
 - Use `wl82-hal` GPIO pins for the panel selector, headphone switch,

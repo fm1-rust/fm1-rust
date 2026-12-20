@@ -25,9 +25,6 @@ fn archive(bin: &Path, out: &Path, name: &str, files: &[&str]) -> std::io::Resul
         if *file == "storage.c" && env::var_os("CARGO_FEATURE_FIRMWARE_UPDATE").is_some() {
             cc.arg("-DFM1_FIRMWARE_UPDATE");
         }
-        if *file == "update.c" {
-            cc.arg("-include").arg(out.join("fm1-product.h"));
-        }
         if optimize_for_size && file.ends_with(".c") {
             // Let the firmware linker discard unused C functions and statics.
             cc.args(["-Os", "-ffunction-sections", "-fdata-sections"]);
@@ -52,6 +49,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     println!("cargo::rerun-if-changed=runtime");
     println!("cargo::rerun-if-env-changed=PI32V2_BIN");
     println!("cargo::rustc-check-cfg=cfg(fm1)");
+    println!("cargo::rustc-check-cfg=cfg(fm1_package_id)");
     println!("cargo::rustc-check-cfg=cfg(kani)");
     let update = env::var_os("CARGO_FEATURE_FIRMWARE_UPDATE").is_some();
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
@@ -66,13 +64,9 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
             return Err("FM1_PRODUCT_ID must be FM-1_ followed by 3 to 8 digits".into());
         }
         println!("cargo::rustc-env=FM1_PRODUCT_ID={id}");
-        fs::write(
-            out.join("fm1-product.h"),
-            format!(
-                "#define FELUCCA_ID \"{id}\"\n#define FM1_PACKAGE_ID {}\n",
-                u8::from(explicit.is_some())
-            ),
-        )?;
+        if explicit.is_some() {
+            println!("cargo::rustc-cfg=fm1_package_id");
+        }
     }
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("pi32v2") {
         return Ok(());
@@ -81,10 +75,6 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     let bin = PathBuf::from(
         env::var_os("PI32V2_BIN").ok_or("set PI32V2_BIN to the pi32v2 LLVM bin directory")?,
     );
-    if update {
-        archive(&bin, &out, "libfm1_update.a", &["update.c"])?;
-        println!("cargo::rustc-link-lib=static=fm1_update");
-    }
     archive(
         &bin,
         &out,

@@ -15,11 +15,3 @@ extend-glob = ["generated.rs"]
 # Preserve the spelling used in svd2rust's generated trait documentation.
 [type.svd2rust.extend-words]
 "writeable" = "writeable"
-
-[type.felucca-ota]
-extend-glob = ["ota.c"]
-
-# Felucca uses the SDK record name and its matching local variable.
-[type.felucca-ota.extend-identifiers]
-UPDATA_PARM = "UPDATA_PARM"
-parm = "parm"

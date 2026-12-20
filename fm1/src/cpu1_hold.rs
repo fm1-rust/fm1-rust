@@ -30,7 +30,7 @@ pub(crate) static LIVE_REPLY: AtomicU32 = AtomicU32::new(0);
 
 // SAFETY: Implements the debug access entry in cpu1_state.h.
 #[unsafe(export_name = "fm1_cpu1_debug_access")]
-extern "C" fn debug_access(enabled: u32) {
+pub(crate) extern "C" fn debug_access(enabled: u32) {
     // Writing the key toggles access. A redundant write would undo it.
     if read(DBG_WR_EN) & 1 != enabled {
         write(DBG_WR_EN, 0xe7);
