@@ -4,6 +4,37 @@ Allocation-free `no_std` drivers for the JieLi WL82 (AC791N). A driver
 takes an owned [PAC](../wl82-pac/) handle. The board support package
 chooses the peripheral and configures clocks, pins, and interrupt routing.
 
+## GPIO
+
+Split a PAC bank once. Each line can move independently and stays on
+the core that split the bank. PA through PH each have 16 logical indices.
+Check the package and board wiring before assigning a line. Some indices
+may be unconnected or share a pad.
+
+For example, given PA4 already configured as an output and PA6 as an
+input, pass the lines to separate `embedded-hal` drivers.
+
+```rust
+use wl82_hal::gpio::{Input, InterruptMask, Output, Pins};
+use wl82_pac::Pa;
+
+fn split<M: InterruptMask>(pa: Pa) -> (Output<Pa, 4, M>, Input<Pa, 6, M>) {
+    let pins = Pins::<_, M>::new(pa);
+    (pins.p4.into_existing_output(), pins.p6.into_existing_input())
+}
+```
+
+Splitting, assigning a role, and dropping a pin leave the hardware
+untouched. The board owns mux selection, pulls, digital input enables,
+directions, and idle levels. An input samples IN. A stateful output
+reads OUT, even if the voltage on the pad differs.
+
+Implement [`gpio::InterruptMask`] on the board to exclude competing
+writers during each read and write of OUT. A toggle also takes just
+one masked update. Restore the previous mask after the update. The
+[FM-1 implementation](../fm1/src/gpio.rs) masks local interrupts
+because only CPU0 writes these banks. Other cores and DMA continue to run.
+
 ## TIMER2
 
 On the FM-1, let the BSP claim the peripherals. Move
@@ -79,13 +110,16 @@ disable it and acknowledge the last event.
 ```sh
 cargo test --locked -p wl82-hal
 cargo test --locked -p fm1 --lib timer
+cargo test --locked -p fm1 --lib -- selector_ display_pins_leave
 cargo kani -p wl82-hal --lib --output-format terse
 cargo kani -p fm1 --lib -Z stubbing --harness time::proofs::
 ```
 
 Kani checks the TIMER2 arm and cancellation sequence for every 32-bit
 delay, TIMER4 startup and sampling, and TIMER5 setup and acknowledgement
-for every nonzero period. The BSP proofs check the panel divider, clock
-rollover, and interrupt routing.
+for every nonzero period. For GPIO, Kani varies the input and latch
+words independently and checks that setting or toggling PA4 preserves
+every other bit with one masked read and write. The BSP proofs check the
+panel divider, clock rollover, and interrupt routing.
 These checks use a host register model. Test interrupt delivery and
 latency with the [timing example](../fm1-rticx/examples/rticx-timing.rs).

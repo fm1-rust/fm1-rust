@@ -141,8 +141,13 @@ fn init_modify(address: usize, clear: u32, set: u32) {
     }
 }
 
+// As with init_modify, leave the GPIO latch outside the SPI1 model.
+// The HAL checks each masked update and test_board checks the CS/DC trace.
+fn ignore_gpio(_update: impl FnOnce()) {}
+
 #[kani::proof]
 #[kani::unwind(2)]
+#[kani::stub(crate::gpio::update_latch, ignore_gpio)]
 #[kani::stub(crate::registers::read, read)]
 #[kani::stub(crate::registers::write, init_write)]
 #[kani::stub(crate::registers::modify, init_modify)]

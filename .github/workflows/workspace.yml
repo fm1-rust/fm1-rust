@@ -157,7 +157,7 @@ jobs:
       # Nightly rustdoc checks the error codes in compile_fail tests.
       - name: Check PAC and HAL compile-fail diagnostics
         run: cargo test --locked -p wl82-pac -p wl82-hal --doc
-      - name: Check PAC ownership, RAM-backed register access, and HAL timers
+      - name: Check PAC ownership, RAM-backed registers, GPIO, and timers
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
         run: cargo miri test --locked -p wl82-pac -p wl82-hal --lib --tests
@@ -170,11 +170,12 @@ jobs:
         run: |
           cargo miri test --release --locked -p fm1-controls --lib
           cargo miri test --release --locked -p rticx-pi32v2-macro --test slots
-      - name: Check peripheral affinity, audio refill, display DMA, Bluetooth vectors, and USB-MIDI
+      - name: Check peripheral affinity, GPIO, audio refill, display DMA, Bluetooth vectors, and USB-MIDI
         run: >-
           cargo miri test --locked --all-features -p fm1 --lib --
           cpu0:: audio:: usb:: usb_host:: usb_midi:: bluetooth::hardware::registers:: test_board::async_display::
           test_board::completion_before_resuming_after_preemption_wins
+          test_board::selector_ test_board::display_pins_leave test_board::blink_and_display_use_the_board_api
 
   careful:
     runs-on: ubuntu-24.04
