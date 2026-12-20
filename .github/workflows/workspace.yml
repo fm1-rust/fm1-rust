@@ -25,6 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check workspace and tool lockfiles
+        run: ./tools/update-lockfiles.sh --locked
       - name: Require a workflow that denies warnings for every workspace crate
         shell: bash
         run: |
