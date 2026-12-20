@@ -12,6 +12,11 @@ in, and when reuse is safe. Show where the BSP enforces each condition.
   shared registers across tasks and interrupts, even for distinct pins.
   Restore the prior interrupt state across nested calls. End conflicting
   borrows before a callback can reenter the driver.
+- When a driver relies on the synchronization policy chosen at construction,
+  make the handle invariant in that policy type. Safe coercions must preserve
+  the policy through restart and drop. Add a compile-fail test that attempts
+  to substitute a different policy, as in [UART1](wl82-hal/src/uart.rs)
+  and [GPIO](wl82-hal/src/gpio.rs).
 - Masking CPU0 interrupts leaves CPU1 and DMA running. Keep RTICX's global
   critical section on CPU0. Require a synchronized handoff before reusing
   a shared buffer. [Holding CPU1](fm1/src/cpu1.rs) does not return

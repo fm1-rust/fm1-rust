@@ -63,12 +63,31 @@ pub struct Uart1 {
 /// UART1 writing into one fixed ring. Dropping this handle issues a
 /// stop and CSYNC. Neither drop nor a count snapshot proves that all
 /// outstanding writes have reached memory.
+///
+/// A receiver keeps the synchronization policy chosen when arming DMA.
+/// Even a subtype coercion must preserve that choice through drop.
+///
+/// ```compile_fail,E0308
+/// use core::marker::PhantomData;
+/// use wl82_hal::uart::{Rx, RxSync};
+///
+/// struct Policy<T>(PhantomData<T>);
+/// impl<T> RxSync for Policy<T> {
+///     fn csync() { unreachable!() }
+///     fn with_interrupts_masked<R>(_: impl FnOnce() -> R) -> R { unreachable!() }
+/// }
+/// fn change(rx: Rx<Policy<fn(&())>>) -> Rx<Policy<fn(&'static ())>> {
+///     rx
+/// }
+/// ```
 #[derive(Debug)]
 pub struct Rx<S: RxSync> {
     port: Uart1,
     ring: Range<u32>,
     watermark: u32,
-    sync: PhantomData<S>,
+    // Keep S invariant. Safe code must not substitute a different RxSync
+    // implementation between into_rx and a later restart, capture, or drop.
+    sync: PhantomData<(S, *mut S)>,
 }
 
 // Byte offsets in the UART register block. CON0, CON1, BAUD, and HRXCNT
@@ -147,7 +166,9 @@ impl Uart1 {
     /// Prepare the idle UART and configure its pins and clock first.
     /// Supply a nonempty, aligned, DMA-writable bus range with an exclusive
     /// end, a valid nonzero threshold within that range, and working board
-    /// synchronization. Reserve the entire ring for this UART, including
+    /// synchronization. S must provide the documented CSYNC and interrupt
+    /// masking on every call, including restart, capture, and drop.
+    /// Reserve the entire ring for this UART, including
     /// across restarts, drop, or a forgotten receiver. Avoid conflicting CPU
     /// access and never reclaim storage until hardware is known quiescent.
     ///

@@ -26,6 +26,8 @@ std::thread_local! {
     static TRACE: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
     static CON0: Cell<u32> = const { Cell::new(0) };
     static CON2: Cell<u32> = const { Cell::new(0) };
+    // Number of DMA boundaries during preemption just after sampling CON0.
+    static PREEMPT: Cell<u8> = const { Cell::new(0) };
 }
 
 fn record(event: Event) {
@@ -42,7 +44,14 @@ fn check(expected: &[Event]) {
 fn read(addr: usize) -> u32 {
     record(Read(addr));
     match addr {
-        CONTROL => CON0.get(),
+        CONTROL => {
+            let sampled = CON0.get();
+            for _ in 0..PREEMPT.replace(0) {
+                CON0.set(CON0.get() ^ 0x8000);
+                CON2.set(CON2.get() | 0x80);
+            }
+            sampled
+        }
         STATUS => CON2.get(),
         _ => unreachable!("unexpected ALNK0 read"),
     }
@@ -148,11 +157,11 @@ fn only_channel_three_releases_a_half_and_a_full_turn_stays_pending() {
 
     CON2.set(0x21);
     assert_eq!(tx.take_boundary(timestamp), None);
-    check(&[Read(STATUS), Timestamp, Read(CONTROL), Write(STATUS, 2)]);
+    check(&[Read(STATUS), Write(STATUS, 2), Timestamp, Read(CONTROL)]);
 
     CON2.set(0x9f);
     let (time, half) = tx.take_boundary(timestamp).expect("channel 3");
-    check(&[Read(STATUS), Timestamp, Read(CONTROL), Write(STATUS, 9)]);
+    check(&[Read(STATUS), Write(STATUS, 9), Timestamp, Read(CONTROL)]);
     assert_eq!((time, half.active(), half.inactive()), (42, 0, 1));
     assert!(!tx.advanced(half));
     CON0.set(0x8980);
@@ -166,6 +175,26 @@ fn only_channel_three_releases_a_half_and_a_full_turn_stays_pending() {
     assert!(tx.advanced(half));
     check(&[Read(CONTROL), Read(STATUS)]);
     assert!(tx.take_boundary(timestamp).is_some());
-    check(&[Read(STATUS), Timestamp, Read(CONTROL), Write(STATUS, 8)]);
+    check(&[Read(STATUS), Write(STATUS, 8), Timestamp, Read(CONTROL)]);
     assert_eq!(CON2.get(), 0);
+}
+
+#[test]
+fn release_immediately_after_selector_sample_stays_pending() {
+    for transitions in [1, 2] {
+        let mut tx = start();
+        CON2.set(0x80);
+        PREEMPT.set(transitions);
+        let (_, half) = tx.take_boundary(|| ()).expect("initial release");
+        assert_eq!(half.active(), 0);
+        // After two releases the selector is back to zero. Only the
+        // pending bit proves the original observation is stale.
+        assert!(tx.advanced(half));
+        let (_, next) = tx.take_boundary(|| ()).expect("coalesced release");
+        assert_eq!(next.active(), u16::from(transitions % 2));
+        assert!(!tx.advanced(next));
+        assert!(tx.take_boundary(|| ()).is_none());
+        tx.request_stop(|| {});
+        TRACE.with_borrow_mut(Vec::clear);
+    }
 }
