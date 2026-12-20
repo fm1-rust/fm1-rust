@@ -103,17 +103,13 @@ impl PortC {
     }
 }
 
-// Stream shutdown needs the same line after consuming the audio port.
-#[cfg(feature = "audio")]
-pub(crate) const AUDIO_DATA: u8 = 6;
-
 #[cfg(feature = "audio")]
 #[derive(Debug)]
 pub(crate) struct AudioPins {
     pub mclk: Pin<Pc, 0>,
     pub bclk: Pin<Pc, 1>,
     pub lrck: Pin<Pc, 2>,
-    pub data: Pin<Pc, AUDIO_DATA>,
+    pub data: Pin<Pc, 6>,
 }
 
 #[derive(Debug)]

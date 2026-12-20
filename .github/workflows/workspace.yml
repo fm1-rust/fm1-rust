@@ -155,8 +155,8 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component miri --component rust-src --no-self-update
       - run: cargo miri setup
       # Nightly rustdoc checks the error codes in compile_fail tests.
-      - name: Check PAC and HAL compile-fail diagnostics
-        run: cargo test --locked -p wl82-pac -p wl82-hal --doc
+      - name: Check PAC, HAL, and BSP compile-fail diagnostics
+        run: cargo test --locked -p wl82-pac -p wl82-hal -p fm1 --features fm1/audio --doc
       - name: Check PAC ownership, RAM-backed registers, GPIO, and timers
         env:
           MIRIFLAGS: -Zmiri-strict-provenance

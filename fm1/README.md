@@ -41,7 +41,8 @@ CI links the `startup-no-panic` example with the firmware profile and
 an intentionally undefined panic target. A surviving reference to the
 panic handler fails the link. The example retains the CPU1 hold routine,
 both board constructors, TIMER5, the loader identity and version readers,
-the reset snapshot, one TRS MIDI read, and display initialization. This
+the reset snapshot, one TRS MIDI read, and display initialization. It
+also retains audio startup, two timed 128-frame refills, and shutdown. This
 checks the optimized pi32v2 image for that feature set. Applications and
 other driver operations can still panic. A stalled clock can still block
 a delay.
@@ -111,19 +112,31 @@ queries return `None` on the host.
 | `board.bluetooth` | With the `bluetooth` feature, start the WL82 radio once per boot. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
 | `board.take_usb()` | Claim USB0 once for MIDI device mode or, with `usb-host`, for reading a USB drive. |
-| `board.audio.start()` | With the `audio` feature, stream signed Q23 stereo samples to the DAC through ALNK0. Use `into_stream()` to move ownership into an interrupt task. Dropping the stream stops DMA. |
+| `board.audio.into_stream()` | With the `audio` feature, consume the port and stream signed Q23 stereo samples to the DAC through ALNK0. |
+
+Call methods that borrow the whole board, such as `board.take_usb()`,
+before moving `board.audio`. The stream owns ALNK0 and the codec pins.
+The [HAL](../wl82-hal/) programs channel 3. The BSP checks the PLL,
+sequences the pins, and reserves both DMA halves in SRAM until reset.
+Dropping the stream requests a stop and drives the data line low.
+Forgetting it can leave DMA running. Neither operation makes the port
+available for a second start.
 
 Use `fm1::audio::FRAME_RATE` for tuning and sample-based timing. The stock
 ALNK0 clock runs at 24 MHz / 544 (about 44,117.647 stereo frames per second).
 A [ten-minute hardware measurement][audio-clock] found 544.000002 TIMER4
 ticks per frame. The USB audio input advertises a nominal 44,100 Hz.
 
-By default audio consumes 256 stereo frames about every 5.8 ms.
-`start_with_frames` and `into_stream_with_frames` select a
-smaller DMA half at startup. Submit a prepared block with `try_write`, or use
-`try_write_with` to render when the next half becomes available. A long blocking
-LCD transfer can miss the refill deadline and cause old samples to repeat.
-`Refill::Late` reports a missed deadline during preparation or copying.
+By default audio consumes 256 stereo frames about every 5.8 ms. Use
+`board.audio.into_stream_with_frames::<128>()` for 128 frames per half
+(about 2.90 ms). Submit a prepared block with `try_write`, or use
+`try_write_with` to render when the next half becomes available.
+
+An interrupt can stay pending while DMA crosses both halves. The driver
+checks the active half and looks for a new pending event before and after
+copying. A long blocking LCD transfer can miss the refill deadline and
+cause old samples to repeat. `Refill::Late` reports a missed deadline
+during preparation or copying. A copy already in progress can be partial.
 Use `try_write_with_interval` when the application also needs to know how
 many DAC halves elapsed between refills. The callback can use that count
 to skip expired audio before it prepares the released half.
@@ -352,7 +365,7 @@ Run the same bounded checks as CI from the workspace root on Linux.
 ```sh
 cargo +stable install --locked kani-verifier --version 0.68.0
 cargo kani setup
-cargo kani -p fm1 --lib --features bluetooth -Z stubbing --output-format terse -j 2
+cargo kani -p fm1 --lib --features audio,bluetooth -Z stubbing --output-format terse -j 2
 ```
 
 The startup harnesses run sequentially with modeled register accesses.
@@ -363,7 +376,10 @@ steps, settling before retries, and the outcome of up to three attempts.
 The UART1 model checks startup, restart, and shutdown. A preempted-read
 proof checks that a gap leaves the destination unchanged. It assumes a
 latched threshold survives count wrap and at least one clock tracks
-long interruptions. The SPI1 proofs run
+long interruptions. The ALNK0 model checks which half receives a
+clipped stereo block when rendering or publication is late. It uses
+two frames per half for the copy and covers all supported frame
+counts for interval estimation. The SPI1 proofs run
 a reset command and a DMA transfer through the simulated HAL. They check
 strip bounds and show that late completion after timeout cannot release
 the strip. The full startup proof models the HAL transfers and checks

@@ -38,7 +38,7 @@ on screen, press **FX** to halve the output level and watch the trace shrink.
 | [`fm1-usb`](fm1-usb/) | Computer-side USB discovery, bidirectional MIDI, and log snapshots | [![crates.io][fm1-usb-version]][fm1-usb-crate] | [![docs.rs][fm1-usb-docs-badge]][fm1-usb-docs] | [![Build status][fm1-usb-build]][fm1-usb-ci] |
 | [`rticx-pi32v2`](rticx-pi32v2/) | RTICX runtime for AC791N CPU0 | [![crates.io][pi32v2-version]][pi32v2-crate] | [![docs.rs][pi32v2-docs-badge]][pi32v2-docs] | [![Build status][pi32v2-build]][pi32v2-ci] |
 | [`rticx-pi32v2-macro`](rticx-pi32v2-macro/) | Application macros for the pi32v2 runtime and FM-1 board crate | [![crates.io][macro-version]][macro-crate] | [![docs.rs][macro-docs-badge]][macro-docs] | [![Build status][macro-build]][macro-ci] |
-| [`wl82-hal`](wl82-hal/) | GPIO pins, SPI1 transmit, UART1 receive DMA, TIMER2 alarm, TIMER4 counter, and TIMER5 periodic interrupts | Unreleased | [Guide](wl82-hal/README.md) | [CI](https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-hal.yml) |
+| [`wl82-hal`](wl82-hal/) | GPIO pins, SPI1 transmit, UART1 receive DMA, ALNK0 stereo output, TIMER2 alarm, TIMER4 counter, and TIMER5 periodic interrupts | Unreleased | [Guide](wl82-hal/README.md) | [CI](https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-hal.yml) |
 | [`wl82-pac`](wl82-pac/) | Owned peripheral handles generated from the [WL82 SVD](wl82-pac/wl82.svd) | [![crates.io][wl82-pac-version]][wl82-pac-crate] | [![docs.rs][wl82-pac-docs-badge]][wl82-pac-docs] | [![Build status][wl82-pac-build]][wl82-pac-ci] |
 
 ## Examples

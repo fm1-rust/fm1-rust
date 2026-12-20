@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Use the `wl82-hal` SPI1 transmitter for the display. The BSP keeps
   ownership of the DMA strip, including across cancellation and timeout.
   The display and USB copy engine now share a wraparound timeout check.
+- [BREAKING] The audio stream now owns the HAL's ALNK0 transmitter and
+  the codec pins. Replace `board.audio.start()` with
+  `board.audio.into_stream()`, `start_with_frames::<N>()` with
+  `into_stream_with_frames::<N>()`, and `Stream<'a, N>` with `Stream<N>`.
+  The port and DMA storage stay reserved until reset.
 - [BREAKING] Replace `board.take_trs_midi().expect("UART1")` with
   `board.trs_midi.into_rx()`. Starting the receiver consumes the port.
   Dropping the receiver requests a stop. The port and its DMA ring stay

@@ -44,6 +44,12 @@ if [[ $package == fm1 ]]; then
     cmp "${FM1_OUT:-target/firmware}/blink.bin" "$probe_check/blink.bin"
     ./fm1/scripts/host-tool.sh checks loader-identity target/pi32v2-none/firmware/examples/loader-identity
     ./fm1/scripts/host-tool.sh checks board-claim target/pi32v2-none/firmware/examples/startup-no-panic
+    # Exercise ALNK0 separately so the audio feature cannot change the
+    # blink image used for the probe comparison above.
+    cargo build --locked -p fm1 --example startup-no-panic --features cpu1-probe,audio \
+        --profile firmware --target "$PI32V2_TARGET" --target-dir target \
+        -Zjson-target-spec -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
+    ./fm1/scripts/host-tool.sh checks board-claim target/pi32v2-none/firmware/examples/startup-no-panic
 fi
 
 if [[ $package == fm1-rticx ]]; then

@@ -9,7 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Use `fm1` 0.3 for the re-exported audio types and `MasterLevel`.
+- **Breaking**. Use `fm1` 0.3 for the re-exported audio types and
+  `MasterLevel`. Replace `Stream<'a, N>` with `Stream<N>` and use
+  `AudioPort::into_stream` or `AudioPort::into_stream_with_frames`.
+  `Output::start(board.audio)` is unchanged.
 - **Breaking**. Remove the `I24` re-export and accept signed Q23 planes
   as `&[i32; N]` in `copy_stereo`, `mix_stereo`, and `stage_capture`.
   For a WaveGraph `plane: &[I24; N]`, use

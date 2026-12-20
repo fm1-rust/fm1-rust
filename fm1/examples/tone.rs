@@ -11,7 +11,7 @@ use fm1::{
 entry!(tone);
 
 fn tone(mut board: Board) -> ! {
-    let mut stream = board.audio.start().expect("initialize stereo output");
+    let mut stream = board.audio.into_stream().expect("initialize stereo output");
     let mut block: Block = [[0; 2]; BLOCK_FRAMES];
     let mut phase = 0u32;
     loop {
