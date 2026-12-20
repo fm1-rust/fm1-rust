@@ -685,38 +685,30 @@ pub mod generic {
         }
     }
     impl<REG: Resettable + Writable> Reg<REG> {
-        #[doc = " Writes the reset value to `Writable` register."]
-        #[doc = ""]
-        #[doc = " Resets the register to its initial state."]
         #[inline(always)]
-        pub fn reset(&self) {
+        #[doc = "Write the reset value."]
+        #[doc = ""]
+        #[doc = "# Safety"]
+        #[doc = ""]
+        #[doc = "Exclude conflicting access throughout the operation. Check any read"]
+        #[doc = "side effects and the entire value written, including unchanged or"]
+        #[doc = "zeroed bits, against the device state. For DMA, keep the full transfer"]
+        #[doc = "range valid, aligned, and free of conflicting accesses until the"]
+        #[doc = "hardware has stopped accessing it."]
+        pub unsafe fn reset(&self) {
             self.register.set(REG::RESET_VALUE)
         }
-        #[doc = " Writes bits to a `Writable` register."]
-        #[doc = ""]
-        #[doc = " You can write raw bits into a register:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.write(|w| unsafe { w.bits(rawbits) });"]
-        #[doc = " ```"]
-        #[doc = " or write only the fields you need:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.write(|w| w"]
-        #[doc = "     .field1().bits(newfield1bits)"]
-        #[doc = "     .field2().set_bit()"]
-        #[doc = "     .field3().variant(VARIANT)"]
-        #[doc = " );"]
-        #[doc = " ```"]
-        #[doc = " or an alternative way of saying the same:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.write(|w| {"]
-        #[doc = "     w.field1().bits(newfield1bits);"]
-        #[doc = "     w.field2().set_bit();"]
-        #[doc = "     w.field3().variant(VARIANT)"]
-        #[doc = " });"]
-        #[doc = " ```"]
-        #[doc = " In the latter case, other fields will be set to their reset value."]
         #[inline(always)]
-        pub fn write<F>(&self, f: F) -> REG::Ux
+        #[doc = "Start from the reset value, write, and return the bits written."]
+        #[doc = ""]
+        #[doc = "# Safety"]
+        #[doc = ""]
+        #[doc = "Exclude conflicting access throughout the operation. Check any read"]
+        #[doc = "side effects and the entire value written, including unchanged or"]
+        #[doc = "zeroed bits, against the device state. For DMA, keep the full transfer"]
+        #[doc = "range valid, aligned, and free of conflicting accesses until the"]
+        #[doc = "hardware has stopped accessing it."]
+        pub unsafe fn write<F>(&self, f: F) -> REG::Ux
         where
             F: FnOnce(&mut W<REG>) -> &mut W<REG>,
         {
@@ -742,36 +734,17 @@ pub mod generic {
             })
             .bits
         }
-        #[doc = " Writes bits to a `Writable` register and produce a value."]
-        #[doc = ""]
-        #[doc = " You can write raw bits into a register:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.write_and(|w| unsafe { w.bits(rawbits); });"]
-        #[doc = " ```"]
-        #[doc = " or write only the fields you need:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.write_and(|w| {"]
-        #[doc = "     w.field1().bits(newfield1bits)"]
-        #[doc = "         .field2().set_bit()"]
-        #[doc = "         .field3().variant(VARIANT);"]
-        #[doc = " });"]
-        #[doc = " ```"]
-        #[doc = " or an alternative way of saying the same:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.write_and(|w| {"]
-        #[doc = "     w.field1().bits(newfield1bits);"]
-        #[doc = "     w.field2().set_bit();"]
-        #[doc = "     w.field3().variant(VARIANT);"]
-        #[doc = " });"]
-        #[doc = " ```"]
-        #[doc = " In the latter case, other fields will be set to their reset value."]
-        #[doc = ""]
-        #[doc = " Values can be returned from the closure:"]
-        #[doc = " ```ignore"]
-        #[doc = " let state = periph.reg.write_and(|w| State::set(w.field1()));"]
-        #[doc = " ```"]
         #[inline(always)]
-        pub fn from_write<F, T>(&self, f: F) -> T
+        #[doc = "Start from the reset value, write, and return the closure result."]
+        #[doc = ""]
+        #[doc = "# Safety"]
+        #[doc = ""]
+        #[doc = "Exclude conflicting access throughout the operation. Check any read"]
+        #[doc = "side effects and the entire value written, including unchanged or"]
+        #[doc = "zeroed bits, against the device state. For DMA, keep the full transfer"]
+        #[doc = "range valid, aligned, and free of conflicting accesses until the"]
+        #[doc = "hardware has stopped accessing it."]
+        pub unsafe fn from_write<F, T>(&self, f: F) -> T
         where
             F: FnOnce(&mut W<REG>) -> T,
         {
@@ -786,14 +759,16 @@ pub mod generic {
         }
     }
     impl<REG: Writable> Reg<REG> {
-        #[doc = " Writes 0 to a `Writable` register."]
-        #[doc = ""]
-        #[doc = " Similar to `write`, but unused bits will contain 0."]
-        #[doc = ""]
-        #[doc = " # Safety"]
-        #[doc = ""]
-        #[doc = " Unsafe to use with registers which don't allow to write 0."]
         #[inline(always)]
+        #[doc = "Start from zero, write, and return the bits written."]
+        #[doc = ""]
+        #[doc = "# Safety"]
+        #[doc = ""]
+        #[doc = "Exclude conflicting access throughout the operation. Check any read"]
+        #[doc = "side effects and the entire value written, including unchanged or"]
+        #[doc = "zeroed bits, against the device state. For DMA, keep the full transfer"]
+        #[doc = "range valid, aligned, and free of conflicting accesses until the"]
+        #[doc = "hardware has stopped accessing it."]
         pub unsafe fn write_with_zero<F>(&self, f: F) -> REG::Ux
         where
             F: FnOnce(&mut W<REG>) -> &mut W<REG>,
@@ -806,14 +781,16 @@ pub mod generic {
             self.register.set(value);
             value
         }
-        #[doc = " Writes 0 to a `Writable` register and produces a value."]
-        #[doc = ""]
-        #[doc = " Similar to `write`, but unused bits will contain 0."]
-        #[doc = ""]
-        #[doc = " # Safety"]
-        #[doc = ""]
-        #[doc = " Unsafe to use with registers which don't allow to write 0."]
         #[inline(always)]
+        #[doc = "Start from zero, write, and return the closure result."]
+        #[doc = ""]
+        #[doc = "# Safety"]
+        #[doc = ""]
+        #[doc = "Exclude conflicting access throughout the operation. Check any read"]
+        #[doc = "side effects and the entire value written, including unchanged or"]
+        #[doc = "zeroed bits, against the device state. For DMA, keep the full transfer"]
+        #[doc = "range valid, aligned, and free of conflicting accesses until the"]
+        #[doc = "hardware has stopped accessing it."]
         pub unsafe fn from_write_with_zero<F, T>(&self, f: F) -> T
         where
             F: FnOnce(&mut W<REG>) -> T,
@@ -828,33 +805,17 @@ pub mod generic {
         }
     }
     impl<REG: Readable + Writable> Reg<REG> {
-        #[doc = " Modifies the contents of the register by reading and then writing it."]
-        #[doc = ""]
-        #[doc = " E.g. to do a read-modify-write sequence to change parts of a register:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.modify(|r, w| unsafe { w.bits("]
-        #[doc = "    r.bits() | 3"]
-        #[doc = " ) });"]
-        #[doc = " ```"]
-        #[doc = " or"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.modify(|_, w| w"]
-        #[doc = "     .field1().bits(newfield1bits)"]
-        #[doc = "     .field2().set_bit()"]
-        #[doc = "     .field3().variant(VARIANT)"]
-        #[doc = " );"]
-        #[doc = " ```"]
-        #[doc = " or an alternative way of saying the same:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.modify(|_, w| {"]
-        #[doc = "     w.field1().bits(newfield1bits);"]
-        #[doc = "     w.field2().set_bit();"]
-        #[doc = "     w.field3().variant(VARIANT)"]
-        #[doc = " });"]
-        #[doc = " ```"]
-        #[doc = " Other fields will have the value they had before the call to `modify`."]
         #[inline(always)]
-        pub fn modify<F>(&self, f: F) -> REG::Ux
+        #[doc = "Read, modify, and write the register. Return the bits written."]
+        #[doc = ""]
+        #[doc = "# Safety"]
+        #[doc = ""]
+        #[doc = "Exclude conflicting access throughout the operation. Check any read"]
+        #[doc = "side effects and the entire value written, including unchanged or"]
+        #[doc = "zeroed bits, against the device state. For DMA, keep the full transfer"]
+        #[doc = "range valid, aligned, and free of conflicting accesses until the"]
+        #[doc = "hardware has stopped accessing it."]
+        pub unsafe fn modify<F>(&self, f: F) -> REG::Ux
         where
             for<'w> F: FnOnce(&R<REG>, &'w mut W<REG>) -> &'w mut W<REG>,
         {
@@ -874,39 +835,17 @@ pub mod generic {
             self.register.set(value);
             value
         }
-        #[doc = " Modifies the contents of the register by reading and then writing it"]
-        #[doc = " and produces a value."]
-        #[doc = ""]
-        #[doc = " E.g. to do a read-modify-write sequence to change parts of a register:"]
-        #[doc = " ```ignore"]
-        #[doc = " let bits = periph.reg.modify(|r, w| {"]
-        #[doc = "     let new_bits = r.bits() | 3;"]
-        #[doc = "     unsafe {"]
-        #[doc = "         w.bits(new_bits);"]
-        #[doc = "     }"]
-        #[doc = ""]
-        #[doc = "     new_bits"]
-        #[doc = " });"]
-        #[doc = " ```"]
-        #[doc = " or"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.modify(|_, w| {"]
-        #[doc = "     w.field1().bits(newfield1bits)"]
-        #[doc = "         .field2().set_bit()"]
-        #[doc = "         .field3().variant(VARIANT);"]
-        #[doc = " });"]
-        #[doc = " ```"]
-        #[doc = " or an alternative way of saying the same:"]
-        #[doc = " ```ignore"]
-        #[doc = " periph.reg.modify(|_, w| {"]
-        #[doc = "     w.field1().bits(newfield1bits);"]
-        #[doc = "     w.field2().set_bit();"]
-        #[doc = "     w.field3().variant(VARIANT);"]
-        #[doc = " });"]
-        #[doc = " ```"]
-        #[doc = " Other fields will have the value they had before the call to `modify`."]
         #[inline(always)]
-        pub fn from_modify<F, T>(&self, f: F) -> T
+        #[doc = "Read, modify, and write the register. Return the closure result."]
+        #[doc = ""]
+        #[doc = "# Safety"]
+        #[doc = ""]
+        #[doc = "Exclude conflicting access throughout the operation. Check any read"]
+        #[doc = "side effects and the entire value written, including unchanged or"]
+        #[doc = "zeroed bits, against the device state. For DMA, keep the full transfer"]
+        #[doc = "range valid, aligned, and free of conflicting accesses until the"]
+        #[doc = "hardware has stopped accessing it."]
+        pub unsafe fn from_modify<F, T>(&self, f: F) -> T
         where
             for<'w> F: FnOnce(&R<REG>, &'w mut W<REG>) -> T,
         {
@@ -4194,8 +4133,6 @@ pub mod dcp {
         }
     }
 }
-#[unsafe(no_mangle)]
-static mut DEVICE_PERIPHERALS: bool = false;
 #[doc = r" All the peripherals."]
 #[allow(non_snake_case)]
 #[non_exhaustive]
@@ -4258,25 +4195,12 @@ pub struct Peripherals {
     pub dcp: Dcp,
 }
 impl Peripherals {
-    #[doc = r" Returns all the peripherals *once*."]
-    #[cfg(feature = "critical-section")]
-    #[inline]
-    pub fn take() -> Option<Self> {
-        critical_section::with(|_| {
-            if unsafe { DEVICE_PERIPHERALS } {
-                return None;
-            }
-            Some(unsafe { Peripherals::steal() })
-        })
-    }
-    #[doc = r" Unchecked version of `Peripherals::take`."]
-    #[doc = r""]
     #[doc = r" # Safety"]
     #[doc = r""]
-    #[doc = r" Each of the returned peripherals must be used at most once."]
+    #[doc = r" The caller must record the claim before construction and exclude"]
+    #[doc = r" competing use for the lifetime of every handle."]
     #[inline]
-    pub unsafe fn steal() -> Self {
-        unsafe { DEVICE_PERIPHERALS = true }
+    pub(super) unsafe fn new_unchecked() -> Self {
         Peripherals {
             baseband: unsafe { Baseband::steal() },
             rng: unsafe { Rng::steal() },

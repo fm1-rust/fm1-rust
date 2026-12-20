@@ -42,6 +42,31 @@ limited to requesting dispatch. Exercise early and stale wakes under
 Miri and check that each initialized future is dropped exactly once
 before its slot is reused.
 
+## Memory-mapped registers
+
+Never use `vcell` for MMIO or form Rust references or slices to device
+memory, even temporarily. This includes a `Deref` that returns a register
+block at the device address. `UnsafeCell` permits interior mutation, but
+the compiler may still introduce reads. An extra read can consume a FIFO
+entry or clear an interrupt. See
+[Unsafe Code Guidelines #411](https://github.com/rust-lang/unsafe-code-guidelines/issues/411).
+
+Keep `raw_access` enabled in the [PAC generator](tools/wl82-pac-gen/src/main.rs).
+Borrow address descriptors in ordinary Rust memory from the peripheral
+handle. Compute device addresses with raw pointers and `wrapping_add`.
+Use `read_volatile` and `write_volatile` for Rust register accesses.
+Check alignment and bus width at the final address of every array
+element and derived peripheral. Verify that the device permits the
+operation in every state reachable through the safe API.
+
+Review generated accessors as well as their callers. Check for implicit
+reads in formatting and read-modify-write operations. Check both
+`modify` and `from_modify`, including callbacks that exchange writers
+between peripherals. Keep operations that can arm or redirect DMA unsafe
+unless the API enforces buffer ownership and bounds. Test offsets with
+aligned RAM fixtures and use compile-fail tests for invalid access modes
+and escaping borrows.
+
 Describe verified register layouts and access modes in the WL82 SVD.
 Cite the source and distinguish observed behavior from inferred meanings.
 Leave unknown reset values and fields unspecified. Regenerate the PAC

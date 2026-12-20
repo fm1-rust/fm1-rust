@@ -15,15 +15,17 @@ On pi32v2, `wl82_pac::take()` gives the first caller a `Peripherals` value
 with an owned handle for each mapped peripheral. Dropping the handles leaves
 the claim in place until reset. On other architectures `take()` returns `None`.
 A single atomic flag arbitrates the claim without requiring a firmware
-critical-section implementation. The generated `Peripherals::take` is
-disabled so there is only one safe way to acquire the handles.
+critical-section implementation. The generator omits `Peripherals::take`
+so there is only one safe way to acquire the handles.
 
 If using the FM-1 BSP, let it claim the peripherals. The BSP manages CPU
 affinity, interrupt exclusion, and ordering between register accesses.
 Reading a column, for instance, requires a synchronization instruction
 between writing `COLCMD` and reading `COLRES`. Acquiring a PAC handle
-alone does not enforce those sequences. Unsafe `steal` calls bypass the
-atomic claim and must exclude all competing access.
+alone does not enforce those sequences. `Peripherals::steal()` sets the
+same flag even if the peripherals were already taken. Stealing an individual
+peripheral leaves the flag unchanged. In either case the unsafe caller
+must exclude conflicting use, including use through a safe claim.
 
 Each handle is zero-sized. Its register block is an address descriptor
 in ordinary Rust memory. Accessors borrow the handle and return register
@@ -31,6 +33,20 @@ views by value. Only the volatile load or store touches device memory.
 `Timer2::ptr()`, for example, returns a byte pointer to the timer base.
 Do not cast it to a `RegisterBlock` pointer. The descriptor has no device
 layout.
+
+## Register writes
+
+Every method that writes a register requires `unsafe`. Building a value
+with field setters checks its encoding. Only the driver knows whether
+the hardware may act on that value now. Even a read-modify-write that
+leaves every bit unchanged can issue a command.
+
+For example, owning UART1 gives no guarantee that a receive buffer is
+available. The FM-1 driver reserves a permanent ring, sets both bounds,
+and enables reception last. A driver must protect the whole transfer
+range until the hardware can no longer access it, even if the caller
+forgets the receiver. Keep that responsibility inside a driver with a
+safe interface.
 
 ## Register evidence
 
@@ -187,6 +203,7 @@ From the repository root, edit `wl82-pac/wl82.svd` and run the following
 commands with Rust and rustfmt installed.
 
 ```sh
+cargo test --locked --manifest-path tools/wl82-pac-gen/Cargo.toml
 cargo run --locked --manifest-path tools/wl82-pac-gen/Cargo.toml
 cargo test --locked -p wl82-pac
 ```
@@ -194,10 +211,21 @@ cargo test --locked -p wl82-pac
 The standalone generator pins a revision of
 [`fm1-rust/svd2rust`](https://github.com/fm1-rust/svd2rust) and uses raw
 access, strict parsing, target `none`, Rust 2024, and module output.
-It adds `#[non_exhaustive]` to
-`Peripherals` and `Interrupt` before formatting the generated code. Review
-the `src/generated.rs` diff alongside SVD changes. The host tests check offsets,
-claiming, and compile-time restrictions without touching hardware.
+It checks array and cluster offsets before expansion, then verifies the
+final address and alignment of each register. Whole peripherals may use
+`derivedFrom`. Define registers and clusters explicitly because the
+pinned generator can reuse a parent's Rust type despite a width override.
+
+The generator adds `#[non_exhaustive]` to `Peripherals`
+and `Interrupt` and marks all register stores unsafe. New `Reg` methods
+require an explicit decision about their safety before regeneration.
+
+Review the `src/generated.rs` diff alongside SVD changes. Update the
+[register map test](https://github.com/fm1-rust/fm1-rust/blob/main/tools/wl82-pac-gen/tests/register_map.rs) when
+adding registers. It checks each compiled accessor's address and access
+width against the expanded SVD without touching hardware. The PAC tests
+also check selected offsets against independent evidence, ownership, and
+compile-time restrictions.
 
 [facts]: https://github.com/w0ts/optimist/blob/3274ce561fcf95c77fecdb1cbb6b838d1fbe7ee3/docs/BLE-HW-FACTS.md#L22-L89
 [radio]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/fm1_ble.h#L22-L91

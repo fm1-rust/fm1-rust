@@ -21,6 +21,15 @@ fn claim_is_permanent_without_accessing_registers() {
         assert_eq!(std::format!("{alarm:?}"), "Timer2");
     }
     assert!(claim().is_none());
+
+    // Simulate a second boot after dropping all handles. Only this unit
+    // test uses the process-wide claim. The concurrent test runs in its
+    // own binary. Production code never clears the flag.
+    super::DEVICE_PERIPHERALS.store(false, core::sync::atomic::Ordering::Relaxed);
+    // SAFETY: No handles from the first boot remain and we touch no registers.
+    let _ = unsafe { super::Peripherals::steal() };
+    // Host take() always returns None. Exercise the target's claim path.
+    assert!(claim().is_none());
 }
 
 #[test]
@@ -313,6 +322,26 @@ fn uart_control_commands_and_status_use_distinct_bits() {
             assert_eq!(value.tx_pending().bit_is_set(), mask == 0x8000);
         }
     }
+}
+
+#[test]
+fn uart_modify_updates_ram_and_returns_the_expected_value() {
+    let mut words = [0u32; 0x2c / 4];
+    // SAFETY: Only this descriptor uses the aligned array while it is live.
+    let uart = unsafe { uart0::RegisterBlock::from_ptr(words.as_mut_ptr().cast()) };
+    let control = uart.con0();
+    // SAFETY: The read and write touch private RAM with no device side effects.
+    let written = unsafe { control.modify(|_, w| w.tx_ie().set_bit()) };
+    assert_eq!(written, 4);
+    // SAFETY: The same RAM backs the register through the final read.
+    let previous = unsafe {
+        control.from_modify(|r, w| {
+            w.tx_ie().clear_bit();
+            r.bits()
+        })
+    };
+    assert_eq!(previous, written);
+    assert_eq!(control.read().bits(), 0);
 }
 
 #[test]

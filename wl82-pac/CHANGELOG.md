@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.3.0 (2026-12-19)
+## Unreleased
 
 ### Added
 
@@ -13,7 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the included SVD.
 - Borrow register views from peripheral handles and access hardware with
   raw volatile loads and stores, without creating references to device memory.
+- Require `unsafe` for all register writes, including `modify` and
+  `from_modify`. Peripheral ownership alone cannot guarantee DMA buffer
+  validity.
 - Claim the mapped peripherals once per reset with `wl82_pac::take()`
-  on pi32v2. On other targets, `take()` returns `None`.
+  on pi32v2. `Peripherals::steal()` records the same atomic claim.
+  On other targets, `take()` returns `None`.
 - Allow new peripheral handles and interrupt sources in compatible
   releases with non-exhaustive `Peripherals` and `Interrupt` types.
