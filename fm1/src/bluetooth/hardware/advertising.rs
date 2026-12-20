@@ -7,7 +7,7 @@
 
 use super::adapter::{Device, Radio};
 use super::baseband::{
-    Advertising, BB, open, set_priority, set_window, stop as stop_link, write_address,
+    Advertising, BB, Stop, open, set_priority, set_window, stop as stop_link, write_address,
 };
 use super::dma::{clear_rx_headers, prepare_rx, release_rx, rx_pdu, wipe_rx, write_payload};
 use super::registers::{elapsed_us, fm1_ble_col_wr, fm1_ble_link_irqs_on};
@@ -39,7 +39,9 @@ fn program(radio: &mut Radio) {
     // the baseband before either slot is reused. Both are programmed and
     // synchronized before restarting the link.
     unsafe {
-        open(radio);
+        if !open(radio) {
+            return;
+        }
         radio.rf.step(Step::AdvertisingSetup);
         set_priority(26);
         write_volatile(&raw mut BB.block.cb.crcword[0], 0x5555);
@@ -87,15 +89,12 @@ pub(super) fn start(radio: &mut Radio, config: &Advertising) {
 
 pub(super) fn stop(radio: &mut Radio) {
     // Preserve the diagnostic path and stop deadline for each mode.
-    let (path, timeout_us) = if radio.state.mode == Mode::Connected {
-        (3, 3_000)
+    let path = if radio.state.mode == Mode::Connected {
+        Stop::Connected
     } else {
-        (0, 40_000)
+        Stop::Advertising
     };
-    // SAFETY: Only the CPU0 radio owner stops a link.
-    unsafe { stop_link(radio, path, timeout_us) };
-    radio.state.mode = Mode::Off;
-    radio.state.reconfigured = true;
+    stop_link(radio, path);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

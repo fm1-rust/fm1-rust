@@ -179,6 +179,50 @@ fn both_event_masks_gate_queued_and_future_reports() {
 }
 
 #[test]
+fn failed_scan_stop_overrides_command_success_and_survives_hci_reset() {
+    use alloc::sync::Arc;
+    use core::sync::atomic::Ordering;
+
+    let radio = SimulatedRadio::new();
+    let c = scanning(&radio, LeScanKind::Active);
+    let mut buf = c.alloc_buf().expect("buffer");
+    let mut read = pin!(c.read(&mut buf));
+    let notification = Arc::new(trouble::Notification::default());
+    let waker = Waker::from(Arc::clone(&notification));
+    assert!(
+        read.as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    assert!(!notification.0.load(Ordering::Relaxed));
+
+    radio.fail_scan_stop.set(true);
+    assert!(matches!(
+        ready(LeSetScanEnable::new(false, false).exec(&c)),
+        Err(cmd::Error::Hci(Status::HARDWARE_FAILURE))
+    ));
+    assert!(notification.0.load(Ordering::Relaxed));
+    assert!(matches!(ready(read), Err(Error::StopFailed)));
+    assert!(matches!(
+        ready(Reset::new().exec(&c)),
+        Err(cmd::Error::Hci(Status::HARDWARE_FAILURE))
+    ));
+    assert!(matches!(
+        ready(LeSetScanEnable::new(true, false).exec(&c)),
+        Err(cmd::Error::Hci(Status::HARDWARE_FAILURE))
+    ));
+    let packet = AclPacket::new(
+        ConnHandle::new(1),
+        AclPacketBoundary::FirstNonFlushable,
+        AclBroadcastFlag::PointToPoint,
+        &[0, 0, 4, 0],
+    );
+    assert_eq!(ready(c.write_acl_data(&packet)), Err(Error::StopFailed));
+    let mut next = c.alloc_buf().expect("buffer");
+    assert!(matches!(ready(c.read(&mut next)), Err(Error::StopFailed)));
+}
+
+#[test]
 fn stopped_and_reset_scanners_discard_old_reports_and_ignore_late_irqs() {
     let radio = SimulatedRadio::new();
     let c = scanning(&radio, LeScanKind::Active);

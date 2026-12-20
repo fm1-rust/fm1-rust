@@ -51,7 +51,12 @@ impl Monitor {
         if self.previous != Some(link) {
             self.since = now;
             self.previous = Some(link);
-            if link == Link::Scanning {
+            if link == Link::StopFailed {
+                self.last = None;
+                self.code = None;
+                self.reason = "";
+                self.paused = false;
+            } else if link == Link::Scanning {
                 self.last = None;
                 let failure = central.failure();
                 // Do not repeat pairing prompts without a deliberate retry.
@@ -124,6 +129,7 @@ impl Monitor {
     fn draw(&self, lcd: &mut MipidsiDisplay, central: &mut MidiCentral) {
         let encryption = central.midi().encryption();
         let status = match self.previous {
+            Some(Link::StopFailed) => "WL82 BUSY / RESET",
             _ if self.paused => "TAP PLAY TO RETRY",
             Some(Link::Connecting) => "CONNECTING",
             Some(Link::Connected) => match encryption.stage {
@@ -140,10 +146,10 @@ impl Monitor {
             Some(Link::Ready) => "READY  /  OPEN",
             _ => "SCANNING",
         };
-        let color = if self.previous == Some(Link::Ready) {
-            Rgb565::GREEN
-        } else {
-            Rgb565::CYAN
+        let color = match self.previous {
+            Some(Link::StopFailed) => Rgb565::RED,
+            Some(Link::Ready) => Rgb565::GREEN,
+            _ => Rgb565::CYAN,
         };
         line(lcd, 66, status, color);
         let mut text = String::<48>::new();
@@ -215,6 +221,7 @@ fn run(mut board: Board) -> ! {
             StartError::InterruptInUse => "IRQ IN USE",
             StartError::Address => "ADDRESS ERROR",
             StartError::Cpu1Active => "CPU1 BUSY",
+            StartError::StopFailed => "WL82 BUSY / RESET",
             _ => "RADIO UNAVAILABLE",
         };
         line(&mut lcd, 66, message, Rgb565::RED);

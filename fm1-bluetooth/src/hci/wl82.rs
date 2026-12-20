@@ -64,8 +64,14 @@ impl Controller<'static> {
 }
 
 impl hw::Handler for State {
+    fn stop_failed(&mut self) {
+        self.stop_failed = true;
+    }
+
     fn stop(&mut self, radio: &mut hw::Radio) {
-        self.stop(&mut controller_io(radio));
+        if !self.stop_failed {
+            self.stop(&mut controller_io(radio));
+        }
     }
 
     fn advertisement(&mut self, _: &mut hw::Radio, pdu: &[u8], rssi: u16) {

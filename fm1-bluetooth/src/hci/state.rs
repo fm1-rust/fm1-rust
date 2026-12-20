@@ -35,6 +35,8 @@ pub(super) struct State {
     reports: Reports,
     pub(super) advertising: Advertising,
     pub(super) reader: Option<Waker>,
+    // The radio owns the DMA slots until board reset, even after HCI Reset.
+    pub(super) stop_failed: bool,
 }
 
 impl State {
@@ -45,6 +47,7 @@ impl State {
             reports: Reports::new(),
             advertising: Advertising::new(),
             reader: None,
+            stop_failed: false,
         }
     }
 
@@ -59,6 +62,9 @@ impl State {
 
     #[cfg(feature = "hci-pairing")]
     pub(super) fn require_encryption(&mut self, rx_mtu: Option<u16>) -> Result<(), Error> {
+        if self.stop_failed {
+            return Err(Error::StopFailed);
+        }
         if !self.idle() {
             return Err(Error::Busy);
         }
@@ -68,6 +74,13 @@ impl State {
 
     pub(super) fn idle(&self) -> bool {
         !self.scanning() && self.events.idle()
+    }
+
+    pub(super) fn check_radio(&self) -> Result<(), Status> {
+        if self.stop_failed {
+            return Err(Status::HARDWARE_FAILURE);
+        }
+        Ok(())
     }
 
     pub(super) fn masks(&mut self, meta: bool, disconnect: bool) {
@@ -87,6 +100,7 @@ impl State {
     }
 
     pub(super) fn run(&mut self, io: &mut impl Radio, action: Action) -> Result<(), Status> {
+        self.check_radio()?;
         match action {
             Action::Reset => self.stop(io),
             Action::Advertise(Some(address)) => {
@@ -183,11 +197,14 @@ impl State {
     }
 
     pub(super) fn write(&mut self, packet: &AclPacket<'_>) -> Result<(), Error> {
+        if self.stop_failed {
+            return Err(Error::StopFailed);
+        }
         self.events.write(&mut self.link, packet)
     }
 
     pub(super) fn take_waker(&mut self) -> Option<Waker> {
-        if self.events.pending() || !self.link.scan.is_empty() {
+        if self.stop_failed || self.events.pending() || !self.link.scan.is_empty() {
             return self.reader.take();
         }
         None
@@ -197,13 +214,18 @@ impl State {
         &mut self,
         buf: &mut Buffer,
         reader: &mut Option<Waker>,
-    ) -> Poll<Packet> {
+    ) -> Poll<Result<Packet, Error>> {
+        // A failed stop takes priority over queued reports and completions
+        // from the interrupted link. No further interrupt is guaranteed.
+        if self.stop_failed {
+            return Poll::Ready(Err(Error::StopFailed));
+        }
         if let Some(packet) = self.events.take(buf) {
-            return Poll::Ready(packet);
+            return Poll::Ready(Ok(packet));
         }
         let mut pdu = [0; 39];
         if self.link.scan.take(&mut pdu).is_some() {
-            return Poll::Ready(Packet::Report(Report(pdu)));
+            return Poll::Ready(Ok(Packet::Report(Report(pdu))));
         }
         core::mem::swap(reader, &mut self.reader);
         Poll::Pending

@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Stop BLE link setup if the WL82 stays busy. Keep the DMA slots
+  reserved until reset and notify the handler through `stop_failed`.
+  Foreground operations restore each radio interrupt's prior enable bit.
 - Update the optional USB host implementation to `embassy-usb-driver` 0.3
   for use with `embassy-usb` 0.7.
 - Port the first-stage Firmware Hub updater to Rust. Keep the existing

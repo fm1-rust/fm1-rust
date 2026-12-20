@@ -38,6 +38,10 @@ cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth
    to `READY` and receives new events. If pairing fails, tap PLAY on the
    FM-1 to retry. Hold PLAY for two seconds to return to M-Flasher.
 
+Red `WL82 BUSY / RESET` means the radio did not confirm that it stopped.
+The monitor leaves the radio buffers reserved. Power cycle the FM-1
+before retrying.
+
 The monitor filters advertisements by name. A name does not authenticate
 the peer. The default build accepts open links and supports LE Legacy
 Pairing on request. It keeps one bond in RAM until reset.

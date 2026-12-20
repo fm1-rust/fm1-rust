@@ -8,18 +8,25 @@
 #[cfg(fm1)]
 use super::baseband;
 use super::baseband::Advertising;
-use super::registers::fm1_ble_irqs_hold;
+use super::fm1_ble_compiler_barrier;
+use super::registers::IrqMask;
 use super::state::{DriverState, Stats, Timing};
 use super::{advertising, connection, initiating, interrupts, scanning};
-use super::{fm1_ble_compiler_barrier, restore_interrupts, save_interrupts};
 use crate::Token;
 #[cfg(fm1)]
 use crate::bluetooth::StartError;
 use crate::bluetooth::{Connection, ConnectionUpdate, Handler, Scan};
+use crate::registers::with_interrupts_masked;
 use core::{cell::RefCell, fmt};
 
 /// The CPU0 radio. Startup, interrupt callbacks, and [`Foreground::with`]
 /// borrow the same peripheral handles for the life of the driver.
+///
+/// Starting advertising, scanning, or initiation over an active role
+/// can wait up to 40 ms for a window or 3 ms for a connection to stop.
+/// Inside a BLE interrupt a direct restart gets only 200 us. Defer
+/// role changes to the foreground when a window may still be active.
+/// A timeout latches [`Self::stop_failed`] until reset.
 pub struct Radio {
     _core: Token,
     pub(super) state: DriverState,
@@ -87,6 +94,14 @@ fn advertising_rejects_an_oversized_scan_response() {
 }
 
 impl Radio {
+    /// Whether a link stop failed to confirm that the baseband was idle.
+    /// After a failure the driver ignores link changes and reserves the
+    /// control block and DMA slots until the board resets.
+    #[must_use]
+    pub fn stop_failed(&self) -> bool {
+        self.state.mode == super::Mode::StopFailed
+    }
+
     /// Read a monotonic microsecond counter that wraps at 2^32.
     #[must_use]
     pub fn time_us(&self) -> u32 {
@@ -200,6 +215,21 @@ impl<C> Slot<C> {
     }
 }
 
+impl<C: Handler> Slot<C> {
+    // A callback can stop and try to restart in a single borrow. Notify
+    // the handler after it returns so it cannot overwrite the failure
+    // with the next protocol state. Never call into the handler recursively.
+    fn run<R>(&mut self, f: impl FnOnce(&mut Device<C>, &mut Radio) -> R) -> R {
+        let (device, radio) = self.parts();
+        let failed = radio.stop_failed();
+        let result = f(device, radio);
+        if !failed && radio.stop_failed() {
+            device.stack.stop_failed();
+        }
+        result
+    }
+}
+
 // SAFETY: The cell is private. Only the unique CPU0 port can register it.
 // Foreground operations mask the radio interrupts before borrowing the cell.
 // Both vectors run at equal priority on CPU0. No other core has an accessor.
@@ -234,18 +264,22 @@ trait Dispatch: Sync {
 impl<C: Handler> Dispatch for Storage<C> {
     unsafe fn interrupt(&self, rx: bool) {
         let mut slot = self.0.borrow_mut();
-        let (device, radio) = slot.parts();
-        // SAFETY: Called from the matching vector with exclusive CPU0 access.
-        unsafe {
-            if rx {
-                interrupts::receive(radio, device);
-            } else {
-                interrupts::event(radio, device);
+        slot.run(|device, radio| {
+            // SAFETY: Called from the matching vector with exclusive CPU0 access.
+            unsafe {
+                if rx {
+                    interrupts::receive(radio, device);
+                } else {
+                    interrupts::event(radio, device);
+                }
+                if radio.stop_failed() {
+                    IrqMask::MASKED.replace();
+                }
             }
-        }
+        });
         // A waker belongs to the executor. Do not call it with the
         // device borrowed or while the driver is handling a packet.
-        let wake = device.stack.take_waker();
+        let wake = slot.device.stack.take_waker();
         drop(slot);
         if let Some(waker) = wake {
             waker.wake();
@@ -265,21 +299,6 @@ pub(super) unsafe fn dispatch(rx: bool) {
     }
 }
 
-unsafe fn hold_radio(hold: i32) {
-    // SAFETY: Preserve the CPU0 interrupt mask across both vector updates.
-    unsafe {
-        let saved = save_interrupts();
-        fm1_ble_irqs_hold(hold);
-        restore_interrupts(saved);
-    }
-}
-
-unsafe fn assigned(irq: u32) -> bool {
-    let reg = (0x1eef100 + 4 * (irq >> 3)) as *const u32;
-    // SAFETY: Called with one of the two WL82 BLE vector numbers.
-    unsafe { core::ptr::read_volatile(reg) & (1 << (4 * (irq & 7))) != 0 }
-}
-
 /// # Safety
 /// The port must be the sole CPU0 token issued by Board after timer setup.
 #[cfg(fm1)]
@@ -289,26 +308,24 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
     init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
 ) -> Result<Foreground<C>, StartError> {
     use super::cpu1_active;
-    use super::registers::{FM1_IRQ_BLE_EVENT, FM1_IRQ_BLE_RX};
+    use super::registers::irqs_assigned;
     use super::rf::TRIMS;
 
     let addr = &mut [0; 6];
-    // SAFETY: The foreground owns startup on CPU0. Check ownership and
+    // The foreground owns startup on CPU0. Check ownership and
     // mask the two newly attached vectors before restoring other interrupts.
-    unsafe {
-        let saved = save_interrupts();
-        let c1_con = core::ptr::read_volatile(0x1eee004usize as *const u32);
+    with_interrupts_masked(|| {
+        let c1_con = crate::registers::read(0x01ee_e004);
         if cpu1_active() || c1_con & 0xa == 8 {
-            restore_interrupts(saved);
             return Err(StartError::Cpu1Active);
         }
-        if assigned(FM1_IRQ_BLE_RX) || assigned(FM1_IRQ_BLE_EVENT) {
-            restore_interrupts(saved);
+        if irqs_assigned() {
             return Err(StartError::InterruptInUse);
         }
-        interrupts::attach();
-        restore_interrupts(saved);
-    }
+        // SAFETY: Both sources were free and CPU0 interrupts remain masked.
+        unsafe { interrupts::attach() };
+        Ok(())
+    })?;
 
     // Build the radio in its permanent slot so the caller's stack need
     // not retain a second copy of the link state. Neither vector can see
@@ -341,13 +358,19 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
             continue;
         }
         init(&mut device.stack, radio, *addr);
+        if radio.stop_failed() {
+            // Neither vector has been published. Keep both masked and
+            // leave the radio and its DMA arena in their permanent slots.
+            device.stack.stop_failed();
+            return Err(StartError::StopFailed);
+        }
         drop(slot);
         // SAFETY: Both vectors are still masked and init's borrow has ended.
         // Publish the permanent storage before enabling either interrupt.
         unsafe {
             ACTIVE = Some(storage);
             fm1_ble_compiler_barrier();
-            hold_radio(0);
+            IrqMask::ENABLED.replace();
         }
         return Ok(Foreground {
             storage,
@@ -377,13 +400,12 @@ impl<C: Handler> Drop for Foreground<C> {
         // SAFETY: Only a successful start creates this CPU0 handle.
         // Stop dispatch before lending the handler to the shutdown callback.
         unsafe {
-            hold_radio(1);
+            IrqMask::MASKED.replace();
             fm1_ble_compiler_barrier();
             ACTIVE = None;
         }
         let mut slot = self.storage.0.borrow_mut();
-        let (device, radio) = slot.parts();
-        device.stack.stop(radio);
+        slot.run(|device, radio| device.stack.stop(radio));
     }
 }
 
@@ -391,52 +413,33 @@ impl<C: Handler> Foreground<C> {
     /// Run a radio operation with both radio vectors masked. Other
     /// interrupts remain available during potentially long mode changes.
     pub fn with<R>(&mut self, f: impl FnOnce(&mut C, &mut Radio) -> R) -> R {
-        // A host cannot construct this handle, but generic callers still
-        // instantiate these methods. Keep interrupt symbols target-only.
         // SAFETY: The unique CPU0 handle excludes competing foreground
         // transitions. End the cell borrow before allowing IRQ dispatch.
         #[cfg(fm1)]
-        unsafe {
-            hold_radio(1)
-        };
+        let saved = unsafe { IrqMask::MASKED.replace() };
         fm1_ble_compiler_barrier();
-        let result = {
-            let mut slot = self.storage.0.borrow_mut();
-            let (device, radio) = slot.parts();
-            f(&mut device.stack, radio)
-        };
-        fm1_ble_compiler_barrier();
-        // SAFETY: The callback and its temporary borrows have ended.
+        let mut slot = self.storage.0.borrow_mut();
+        let result = slot.run(|device, radio| f(&mut device.stack, radio));
         #[cfg(fm1)]
-        unsafe {
-            hold_radio(0)
-        };
+        let resume = !slot.parts().1.stop_failed();
+        drop(slot);
+        fm1_ble_compiler_barrier();
+        #[cfg(fm1)]
+        if resume {
+            // SAFETY: The callback and its temporary borrows have ended.
+            // A failed stop leaves both vectors masked until reset.
+            unsafe { saved.replace() };
+        }
         result
     }
 
     /// Copy a short snapshot. CPU0 interrupts are masked for the closure.
     pub fn read<R>(&self, f: impl FnOnce(&C) -> R) -> R {
-        self.masked(|| f(&self.storage.0.borrow().device.stack))
+        with_interrupts_masked(|| f(&self.storage.0.borrow().device.stack))
     }
 
     /// Update a short queue entry. CPU0 interrupts are masked for the closure.
     pub fn poll<R>(&mut self, f: impl FnOnce(&mut C) -> R) -> R {
-        self.masked(|| f(&mut self.storage.0.borrow_mut().device.stack))
-    }
-
-    fn masked<R>(&self, f: impl FnOnce() -> R) -> R {
-        // SAFETY: This handle cannot move off CPU0. Both internal closures
-        // release the handler before restoring the complete prior mask.
-        #[cfg(fm1)]
-        let saved = unsafe { save_interrupts() };
-        fm1_ble_compiler_barrier();
-        let result = f();
-        fm1_ble_compiler_barrier();
-        // SAFETY: Restore the state from the matching save on this core.
-        #[cfg(fm1)]
-        unsafe {
-            restore_interrupts(saved)
-        };
-        result
+        with_interrupts_masked(|| f(&mut self.storage.0.borrow_mut().device.stack))
     }
 }

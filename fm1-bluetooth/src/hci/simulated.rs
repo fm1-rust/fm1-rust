@@ -13,6 +13,8 @@ pub struct SimulatedRadio {
     pub(super) state: RefCell<State>,
     io: RefCell<Io>,
     taken: Cell<bool>,
+    #[cfg(test)]
+    pub(super) fail_scan_stop: Cell<bool>,
 }
 
 impl fmt::Debug for SimulatedRadio {
@@ -39,6 +41,8 @@ impl SimulatedRadio {
                 now: 0,
             }),
             taken: Cell::new(false),
+            #[cfg(test)]
+            fail_scan_stop: Cell::new(false),
         }
     }
 
@@ -70,7 +74,22 @@ impl SimulatedRadio {
     }
 
     pub(super) fn run(&self, action: Action) -> Result<(), Status> {
-        self.with(|state, io| state.run(io, action))
+        let mut state = self.state.borrow_mut();
+        #[cfg(test)]
+        let fail = matches!(action, Action::Scan(None)) && self.fail_scan_stop.replace(false);
+        let result = state.run(&mut *self.io.borrow_mut(), action);
+        // As on the board, the handler can learn of a failure after the
+        // command itself has returned success.
+        #[cfg(test)]
+        if fail {
+            state.stop_failed = true;
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_stop_in_irq(&self) {
+        self.with(|state, _| state.stop_failed = true);
     }
 
     /// Whether the host has enabled scanning.

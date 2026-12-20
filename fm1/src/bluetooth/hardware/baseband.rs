@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! WL82 shared memory layout, link setup, and channel programming.
 
-use super::registers::{fm1_ble_col_wr, fm1_ble_link_stop, rfs_le_ble, rfs_rf_up};
+use super::registers::{fm1_ble_col_wr, rfs_le_ble, rfs_rf_up, stop_link};
 use super::rf::{Step, Trims};
 use super::{Mode, Radio, dma};
 use crate::time::cycles;
@@ -201,12 +201,47 @@ pub(super) unsafe fn start(radio: &mut Radio, trims: &Trims) {
     radio.state.mode = Mode::Off;
 }
 
-pub(super) unsafe fn stop(radio: &mut Radio, path: u8, max_us: u32) {
-    let tag = u32::from(path) << 16;
-    radio.rf.stop(0x5d00_0000 | tag);
-    // SAFETY: The exclusive CPU0 owner is stopping link zero.
-    let elapsed = unsafe { fm1_ble_link_stop(radio, 0, max_us) };
-    radio.rf.stop(0x5e00_0000 | tag | elapsed.min(0xffff));
+// Preserve the debugger's path numbers and the existing stop budgets.
+#[repr(u8)]
+pub(super) enum Stop {
+    Advertising = 0,
+    Scanning = 1,
+    Initiating = 2,
+    Connected = 3,
+    Open = 4,
+}
+
+impl Stop {
+    // A direct foreground restart can still have a full scan window in
+    // flight. Give it the explicit stop budget for the outgoing mode.
+    // Keep the short guard for idle opens and restarts in a BLE vector,
+    // including advertising after a rejected CONNECT_IND.
+    pub(super) fn budget_us(&self, mode: Mode, in_ble_irq: bool) -> u16 {
+        match (self, mode) {
+            (Self::Open, _) if in_ble_irq => 200,
+            (Self::Open, Mode::Off | Mode::StopFailed) => 200,
+            (Self::Open, Mode::Connected) | (Self::Connected, _) => 3_000,
+            (Self::Open, Mode::Advertising | Mode::Scanning | Mode::Initiating)
+            | (Self::Advertising | Self::Scanning | Self::Initiating, _) => 40_000,
+        }
+    }
+}
+
+pub(super) fn stop(radio: &mut Radio, path: Stop) {
+    let max_us = path.budget_us(radio.state.mode, radio.state.in_ble_irq);
+    radio.state.stop(|| {
+        let tag = u32::from(path as u8) << 16;
+        radio.rf.stop(0x5d00_0000 | tag);
+        // SAFETY: The exclusive CPU0 owner is stopping link zero. Only
+        // an idle result permits open() to touch the DMA arena again.
+        let result = unsafe { stop_link(&mut radio.baseband, max_us) };
+        let word = match result {
+            Ok(us) => 0x5e00_0000 | us.min(0xffff),
+            Err(ref timeout) => 0x5f00_0000 | timeout.elapsed_us.min(0xffff),
+        };
+        radio.rf.stop(word | tag);
+        result.is_ok()
+    });
 }
 
 pub(super) unsafe fn set_priority(priority: u16) {
@@ -306,13 +341,17 @@ pub(super) unsafe fn set_window(us: u32) {
     }
 }
 
-pub(super) unsafe fn open(radio: &mut Radio) {
+#[must_use]
+pub(super) unsafe fn open(radio: &mut Radio) -> bool {
+    radio.rf.step(Step::LinkStop);
+    stop(radio, Stop::Open);
+    if radio.stop_failed() {
+        return false;
+    }
     // SAFETY: Only the CPU0 owner switches roles. Stop link zero before
     // rebuilding its control block and assigning its two DMA slots. Keep
     // individual volatile accesses and repeated column writes in device order.
     unsafe {
-        radio.rf.step(Step::LinkStop);
-        stop(radio, 4, 200);
         radio.rf.step(Step::LinkOpen);
         for column in 0..=16 {
             fm1_ble_col_wr(radio, 0, column, 0);
@@ -369,6 +408,7 @@ pub(super) unsafe fn open(radio: &mut Radio) {
         write_volatile(&raw mut (*cb).filtercntl, 0);
         set_channels([0xff, 0xff, 0xff, 0xff, 0x1f]);
     }
+    true
 }
 
 #[test]

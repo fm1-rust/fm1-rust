@@ -106,12 +106,20 @@ fn timing(interval: u16, window: u16) -> (u32, u32) {
     }
 }
 
-pub(super) unsafe fn configure(radio: &mut Radio, interval: u16, window: u16, priority: u16) {
+#[must_use]
+pub(super) unsafe fn configure(
+    radio: &mut Radio,
+    interval: u16,
+    window: u16,
+    priority: u16,
+) -> bool {
     let (interval, window) = timing(interval, window);
     // SAFETY: The caller serializes link changes on CPU0. Open stops link
     // zero before its control block and schedule are rewritten.
     unsafe {
-        baseband::open(radio);
+        if !baseband::open(radio) {
+            return false;
+        }
         baseband::set_priority(priority);
         fm1_ble_col_wr(radio, 0, 8, 0);
         baseband::set_window(window * 625);
@@ -119,6 +127,7 @@ pub(super) unsafe fn configure(radio: &mut Radio, interval: u16, window: u16, pr
         fm1_ble_col_wr(radio, 0, 1, interval & 0xffff);
         fm1_ble_col_wr(radio, 0, 15, interval >> 16);
     }
+    true
 }
 
 pub(super) unsafe fn enable(radio: &mut Radio) {
@@ -139,7 +148,9 @@ pub(super) fn start(radio: &mut Radio, scan: Scan) {
     // SAFETY: The adapter holds the sole CPU0 radio borrow. Configure
     // stops the old link before we touch its control block and DMA slots.
     unsafe {
-        configure(radio, scan.interval, scan.window, 17);
+        if !configure(radio, scan.interval, scan.window, 17) {
+            return;
+        }
         let filter = &raw mut BB.block.cb.filtercntl;
         write_volatile(filter, read_volatile(filter) & !8);
         radio.state.scan_active = scan.active;
@@ -174,11 +185,7 @@ pub(super) fn start(radio: &mut Radio, scan: Scan) {
 }
 
 pub(super) fn stop(radio: &mut Radio) {
-    // SAFETY: The exclusive CPU0 radio borrow serializes this stop
-    // with foreground operations and both interrupt vectors.
-    unsafe { baseband::stop(radio, 1, 40_000) }
-    radio.state.mode = Mode::Off;
-    radio.state.reconfigured = true;
+    baseband::stop(radio, baseband::Stop::Scanning);
 }
 
 unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usize) {

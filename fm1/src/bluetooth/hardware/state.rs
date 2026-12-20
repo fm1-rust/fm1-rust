@@ -13,6 +13,8 @@ use core::cell::Cell;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Mode {
     Off,
+    // Neither a late interrupt nor a new role can reclaim the DMA arena.
+    StopFailed,
     Advertising,
     Connected,
     Scanning,
@@ -71,6 +73,7 @@ pub(super) struct DriverState {
     // A callback can stop and restart the same mode. The mode alone cannot
     // tell us whether a DMA slot still belongs to this interrupt.
     pub(super) reconfigured: bool,
+    pub(super) in_ble_irq: bool,
 
     pub(super) adv: Advertising,
     pub(super) scan_ch: u8,
@@ -99,10 +102,25 @@ pub(super) struct DriverState {
 }
 
 impl DriverState {
+    /// Invalidate the interrupted event even if a callback fails to stop
+    /// its link. A later role switch must not retry or reuse the slots.
+    pub(super) fn stop(&mut self, request: impl FnOnce() -> bool) {
+        self.reconfigured = true;
+        self.attempt = None;
+        if self.mode != Mode::StopFailed {
+            self.mode = if request() {
+                Mode::Off
+            } else {
+                Mode::StopFailed
+            };
+        }
+    }
+
     pub(super) const fn new() -> Self {
         Self {
             mode: Mode::Off,
             reconfigured: false,
+            in_ble_irq: false,
             rx_next: 0,
             rx_sn: 0,
             rx_seen: false,
@@ -133,6 +151,43 @@ impl DriverState {
             matched_at: 0,
         }
     }
+}
+
+#[test]
+fn failed_stop_invalidates_the_event_and_blocks_every_restart() {
+    for mode in [
+        Mode::Off,
+        Mode::Advertising,
+        Mode::Scanning,
+        Mode::Initiating,
+        Mode::Connected,
+    ] {
+        let mut state = DriverState::new();
+        state.mode = mode;
+        state.stop(|| false);
+        assert_eq!(state.mode, Mode::StopFailed);
+        assert!(state.reconfigured);
+        state.reconfigured = false;
+        let mut retried = false;
+        state.stop(|| {
+            retried = true;
+            true
+        });
+        assert!(!retried);
+        assert_eq!(state.mode, Mode::StopFailed);
+        assert!(state.reconfigured);
+    }
+}
+
+#[test]
+fn successful_stop_allows_the_next_role() {
+    let mut state = DriverState::new();
+    state.mode = Mode::Scanning;
+    state.stop(|| true);
+    assert_eq!(state.mode, Mode::Off);
+    assert!(state.reconfigured);
+    state.stop(|| false);
+    assert_eq!(state.mode, Mode::StopFailed);
 }
 
 #[test]

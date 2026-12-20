@@ -39,7 +39,7 @@ use core::sync::atomic::{Ordering, compiler_fence};
 use state::Mode;
 
 unsafe extern "C" {
-    #[link_name = "fm1_ble_irq_save"]
+    #[link_name = "fm1_irq_save"]
     fn save_interrupts() -> u32;
     #[link_name = "fm1_set_icfg"]
     fn restore_interrupts(saved: u32);

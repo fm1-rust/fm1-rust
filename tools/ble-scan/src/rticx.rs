@@ -86,15 +86,52 @@ impl Link {
     }
 }
 
+const STOP_FAILED: &str = "WL82 BUSY / RESET";
+
 #[cfg(target_os = "none")]
 fn failure(err: StartError) -> &'static str {
     match err {
+        StartError::StopFailed => STOP_FAILED,
         StartError::Calibration => "CALIBRATION FAILED",
         StartError::InterruptInUse => "IRQ IN USE",
         StartError::Address => "ADDRESS ERROR",
         StartError::Cpu1Active => "CPU1 BUSY",
         _ => "RADIO UNAVAILABLE",
     }
+}
+
+fn host_stopped(
+    result: Result<(), trouble_host::BleHostError<fm1_bluetooth::hci::Error>>,
+) -> &'static str {
+    use trouble_host::BleHostError::{BleHost, Controller};
+
+    // The reader or the command that stopped the link can finish first.
+    match result {
+        Err(
+            Controller(fm1_bluetooth::hci::Error::StopFailed)
+            | BleHost(trouble_host::Error::Hci(bt_hci::param::Error::HARDWARE_FAILURE)),
+        ) => STOP_FAILED,
+        _ => "HOST STOPPED",
+    }
+}
+
+#[test]
+fn stop_fault_is_visible_on_both_host_paths() {
+    use trouble_host::BleHostError::{BleHost, Controller};
+    assert_eq!(
+        host_stopped(Err(Controller(fm1_bluetooth::hci::Error::StopFailed))),
+        STOP_FAILED
+    );
+    assert_eq!(
+        host_stopped(Err(BleHost(trouble_host::Error::Hci(
+            bt_hci::param::Error::HARDWARE_FAILURE
+        )))),
+        STOP_FAILED
+    );
+    assert_eq!(
+        host_stopped(Err(Controller(fm1_bluetooth::hci::Error::Busy))),
+        "HOST STOPPED"
+    );
 }
 
 // One RTICX wake identity serves TrouBLE, the MIDI client, and their timers.
@@ -127,8 +164,8 @@ async fn run<P: FnMut(Link), R: Fn() -> bool>(
             Stage::Runner.mark();
         }
         Phase::Runner.record(completed);
-        if host.as_mut().poll(cx).is_ready() {
-            return Poll::Ready("HOST STOPPED");
+        if let Poll::Ready(result) = host.as_mut().poll(cx) {
+            return Poll::Ready(host_stopped(result));
         }
         if last.is_none() {
             Stage::Client.mark();
@@ -203,7 +240,7 @@ mod app {
         lcd.fill_rect(0, 0, SIZE, SIZE, 0).expect("LCD clear");
         static GRID: StaticCell<TextGrid> = StaticCell::new();
         let grid = GRID.init_with(TextGrid::new);
-        grid.text(0, 0, b"RTICX / BLE TEST C  ", palette::CYAN);
+        grid.text(0, 0, b"RTICX / BLE TEST D  ", palette::CYAN);
         grid.text(0, 1, b"STARTING RADIO", palette::AMBER);
         grid.paint(&mut lcd).expect("boot status");
         let (port, link) = match Controller::prepare(board.bluetooth) {

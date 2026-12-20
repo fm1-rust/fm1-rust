@@ -335,6 +335,14 @@ Each slice includes the two-byte header and six-byte address. Return
 or `None` if the queue is empty. The driver checks the header length before
 copying the payload into DMA storage.
 
+Changing roles stops link zero before rewriting the control block or
+reusing either DMA slot. The driver waits for `STAT.BUSY` to clear,
+with a separate poll limit in case TIMER4 stalls. If either limit expires,
+both radio interrupts stay masked and the DMA slots remain reserved until
+board reset. Check `Radio::stop_failed()` inside a callback. Implement
+`Handler::stop_failed` to discard queued work after the callback returns.
+A failure during initialization returns `StartError::StopFailed`.
+
 Radio delays and timestamps use the free-running 24 MHz TIMER4 counter.
 They are independent of the TIMER5 panel scan rate. At startup the radio
 clears bits 15 and 14 of `CLOCK.CLK_CON1` with the same interrupt-masked

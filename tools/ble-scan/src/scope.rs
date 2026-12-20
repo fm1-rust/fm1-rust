@@ -122,9 +122,9 @@ pub(super) fn draw(
 ) {
     use palette::{AMBER, CYAN, GREEN, MUTED, RED, WHITE};
     let title = if link.encrypted {
-        "RTICX C / ENCRYPTED"
+        "RTICX D / ENCRYPTED"
     } else {
-        "RTICX C / BLE+AUDIO"
+        "RTICX D / BLE+AUDIO"
     };
     line(grid, 0, CYAN, format_args!("{title}"));
     status(grid, link.status);

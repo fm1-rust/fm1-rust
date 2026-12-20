@@ -14,6 +14,10 @@
 //! connectable legacy advertising on all three primary channels. Start a new
 //! advertising session after each disconnection. Keep the host runner alive
 //! to process cancellation, disconnection, and packet completions.
+//!
+//! If the WL82 cannot confirm that its link stopped, the pending reader
+//! wakes with [`Error::StopFailed`]. Further radio commands, including HCI
+//! Reset, report Hardware Failure. Reset the board before using BLE again.
 
 mod advertising;
 mod commands;
@@ -55,6 +59,8 @@ pub enum Error {
     InvalidLength,
     /// All of the advertised ACL buffers are outstanding.
     NoCredits,
+    /// The WL82 did not become idle. Reset the board before retrying.
+    StopFailed,
 }
 
 impl fmt::Display for Error {
@@ -65,6 +71,7 @@ impl fmt::Display for Error {
             Self::Disconnected => "no active link for this handle",
             Self::InvalidLength => "invalid packet length",
             Self::NoCredits => "no ACL credits available",
+            Self::StopFailed => "WL82 failed to stop, reset the board",
         })
     }
 }
@@ -77,7 +84,7 @@ impl embedded_io::Error for Error {
             Self::Unsupported => embedded_io::ErrorKind::Unsupported,
             Self::InvalidLength => embedded_io::ErrorKind::InvalidInput,
             Self::Disconnected => embedded_io::ErrorKind::NotConnected,
-            Self::Busy | Self::NoCredits => embedded_io::ErrorKind::Other,
+            Self::Busy | Self::NoCredits | Self::StopFailed => embedded_io::ErrorKind::Other,
         }
     }
 }
@@ -101,20 +108,21 @@ impl Radio<'_> {
     // A synchronous cancellation can complete without any more interrupts.
     // Wake its reader after releasing the foreground and radio borrows.
     fn run(&self, action: Action) -> Result<(), Status> {
-        match self {
+        let result = match self {
             Self::Simulated(radio) => radio.run(action),
             #[cfg(feature = "fm1")]
-            Self::Wl82(port) => {
-                let (result, wake) = port.borrow_mut().with(|state, radio| {
-                    let result = state.run(&mut crate::bsp::controller_io(radio), action);
-                    (result, state.take_waker())
-                });
-                if let Some(waker) = wake {
-                    waker.wake();
-                }
-                result
-            }
+            Self::Wl82(port) => port
+                .borrow_mut()
+                .with(|state, radio| state.run(&mut crate::bsp::controller_io(radio), action)),
+        };
+        // The BSP reports a failed stop to the handler after the command
+        // closure returns. Check it before reporting successful completion.
+        let (result, wake) =
+            self.poll(|state| (state.check_radio().and(result), state.take_waker()));
+        if let Some(waker) = wake {
+            waker.wake();
         }
+        result
     }
 }
 
@@ -161,6 +169,7 @@ impl<'a> Controller<'a> {
     /// # Errors
     /// Returns [`Error::Busy`] if the controller is already scanning,
     /// advertising, connecting, connected, or waiting for the host to drain events.
+    /// Returns [`Error::StopFailed`] if the radio requires a board reset.
     #[cfg(feature = "hci-pairing")]
     pub fn require_encryption(self) -> Result<Self, Error> {
         self.radio.poll(|state| state.require_encryption(None))?;
@@ -176,7 +185,8 @@ impl<'a> Controller<'a> {
     ///
     /// # Errors
     /// Returns [`Error::InvalidLength`] for an MTU below 23 and [`Error::Busy`]
-    /// unless the controller is idle.
+    /// unless the controller is idle. Returns [`Error::StopFailed`] if the
+    /// radio requires a board reset.
     #[cfg(feature = "hci-pairing")]
     pub fn require_encryption_with_att_mtu(self, rx_mtu: u16) -> Result<Self, Error> {
         if rx_mtu < 23 {
@@ -267,7 +277,7 @@ impl bt_hci::controller::Controller for Controller<'_> {
             let mut waker = Some(cx.waker().clone());
             self.radio.poll(|rx| rx.poll_packet(buf, &mut waker))
         })
-        .await;
+        .await?;
         #[cfg(feature = "hci-pairing")]
         if let Some(report) = self.report {
             match &packet {
