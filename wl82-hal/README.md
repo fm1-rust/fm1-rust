@@ -1,8 +1,10 @@
 # wl82-hal
 
 Allocation-free `no_std` drivers for the JieLi WL82 (AC791N). A driver
-takes an owned [PAC](../wl82-pac/) handle. The board support package
+takes an owned [PAC][pac] handle. The board support package
 chooses the peripheral and configures clocks, pins, and interrupt routing.
+On other architectures, use the `simulated` constructors with a register
+model to test driver logic without accessing the device.
 
 ## GPIO
 
@@ -32,7 +34,7 @@ reads OUT, even if the voltage on the pad differs.
 Implement [`gpio::InterruptMask`] on the board to exclude competing
 writers during each read and write of OUT. A toggle also takes just
 one masked update. Restore the previous mask after the update. The
-[FM-1 implementation](../fm1/src/gpio.rs) masks local interrupts
+[FM-1 implementation][gpio] masks local interrupts
 because only CPU0 writes these banks. Other cores and DMA continue to run.
 
 ## SPI1 transmit
@@ -57,7 +59,7 @@ reusing the source.
 
 Only the board knows which memory is available to DMA and how to
 publish it. Calling `Tx::start_dma` requires an unsafe block. The
-[FM-1 display](../fm1/src/display.rs) uses a dedicated SRAM strip and
+[FM-1 display][display] uses a dedicated SRAM strip and
 relies on a fresh DONE to indicate the last read has finished. It keeps
 the strip reserved after a timeout, even if a late interrupt arrives.
 
@@ -77,14 +79,14 @@ The receiver polls threshold and timeout flags. Both the count latch
 and acknowledgement commands enable DMA, so only an armed receiver
 can call [`uart::Rx::capture`]. The resulting [`uart::Batch`] reports
 a wrapping 16-bit byte count. DMA can continue while the CPU reads.
-The [FM-1 driver](../fm1/src/trs_midi.rs) stages a copy and checks the
+The [FM-1 driver][trs] stages a copy and checks the
 backlog again before publishing it to the caller.
 
 ## ALNK0 stereo transmit
 
 On the FM-1 use `board.audio.into_stream_with_frames::<128>()`. Each
 half holds 128 stereo frames, or 256 aligned 32-bit words. The
-[audio driver](../fm1/src/audio.rs) checks the PLL and RUN, fills both
+[audio driver][audio] checks the PLL and RUN, fills both
 halves with silence, and sequences the codec pins and settling delays.
 It keeps the entire allocation reserved until reset.
 
@@ -105,7 +107,7 @@ half looks unchanged. The snapshot grants no borrow of the other half.
 ## TIMER2
 
 On the FM-1, let the BSP claim the peripherals. Move
-`board.timer2.into_alarm()` into the [RTICX deadline clock](../fm1-rticx/).
+`board.timer2.into_alarm()` into the [RTICX deadline clock][deadline].
 TIMER4 keeps time while TIMER2 wakes the next pending task. Moving
 `board.timers` to a different task leaves TIMER2 available.
 
@@ -134,7 +136,7 @@ the requested PRD (at least one), and starts the crystal counter. TIMER2
 repeats until cancelled. Dropping the alarm stops it and acknowledges
 the interrupt. Neither drop returns the PAC claim.
 
-The [timer register notes](../wl82-pac/README.md#timers-and-gpio) give
+The [timer register notes][timer-notes] give
 the SDK sources for the register layout and interrupt acknowledgement.
 
 ## TIMER4 and TIMER5
@@ -198,4 +200,13 @@ the receive handshake, count wrap, and a preempted ring copy. ALNK0
 checks cover pending flags, half selection, refill deadlines, and
 coalesced events across TIMER4 rollover.
 These checks use a host register model. Test interrupt delivery and
-latency with the [timing example](../fm1-rticx/examples/rticx-timing.rs).
+latency with the [timing example][timing].
+
+[pac]: https://docs.rs/wl82-pac/0.3.0/wl82_pac/
+[gpio]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/gpio.rs
+[display]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/display.rs
+[trs]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/trs_midi.rs
+[audio]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/audio.rs
+[deadline]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-rticx/src/time/deadline.rs
+[timer-notes]: https://github.com/fm1-rust/fm1-rust/blob/main/wl82-pac/README.md#timers-and-gpio
+[timing]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-rticx/examples/rticx-timing.rs
