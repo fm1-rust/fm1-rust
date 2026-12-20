@@ -68,7 +68,7 @@ mod app {
     #[init]
     fn init() -> (Shared, TaskInits) {
         let board = Board::take().expect("CPU0 board");
-        let rx = board.take_trs_midi().expect("UART1").into_midly();
+        let rx = board.trs_midi.into_rx().into_midly();
         let display = board.display.init_with_clock(SpiClock::Div1).expect("LCD");
         (
             Shared {

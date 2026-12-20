@@ -22,7 +22,8 @@ fn app(board: fm1::Board) -> ! {
     if let Some(id) = fm1::identity::bootloader() {
         black_box(id.version());
     }
-    if let Some(mut rx) = board.take_trs_midi() {
+    {
+        let mut rx = board.trs_midi.into_rx();
         let mut bytes = [0; 32];
         let _ = black_box(rx.try_read(&mut bytes));
         black_box(bytes);
