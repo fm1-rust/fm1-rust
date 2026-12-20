@@ -191,7 +191,10 @@ impl Board {
                 #[cfg(fm1)]
                 peripherals.spi1,
             ),
-            headphones: HeadphoneJack(Token::new()),
+            headphones: HeadphoneJack(gpio::headphones(
+                #[cfg(fm1)]
+                peripherals.pb,
+            )),
         }
     }
 }
@@ -225,12 +228,12 @@ macro_rules! entry {
 /// Headphone insertion switch. The bootloader configures PB5 as an input.
 /// Low means inserted. Mechanical bounce is visible to the caller.
 #[derive(Debug)]
-pub struct HeadphoneJack(Token);
+pub struct HeadphoneJack(gpio::Headphones);
 impl HeadphoneJack {
     /// Whether headphones are plugged in.
     #[must_use]
     pub fn is_inserted(&self) -> bool {
-        registers::read(registers::PB + registers::IN) & (1 << 5) == 0
+        self.0.level() == embedded_hal::digital::PinState::Low
     }
 }
 impl ErrorType for HeadphoneJack {

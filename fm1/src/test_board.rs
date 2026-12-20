@@ -35,7 +35,7 @@ struct Chip {
     dma: Option<(*const u8, usize)>,
     transfers: Vec<(bool, Vec<u8>)>,
     shifted: u16,
-    pa_trace: Option<Vec<u32>>,
+    gpio_trace: Option<Vec<(usize, u32)>>,
     latched: Vec<u16>,
     last_key_sample: Option<(u16, u32)>,
 }
@@ -57,6 +57,13 @@ static POWER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn display_port() -> display::DisplayPort {
     display::DisplayPort::new(gpio::PortC::split().display)
+}
+
+fn trace_gpio<T>(run: impl FnOnce() -> T) -> (T, Vec<(usize, u32)>) {
+    CHIP.with_borrow_mut(|chip| chip.gpio_trace = Some(Vec::new()));
+    let result = run();
+    let trace = CHIP.with_borrow_mut(|chip| chip.gpio_trace.take().expect("GPIO writes"));
+    (result, trace)
 }
 
 #[cfg(feature = "async-display")]
@@ -175,10 +182,12 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 chip.regs.insert(0x13e0c, u32::from(*reg));
             }
         }
+        if let Some(trace) = &mut chip.gpio_trace
+            && (PA..PH + 0x40).contains(&addr)
+        {
+            trace.push((addr, value));
+        }
         if addr == PA + OUT {
-            if let Some(trace) = &mut chip.pa_trace {
-                trace.push(value);
-            }
             let last = chip.regs.get(&addr).copied().unwrap_or_default();
             let rising = value & !last;
             if rising & 8 != 0 {
@@ -703,6 +712,37 @@ fn timer2_alarm_arms_acknowledges_and_leaves_other_timers_alone() {
 }
 
 #[test]
+fn selector_starts_low_before_enabling_outputs_even_on_restart() {
+    // PA1, PA3, and PA4 drive the shift registers. PA2 must also idle low.
+    const PINS: u32 = 0x1e;
+    const OTHER: u32 = 1 << 12;
+    CHIP.with_borrow_mut(|chip| {
+        chip.regs.insert(PA + OUT, OTHER | PINS);
+        chip.regs.insert(PA + DIR, OTHER | PINS);
+        chip.regs.insert(PA + DIE, OTHER);
+    });
+
+    // The second startup inherits the last shifted data bit and the
+    // enabled PLAY switch and LED lines from the first.
+    for _ in 0..2 {
+        let enabled = read(PA + DIE);
+        let direction = read(PA + DIR);
+        let (_, writes) = trace_gpio(Board::init);
+        assert_eq!(
+            &writes[..3],
+            [
+                (PA + DIE, enabled | PINS),
+                (PA + OUT, OTHER),
+                (PA + DIR, direction & !PINS),
+            ]
+        );
+        assert_eq!(read(PA + OUT), OTHER | (1 << 4));
+        assert_eq!(read(PA + DIR), OTHER | (1 << 6));
+        assert_eq!(read(PA + DIE), OTHER | PINS | (1 << 6) | (3 << 9));
+    }
+}
+
+#[test]
 fn selector_shifts_each_column_msb_first_and_latches_only_after_sixteen_clocks() {
     const OTHER: u32 = 1 << 12;
     const LATCH: u32 = 1 << 1;
@@ -712,9 +752,12 @@ fn selector_shifts_each_column_msb_first_and_latches_only_after_sixteen_clocks()
     let mut matrix = panel::Play::init().into_matrix();
 
     for (index, word) in [(0, 0xf7fe_u16), (1, 0xeffd), (10, 0xfbff)] {
-        CHIP.with_borrow_mut(|chip| chip.pa_trace = Some(Vec::new()));
-        matrix.select(panel::Column::new(index).expect("panel column"));
-        let trace = CHIP.with_borrow_mut(|chip| chip.pa_trace.take().expect("PA writes"));
+        let (_, writes) =
+            trace_gpio(|| matrix.select(panel::Column::new(index).expect("panel column")));
+        let trace: Vec<_> = writes
+            .into_iter()
+            .filter_map(|(addr, value)| (addr == PA + OUT).then_some(value))
+            .collect();
         // The first write blanks the LEDs. All 50 selector writes must
         // leave unrelated bits intact and PA2 low, even between edges.
         assert_eq!(trace.len(), 51);
@@ -879,15 +922,43 @@ fn display_pins_leave_the_codec_lines_alone() {
     // PC0, PC1, PC2, and PC6 belong to the audio driver. Keep a mixture
     // of high and low levels so both accidental sets and clears are visible.
     const CODEC: u32 = 0x47;
-    write(PC + OUT, 0x45);
+    write(PC + OUT, 0x745);
     write(PC + DIR, 0x7c2);
-    let port = display_port();
-    assert_eq!(read(PC + OUT), 0x45);
-    assert_eq!(read(PC + DIR), 0x7c2);
-    let mut lcd = port.init().expect("SPI init");
+    let (board, startup) = trace_gpio(Board::init);
+    // PB5 already works as an input. Neither the headphone switch nor
+    // the unstarted display and audio drivers need to write their banks.
+    assert!(
+        startup
+            .iter()
+            .all(|(addr, _)| !(PB..PC + 0x40).contains(addr))
+    );
+    let (_, writes) = trace_gpio(|| {
+        let mut lcd = board.display.init().expect("SPI init");
+        lcd.write_rect(0, 0, 1, 1, &[0xab, 0xcd]).expect("draw");
+    });
+    // Deassert CS before clearing data/command and bus levels, then
+    // enable all four outputs. Even transient writes must spare the codec.
+    assert_eq!(
+        &writes[..3],
+        [(PC + OUT, 0x7c5), (PC + OUT, 0xc5), (PC + DIR, 0x42)]
+    );
+    // For every transfer, set DC while CS is high, assert CS, then
+    // release it. Check intermediate levels against the actual SPI trace
+    // so a transient change to a codec line cannot hide in the final word.
+    CHIP.with_borrow(|chip| {
+        let (edges, tail) = writes[3..].as_chunks::<3>();
+        assert!(tail.is_empty());
+        assert_eq!(edges.len(), chip.transfers.len());
+        for (edge, (data, _)) in edges.iter().zip(&chip.transfers) {
+            let selected = 0x45 | (u32::from(*data) << 8);
+            let idle = selected | (1 << 7);
+            assert_eq!(
+                *edge,
+                [(PC + OUT, idle), (PC + OUT, selected), (PC + OUT, idle)]
+            );
+        }
+    });
     assert_eq!(read(PC + DIR), 0x42);
-    assert_eq!(read(PC + OUT) & CODEC, 0x45);
-    lcd.write_rect(0, 0, 1, 1, &[0xab, 0xcd]).expect("draw");
     assert_eq!(read(PC + OUT) & CODEC, 0x45);
     assert_ne!(read(PC + OUT) & (1 << 7), 0);
 }

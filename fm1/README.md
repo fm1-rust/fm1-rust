@@ -70,7 +70,13 @@ once per 100 columns, when a 10 ms tick elapses. An application using
 only `DeadlineClock` for async delays can own the BSP timers directly
 and leave the RTICX `Clock` queue uninitialized.
 
-The display and codec share GPIO port C. Startup separates the display
+The BSP splits GPIO banks A, B, and C through the [HAL](../wl82-hal/#gpio).
+It sets the panel selector's idle levels before enabling the outputs and
+preserves the bootloader's PB5 headphone input. The scanner controls
+the multiplexed rows directly. Only CPU0 writes these banks. Each
+shared register update saves and restores the local interrupt mask.
+
+The display and codec share port C. Startup separates the display
 lines (PC7 through PC10) from the audio lines (PC0, PC1, PC2, and PC6).
 Each driver configures its pins only when started. The SPI1 driver owns
 the chip select and data/command outputs across DMA transfers, including

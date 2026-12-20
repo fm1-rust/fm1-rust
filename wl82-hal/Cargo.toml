@@ -10,6 +10,7 @@ keywords = ["wl82", "ac791n", "pi32v2"]
 categories = ["embedded", "hardware-support", "no-std"]
 
 [dependencies]
+embedded-hal = "1"
 wl82-pac.workspace = true
 
 [lints]

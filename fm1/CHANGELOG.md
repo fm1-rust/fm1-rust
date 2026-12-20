@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Use `wl82-hal` GPIO pins for the panel selector, headphone switch,
+  display, and codec. The board still sets idle levels and controls
+  when each driver enables its outputs.
 - [BREAKING] `Timers::on_interrupt()` now returns whether the 100 Hz
   tick advanced. Callers that only need to acknowledge TIMER5 can
   discard the result with a semicolon. The BSP now uses the WL82

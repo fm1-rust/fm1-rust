@@ -35,7 +35,7 @@ const CON3: usize = CON0 + 12;
 const ADDR3: usize = CON0 + 0x1c;
 const LEN: usize = CON0 + 0x20;
 const RUN: u16 = 1 << 11;
-const DATA: u32 = 1 << 6;
+const DATA: u32 = 1 << crate::gpio::AUDIO_DATA;
 
 static mut DMA: [Block; 2] = [[[0; 2]; BLOCK_FRAMES]; 2];
 
@@ -163,7 +163,8 @@ impl AudioPort {
             // SAFETY: DMA is stopped and this port exclusively owns the static array.
             unsafe { dma.add(i).write_volatile(0) };
         }
-        pin(DATA, false);
+        let pins = &self.0;
+        pin(pins.data.mask(), false);
         wait_cycles(5 * 24_000);
         write16(CON0, 0);
         write16(CON1, 0);
@@ -171,22 +172,22 @@ impl AudioPort {
         write8(CON3, 0);
         registers::clear(0x51030, 0xc0); // ALNK0 group on port C
         write8(CON3, 3);
-        pin(1, true); // MCLK
+        pin(pins.mclk.mask(), true);
         write16(CON0, 0x100);
-        pin(1 << 2, true); // LRCK
-        pin(1 << 1, true); // BCLK
+        pin(pins.lrck.mask(), true);
+        pin(pins.bclk.mask(), true);
         write16(CON0, 0x180);
         write16(LEN, const { (N * 2) as u16 }); // words per half
         registers::clear(0x10014, 0x0f00); // stock 44.1 kHz clock family
         write8(CON3, 0x83);
         write16(CON1, 0x5000); // channel 3 transmit, 24-bit samples
         registers::write(ADDR3, registers::bus_address(dma));
-        pin(DATA, true);
+        pin(pins.data.mask(), true);
         write8(STATUS, 0x0f);
         csync();
         write16(CON0, 0x180 | RUN);
         wait_cycles(5 * 24_000);
-        pin(DATA, true);
+        pin(pins.data.mask(), true);
         Ok(())
     }
 }
