@@ -194,6 +194,56 @@ fn cancellation_and_expiry_rearm_across_wrap() {
 }
 
 #[test]
+fn nested_timeout_reuses_both_slots_and_expires_with_another_wait() {
+    use super::{DeadlineDuration, ExtU32};
+
+    let q = queue!(5);
+    let count = Arc::new(Wakes::default());
+    let waker = Waker::from(count.clone());
+    let mut cx = Context::from_waker(&waker);
+
+    // At 24 MHz a relative wait of t us ends after 24*t + 1 cycles,
+    // including a tick of phase uncertainty. Starting 12,001 cycles
+    // before rollover puts the wrapped deadline at 24*t - 12,000.
+    let start = u32::MAX - 12_000;
+    NOW.set(start);
+    let wait = |span: DeadlineDuration| q.delay_until(queue::after(start, span.as_ticks()));
+    let mut startup = Box::pin(wait(250.micros()));
+    let mut save = Box::pin(wait(1.millis()));
+    let mut display = Box::pin(wait(50.millis()));
+    for future in [&mut startup, &mut save, &mut display] {
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+    }
+
+    // An outbound packet cancels both the USB guard and the shorter
+    // activity timeout. The next request must fit the same two slots.
+    let activity = || queue::timeout(wait(100.millis()), wait(1.millis()));
+    {
+        let mut cancelled = pin!(activity());
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+    }
+    let mut active = pin!(activity());
+    assert!(active.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(COMPARE.get(), Some(start.wrapping_add(6_001)));
+    NOW.set(start.wrapping_add(6_001));
+    q.service();
+    assert_eq!(count.0.load(Relaxed), 1);
+    assert!(startup.as_mut().poll(&mut cx).is_ready());
+
+    // Save and the outer timeout coincide 500 us after rollover. The
+    // cancelled request must stay silent. Only the display should remain.
+    assert_eq!(COMPARE.get(), Some(12_000));
+    NOW.set(12_000);
+    q.service();
+    assert_eq!(count.0.load(Relaxed), 3);
+    assert!(save.as_mut().poll(&mut cx).is_ready());
+    assert!(matches!(active.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+    assert_eq!(COMPARE.get(), Some(1_188_000));
+    drop(display);
+    assert_eq!(COMPARE.get(), None);
+}
+
+#[test]
 fn timeout_prefers_ready_inner_and_cancels_its_delay() {
     let q = queue!(1);
     let mut cx = Context::from_waker(Waker::noop());

@@ -7,7 +7,7 @@ archive=${2:-}
 # RTICX path dependencies can be unpublished during pull requests.
 if [[ -n "$archive" || "$package" == fm1 ]]; then
     packages=(--package "${archive:-$package}")
-    # Stage the unpublished HAL and PAC alongside the BSP in Cargo's
+    # Stage the local HAL and PAC alongside the BSP in Cargo's
     # temporary registry so the archive uses the matching versions.
     if [[ ${archive:-$package} == fm1 ]]; then
         packages+=(--package wl82-hal --package wl82-pac)

@@ -44,6 +44,69 @@ fn timer5_ack_and_tick() {
     kani::cover!(left == 1 && ticks == u32::MAX);
 }
 
+// Check the BSP's actual divider handoff, including the point at which
+// TIMER5 can issue its first interrupt after each start.
+fn clock_write(addr: usize, value: u32) {
+    let expected = match STEP.fetch_add(1, Relaxed) {
+        0 => (0x10800, 0),
+        1 => (0x10808, u32::MAX),
+        2 => (0x10804, 0),
+        3 => (0x10800, 0x4009),
+        4 | 8 => (0x10900, 0x4000),
+        5 | 9 => (0x10904, 0),
+        6 => (0x10908, 59_999),
+        7 => {
+            assert_eq!(SUBTICKS.load(Relaxed), 0);
+            (0x10900, 0x4019)
+        }
+        10 => (0x10908, 599),
+        11 => {
+            assert_eq!(SUBTICKS.load(Relaxed), 100);
+            (0x10900, 0x4019)
+        }
+        13 => (0x10900, CON.load(Relaxed) | 0x4000),
+        _ => panic!("unexpected clock write"),
+    };
+    assert_eq!((addr, value), expected);
+}
+
+fn clock_read(addr: usize) -> u32 {
+    assert_eq!(STEP.fetch_add(1, Relaxed), 12);
+    assert_eq!(addr, 0x10900);
+    CON.load(Relaxed)
+}
+
+#[kani::proof]
+#[kani::stub(crate::registers::read, clock_read)]
+#[kani::stub(crate::registers::write, clock_write)]
+fn panel_timer_handoff() {
+    SUBTICKS.store(kani::any(), Relaxed);
+    let mut timers = Timers::start().with_panel_scan_rate();
+    assert_eq!(STEP.load(Relaxed), 12);
+
+    // At any point in a scan period, the owner must report exactly
+    // the interrupt that advances the clock, including u32 rollover.
+    let ticks = kani::any::<u32>();
+    let left = kani::any::<u32>();
+    kani::assume(left <= 100);
+    TICKS.store(ticks, Relaxed);
+    SUBTICKS.store(left, Relaxed);
+    CON.store(kani::any(), Relaxed);
+    let elapsed = timers.on_interrupt();
+    assert_eq!(STEP.load(Relaxed), 14);
+    assert_eq!(elapsed, left <= 1);
+    assert_eq!(timers.ticks(), ticks.wrapping_add(u32::from(elapsed)));
+    assert_eq!(
+        SUBTICKS.load(Relaxed),
+        if left == 1 {
+            100
+        } else {
+            left.saturating_sub(1)
+        }
+    );
+    kani::cover!(left == 1 && ticks == u32::MAX && elapsed);
+}
+
 // Clear the 32 configuration words and the interrupt latch before
 // activating IRQ 63. It occupies vector slot 63 and the top nibble of
 // priority word 7, with eight four-bit fields per word.

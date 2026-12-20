@@ -1,9 +1,62 @@
-//! TIMER2 counts the crystal to PRD, raises IRQ 6, and restarts from zero.
+//! Crystal-clocked timers. The board supplies the crystal frequency, routes
+//! interrupts, and serializes access between tasks and interrupt handlers.
 
-use wl82_pac as pac;
+use core::{num::NonZeroU32, ops::Deref};
+use wl82_pac::{self as pac, Periph, PeripheralSpec, timer0::RegisterBlock};
 
 const CLEAR_PENDING: u32 = 1 << 14;
 const COUNT_CRYSTAL: u32 = (2 << 2) | 1;
+// The WL82 divider selector is non-linear. Code 1 selects crystal / 4.
+const DIVIDE_BY_FOUR: u32 = 1 << 4;
+
+#[derive(Debug)]
+enum Backend<T> {
+    Hardware(T),
+    #[cfg(not(target_arch = "pi32v2"))]
+    Model {
+        read: fn(usize) -> u32,
+        write: fn(usize, u32),
+    },
+}
+
+enum Register {
+    Control,
+    Count,
+    Period,
+}
+
+// Only the concrete timer drivers below can issue register writes. The
+// shared PAC layout does not make the timers interchangeable at the API.
+impl<P: PeripheralSpec<RB = RegisterBlock>> Backend<Periph<P>>
+where
+    Periph<P>: Deref<Target = RegisterBlock>,
+{
+    fn write(&mut self, register: Register, value: u32) {
+        match self {
+            Self::Hardware(timer) => {
+                // SAFETY: The PAC selects aligned, writable 32-bit registers
+                // in the owned timer. Each driver supplies complete control
+                // words and updates CNT and PRD only while stopped.
+                unsafe {
+                    match register {
+                        Register::Control => timer.con().write_with_zero(|w| w.bits(value)),
+                        Register::Count => timer.cnt().write_with_zero(|w| w.bits(value)),
+                        Register::Period => timer.prd().write_with_zero(|w| w.bits(value)),
+                    };
+                }
+            }
+            #[cfg(not(target_arch = "pi32v2"))]
+            Self::Model { write, .. } => {
+                let offset = match register {
+                    Register::Control => 0,
+                    Register::Count => 4,
+                    Register::Period => 8,
+                };
+                write(P::ADDRESS.wrapping_add(offset), value);
+            }
+        }
+    }
+}
 
 /// Exclusive TIMER2 ownership before the caller selects a mode.
 ///
@@ -17,20 +70,7 @@ const COUNT_CRYSTAL: u32 = (2 << 2) | 1;
 /// }
 /// ```
 #[derive(Debug)]
-pub struct Timer2(Backend);
-
-#[derive(Debug)]
-enum Backend {
-    Hardware(pac::Timer2),
-    #[cfg(not(target_arch = "pi32v2"))]
-    Model(fn(usize, u32)),
-}
-
-enum Register {
-    Control,
-    Count,
-    Period,
-}
+pub struct Timer2(Backend<pac::Timer2>);
 
 impl Timer2 {
     /// Move the PAC handle into the driver without accessing the registers.
@@ -44,41 +84,15 @@ impl Timer2 {
     #[cfg(not(target_arch = "pi32v2"))]
     #[must_use]
     pub fn simulated(write: fn(usize, u32)) -> Self {
-        Self(Backend::Model(write))
+        Self(Backend::Model { read: |_| 0, write })
     }
 
     /// Stop any previous count and acknowledge a retained interrupt.
     #[must_use]
     pub fn into_alarm(self) -> Alarm {
-        let mut alarm = Alarm(self);
+        let mut alarm = Alarm(self.0);
         alarm.cancel();
         alarm
-    }
-
-    fn write(&mut self, register: Register, value: u32) {
-        match &mut self.0 {
-            Backend::Hardware(timer) => {
-                // SAFETY: The PAC selects aligned, writable 32-bit TIMER2
-                // registers. The alarm owns the block and writes complete
-                // control words. CNT and PRD change only while stopped.
-                unsafe {
-                    match register {
-                        Register::Control => timer.con().write_with_zero(|w| w.bits(value)),
-                        Register::Count => timer.cnt().write_with_zero(|w| w.bits(value)),
-                        Register::Period => timer.prd().write_with_zero(|w| w.bits(value)),
-                    };
-                }
-            }
-            #[cfg(not(target_arch = "pi32v2"))]
-            Backend::Model(write) => {
-                let offset = match register {
-                    Register::Control => 0,
-                    Register::Count => 4,
-                    Register::Period => 8,
-                };
-                write(pac::Timer2::ptr().addr().wrapping_add(offset), value);
-            }
-        }
     }
 }
 
@@ -92,7 +106,7 @@ impl Timer2 {
 /// require_sync::<wl82_hal::timer::Alarm>();
 /// ```
 #[derive(Debug)]
-pub struct Alarm(Timer2);
+pub struct Alarm(Backend<pac::Timer2>);
 
 impl Alarm {
     /// Restart the count for a relative delay in crystal cycles.
@@ -118,55 +132,143 @@ impl Drop for Alarm {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Alarm, Timer2};
+/// A free-running TIMER4 counter with one count per crystal cycle.
+///
+/// Startup resets the phase. Dropping the handle leaves the clock running
+/// for board services which share its read-only count.
+#[derive(Debug)]
+pub struct Timer4(Backend<pac::Timer4>);
 
-    #[test]
-    fn handles_can_move_into_the_interrupt_queue() {
-        fn require_send<T: Send>() {}
-        require_send::<Timer2>();
-        require_send::<Alarm>();
+impl Timer4 {
+    /// Start at zero and wrap after the full 32-bit count.
+    #[must_use]
+    pub fn start(timer: pac::Timer4) -> Self {
+        Self::start_on(Backend::Hardware(timer))
+    }
+
+    /// Start on a host register model using absolute byte addresses.
+    #[cfg(not(target_arch = "pi32v2"))]
+    #[must_use]
+    pub fn simulated(read: fn(usize) -> u32, write: fn(usize, u32)) -> Self {
+        Self::start_on(Backend::Model { read, write })
+    }
+
+    fn start_on(mut timer: Backend<pac::Timer4>) -> Self {
+        // Match the FM-1 startup order. Install the full range before
+        // clearing the count, then clear any retained IRQ as counting starts.
+        timer.write(Register::Control, 0);
+        timer.write(Register::Period, u32::MAX);
+        timer.write(Register::Count, 0);
+        timer.write(Register::Control, CLEAR_PENDING | COUNT_CRYSTAL);
+        Self(timer)
+    }
+
+    /// Sample the counter. Use `wrapping_sub` for intervals shorter than a wrap.
+    #[must_use]
+    pub fn cycles(&self) -> u32 {
+        match &self.0 {
+            Backend::Hardware(timer) => timer.cnt().read().bits(),
+            #[cfg(not(target_arch = "pi32v2"))]
+            Backend::Model { read, .. } => read(pac::Timer4::ptr().addr().wrapping_add(4)),
+        }
+    }
+}
+
+/// Periodic TIMER5 interrupts (IRQ 63) at one count per four crystal cycles.
+///
+/// Mask the interrupt while changing the period. Dropping this handle
+/// leaves the timer alone, including when the board owns the interrupt.
+#[derive(Debug)]
+pub struct Timer5(Backend<pac::Timer5>);
+
+impl Timer5 {
+    /// Crystal cycles per count in periodic mode.
+    pub const DIVISOR: u32 = 4;
+
+    /// Take ownership without disturbing the current configuration.
+    #[must_use]
+    pub fn new(timer: pac::Timer5) -> Self {
+        Self(Backend::Hardware(timer))
+    }
+
+    /// Use a host register model with absolute byte addresses.
+    #[cfg(not(target_arch = "pi32v2"))]
+    #[must_use]
+    pub fn simulated(read: fn(usize) -> u32, write: fn(usize, u32)) -> Self {
+        Self(Backend::Model { read, write })
+    }
+
+    /// Stop the counter and clear any pending interrupt.
+    pub fn stop(&mut self) {
+        self.0.write(Register::Control, CLEAR_PENDING);
+    }
+
+    /// Stop, acknowledge, and set the period in crystal / 4 counts.
+    ///
+    /// The timer remains stopped until [`Prepared::start`]. This gives the
+    /// caller time to initialize the state used by the interrupt handler.
+    pub fn prepare_periodic(&mut self, counts: NonZeroU32) -> Prepared<'_> {
+        self.stop();
+        self.0.write(Register::Count, 0);
+        // TIMER5 counts from zero through PRD inclusive. NonZeroU32
+        // guarantees that subtracting one cannot underflow.
+        self.0.write(Register::Period, counts.get().wrapping_sub(1));
+        Prepared(&mut self.0)
+    }
+
+    /// Clear the pending bit while preserving the running configuration.
+    /// The caller must serialize this update with other uses of TIMER5.
+    pub fn acknowledge(&mut self) {
+        match &mut self.0 {
+            Backend::Hardware(timer) => {
+                // SAFETY: Only the owner updates this aligned TIMER5 control
+                // register. Setting CLEAR_PENDING preserves the clock and mode.
+                unsafe { timer.con().modify(|_, w| w.clear_pending().set_bit()) };
+            }
+            #[cfg(not(target_arch = "pi32v2"))]
+            Backend::Model { read, write } => {
+                let address = pac::Timer5::ptr().addr();
+                write(address, read(address) | CLEAR_PENDING);
+            }
+        }
+    }
+}
+
+/// A configured TIMER5 held stopped by an exclusive borrow.
+///
+/// Dropping this value without starting leaves TIMER5 stopped.
+///
+/// ```compile_fail,E0499
+/// fn reconfigure(timer: &mut wl82_hal::timer::Timer5) {
+///     let ready = timer.prepare_periodic(core::num::NonZeroU32::MIN);
+///     timer.stop();
+///     ready.start();
+/// }
+/// ```
+#[derive(Debug)]
+#[must_use = "TIMER5 remains stopped until start is called"]
+pub struct Prepared<'a>(&'a mut Backend<pac::Timer5>);
+
+impl Prepared<'_> {
+    /// Clear any pending event and start the periodic counter.
+    pub fn start(self) {
+        self.0.write(
+            Register::Control,
+            CLEAR_PENDING | DIVIDE_BY_FOUR | COUNT_CRYSTAL,
+        );
     }
 }
 
 #[cfg(kani)]
-mod proofs {
-    use super::Timer2;
-    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+mod proofs;
+#[cfg(test)]
+mod tests;
 
-    // Check each command at the board-model boundary. No hardware
-    // progress, interrupt delivery, or MMIO readback is assumed.
-    static STEP: AtomicU32 = AtomicU32::new(0);
-    static DELAY: AtomicU32 = AtomicU32::new(0);
-
-    fn observe(address: usize, value: u32) {
-        let command = (address, value);
-        match STEP.fetch_add(1, Relaxed) {
-            0 | 1 | 5 | 6 => assert_eq!(command, (0x10600, 0x4000)),
-            2 => assert_eq!(command, (0x10604, 0)),
-            3 => {
-                let cycles = DELAY.load(Relaxed);
-                assert_eq!(command, (0x10608, if cycles == 0 { 1 } else { cycles }));
-            }
-            4 => assert_eq!(command, (0x10600, 9)),
-            _ => unreachable!("unexpected TIMER2 write"),
-        }
-    }
-
-    #[kani::proof]
-    fn timer2_alarm_sequence() {
-        let cycles = kani::any::<u32>();
-        DELAY.store(cycles, Relaxed);
-        let timer = Timer2::simulated(observe);
-        assert_eq!(STEP.load(Relaxed), 0);
-        let mut alarm = timer.into_alarm();
-        assert_eq!(STEP.load(Relaxed), 1);
-        alarm.arm_after(cycles);
-        assert_eq!(STEP.load(Relaxed), 5);
-        alarm.cancel();
-        assert_eq!(STEP.load(Relaxed), 6);
-        drop(alarm);
-        assert_eq!(STEP.load(Relaxed), 7);
-    }
-}
+// The host register model must cost no storage on the device.
+#[cfg(target_arch = "pi32v2")]
+const _: () = {
+    assert!(size_of::<Timer2>() == 0);
+    assert!(size_of::<Alarm>() == 0);
+    assert!(size_of::<Timer4>() == 0);
+    assert!(size_of::<Timer5>() == 0);
+};

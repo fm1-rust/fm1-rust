@@ -627,6 +627,29 @@ unsafe extern "C" fn fm1_dma_publish(p: *const u8, n: u32) {
 }
 
 #[test]
+fn timer_startup_replaces_retained_counter_and_tick_settings() {
+    CHIP.with_borrow_mut(|chip| {
+        for addr in [0x10800, 0x10804, 0x10808, 0x10900, 0x10904, 0x10908] {
+            chip.regs.insert(addr, 0xdead_beef);
+        }
+    });
+    let board = Board::init();
+    CHIP.with_borrow(|chip| {
+        let timer = |base| {
+            (
+                chip.regs[&base],
+                chip.regs[&(base + 4)],
+                chip.regs[&(base + 8)],
+            )
+        };
+        assert_eq!(timer(0x10800), (0x4009, 0, u32::MAX));
+        assert_eq!(timer(0x10900), (0x4019, 0, 59_999));
+    });
+    let start = board.timers.cycles();
+    assert_eq!(time::cycles().wrapping_sub(start), 24_000);
+}
+
+#[test]
 fn unused_timer2_keeps_the_bootloaders_settings() {
     CHIP.with_borrow_mut(|chip| {
         chip.regs.insert(0x10600, 0x8009);

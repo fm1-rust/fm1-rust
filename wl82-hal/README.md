@@ -39,16 +39,53 @@ the interrupt. Neither drop returns the PAC claim.
 The [timer register notes](../wl82-pac/README.md#timers-and-gpio) give
 the SDK sources for the register layout and interrupt acknowledgement.
 
+## TIMER4 and TIMER5
+
+TIMER4 counts crystal cycles up to `u32::MAX` and then wraps. At 24 MHz
+that takes about 179 seconds. Use wrapping subtraction to measure an
+interval shorter than one wrap. Dropping the handle leaves the clock
+running for the board's other readers.
+
+TIMER5 divides the crystal by four. With a 24 MHz crystal the counter runs
+at 6 MHz. A 100 Hz tick takes 60,000 counts and a 10 kHz panel column
+takes 600. Supply the number of counts to `prepare_periodic`. The driver
+writes one less to PRD because the count includes zero.
+
+```rust
+use core::num::NonZeroU32;
+use wl82_hal::timer::{Timer4, Timer5};
+
+fn clocks(counter: wl82_pac::Timer4, periodic: wl82_pac::Timer5) -> (Timer4, Timer5) {
+    let clock = Timer4::start(counter);
+    let mut tick = Timer5::new(periodic);
+    let counts = NonZeroU32::new(60_000).unwrap();
+    tick.prepare_periodic(counts).start();
+    (clock, tick)
+}
+
+fn on_interrupt(tick: &mut Timer5) {
+    tick.acknowledge();
+}
+```
+
+Mask IRQ 63 during setup. Preparation stops TIMER5, clears a pending
+event, and loads the new count. Initialize any software divider before
+calling `start`. Abandoning preparation leaves TIMER5 stopped. Once it
+is running, dropping the driver leaves TIMER5 running. Call `stop` to
+disable it and acknowledge the last event.
+
 ## Checks
 
 ```sh
 cargo test --locked -p wl82-hal
-cargo test --locked -p fm1 --lib timer2
+cargo test --locked -p fm1 --lib timer
 cargo kani -p wl82-hal --lib --output-format terse
+cargo kani -p fm1 --lib -Z stubbing --harness time::proofs::
 ```
 
-Kani varies the requested delay over all 32-bit values and checks the
-ordered writes for conversion, one arm, cancellation, and drop. The BSP
-fixture also models a retained pending bit and rearming a running count.
+Kani checks the TIMER2 arm and cancellation sequence for every 32-bit
+delay, TIMER4 startup and sampling, and TIMER5 setup and acknowledgement
+for every nonzero period. The BSP proofs check the panel divider, clock
+rollover, and interrupt routing.
 These checks use a host register model. Test interrupt delivery and
 latency with the [timing example](../fm1-rticx/examples/rticx-timing.rs).

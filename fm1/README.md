@@ -62,6 +62,14 @@ from starting. Move the board fields into their tasks. For example,
 it into an alarm before or after moving `board.timers`. With `bluetooth`
 enabled, `board.bluetooth` owns the BLE baseband and RNG.
 
+The HAL programs TIMER4 and TIMER5. The BSP sets the crystal frequency,
+routes interrupts, and keeps a 100 Hz clock. With an external runtime,
+`board.timers.with_panel_scan_rate()` selects a 100 us column interval.
+Call `Timers::on_interrupt()` on every TIMER5 interrupt. It returns true
+once per 100 columns, when a 10 ms tick elapses. An application using
+only `DeadlineClock` for async delays can own the BSP timers directly
+and leave the RTICX `Clock` queue uninitialized.
+
 The display and codec share GPIO port C. Startup separates the display
 lines (PC7 through PC10) from the audio lines (PC0, PC1, PC2, and PC6).
 Each driver configures its pins only when started. The SPI1 driver owns
