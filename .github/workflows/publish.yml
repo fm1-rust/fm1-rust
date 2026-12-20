@@ -13,6 +13,7 @@ on:
       - 'fm1-usb/v*'
       - 'rticx-pi32v2-macro/v*'
       - 'rticx-pi32v2/v*'
+      - 'wl82-hal/v*'
       - 'wl82-pac/v*'
 
 permissions: {}
