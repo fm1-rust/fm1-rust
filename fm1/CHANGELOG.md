@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
-
+- Add `Board::take_cache_ram` to use up to 28 KiB of the data cache as
+  ordinary memory on CPU0 while CPU1 is held. The words are tested and
+  zeroed. On a fault the cache is restored.
 - Report the successful P33 supply setup attempt or the final bridge
   error in `Board::supply_setup`. Board startup still returns after three
   failed attempts.

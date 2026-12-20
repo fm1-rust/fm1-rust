@@ -111,6 +111,7 @@ queries return `None` on the host.
 | `board.trs_midi.into_rx()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
 | `board.bluetooth` | With the `bluetooth` feature, start the WL82 radio once per boot. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
+| `board.take_cache_ram()` | Use 1 to 7 of the eight 4 KiB data-cache ways as extra SRAM with `into_words(ways)`. Each word is tested first. For CPU0 only, with CPU1 held. Large constant tables in flash become slower to read. |
 | `board.take_usb()` | Claim USB0 once for MIDI device mode or, with `usb-host`, for reading a USB drive. |
 | `board.audio.into_stream()` | With the `audio` feature, consume the port and stream signed Q23 stereo samples to the DAC through ALNK0. |
 

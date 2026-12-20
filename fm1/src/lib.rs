@@ -12,6 +12,7 @@ pub use embedded_io;
 pub mod audio;
 #[cfg(feature = "bluetooth")]
 pub mod bluetooth;
+pub mod cache_ram;
 mod cpu0;
 #[cfg(feature = "cpu1-probe")]
 pub mod cpu1;

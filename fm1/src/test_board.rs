@@ -11,7 +11,7 @@ use embedded_hal::digital::{InputPin, OutputPin, StatefulOutputPin};
 use registers::*;
 
 #[derive(Default)]
-struct Chip {
+pub(crate) struct Chip {
     regs: BTreeMap<usize, u32>,
     timer2_writes: Vec<(usize, u32)>,
     ticks: u32,
@@ -38,6 +38,10 @@ struct Chip {
     gpio_trace: Option<Vec<(usize, u32)>>,
     latched: Vec<u16>,
     last_key_sample: Option<(u16, u32)>,
+    /// Writes to the cache-way registers that still take effect.
+    pub(crate) cache_way_writes: Option<u32>,
+    /// A data-cache word with bits that always read as zero.
+    pub(crate) cache_stuck: Option<(usize, u32)>,
 }
 impl Chip {
     fn complete_spi_dma(&mut self) {
@@ -119,8 +123,17 @@ pub(crate) fn read(addr: usize) -> u32 {
             }
             chip.regs[&addr] | (u32::from(chip.spi_done) << 15)
         }
-        _ => chip.regs.get(&addr).copied().unwrap_or_default(),
+        _ => {
+            let value = chip.regs.get(&addr).copied().unwrap_or_default();
+            match chip.cache_stuck {
+                Some((stuck, bits)) if stuck == addr => value & !bits,
+                _ => value,
+            }
+        }
     })
+}
+pub(crate) fn with_chip<R>(f: impl FnOnce(&mut Chip) -> R) -> R {
+    CHIP.with_borrow_mut(f)
 }
 pub(crate) fn write(addr: usize, mut value: u32) {
     CHIP.with_borrow_mut(|chip| {
@@ -129,6 +142,16 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             // Acknowledge a BBP command without simulating the RF front end.
             value &= !(1 << 17);
         }
+
+        if (0x1ee_e00c..=0x1ee_e010).contains(&addr)
+            && let Some(left) = &mut chip.cache_way_writes
+        {
+            if *left == 0 {
+                return;
+            }
+            *left = left.saturating_sub(1);
+        }
+
         if addr == 0x13e08 && value & 0x11 == 1 {
             if let Some((start, minimum)) = chip.p33_settle.take() {
                 let elapsed = chip.ticks.wrapping_sub(start);
@@ -140,6 +163,7 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             // A retry selects P33 again, even after an incomplete command.
             chip.p33_frame_start = chip.p33_output.len();
         }
+
         if addr == 0x13e08 && value & 0x10 != 0 {
             assert_eq!(value & 0x101, 1, "P33 selected outside the RTC domain");
             let byte = chip.regs[&0x13e0c].to_le_bytes()[0];
@@ -182,11 +206,13 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 chip.regs.insert(0x13e0c, u32::from(*reg));
             }
         }
+
         if let Some(trace) = &mut chip.gpio_trace
             && (PA..PH + 0x40).contains(&addr)
         {
             trace.push((addr, value));
         }
+
         if addr == PA + OUT {
             let last = chip.regs.get(&addr).copied().unwrap_or_default();
             let rising = value & !last;
@@ -197,13 +223,16 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 chip.latched.push(chip.shifted);
             }
         }
+
         if addr == PC + OUT && chip.dma.is_some() && chip.regs[&0x11d00] & 1 != 0 {
             // A timeout can release CS only after disabling the controller.
             assert_eq!(value & 0x180, 0x100, "CS or DC changed during SPI1 DMA");
         }
+
         if (0x10600..0x10610).contains(&addr) {
             chip.timer2_writes.push((addr, value));
         }
+
         if addr == 0x10600 {
             let pending = chip.regs.get(&addr).copied().unwrap_or_default() & (1 << 15);
             let clear = value & (1 << 14) != 0;
@@ -212,12 +241,14 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 value |= pending;
             }
         }
+
         if addr == 0x11d00 {
             if value & (1 << 14) != 0 {
                 chip.spi_done = false;
             }
             value &= !((1 << 14) | (1 << 15));
         }
+
         if addr == 0x11d08 {
             assert!(!chip.spi_done, "stale DONE at SPI1 command");
             assert!(chip.dma.is_none(), "SPI1 command before DMA finished");
@@ -229,10 +260,12 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             ));
             chip.spi_done = true;
         }
+
         if addr == 0x11d0c {
             let (ptr, _) = chip.published.expect("publish before programming ADR");
             assert_eq!(value, bus_address(ptr));
         }
+
         if addr == 0x11d10 {
             // A stale completion must be acknowledged before arming DMA.
             // Clearing it here would hide a missing ACK in the driver.
