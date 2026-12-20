@@ -171,7 +171,7 @@ mod app {
 
     #[task(binds = ALNK0, priority = 4, shared = [report, painted])]
     struct Audio {
-        output: Option<Cpu0<Stream<'static, OUTPUT_FRAMES>>>,
+        output: Option<Cpu0<Stream<OUTPUT_FRAMES>>>,
         block: OutputBlock,
         pipe: Pipeline,
         stats: Stats,

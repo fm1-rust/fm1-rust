@@ -9,4 +9,10 @@ publish = false
 [workspace]
 
 [dependencies]
-svd2rust = { version = "=0.37.1", default-features = false }
+quote = "1"
+svd-parser = { version = "0.14", features = ["expand"] }
+svd2rust = { git = "https://github.com/fm1-rust/svd2rust", default-features = false }
+syn = { version = "2", features = ["full", "extra-traits"] }
+
+[dev-dependencies]
+wl82-pac = { path = "../../wl82-pac" }

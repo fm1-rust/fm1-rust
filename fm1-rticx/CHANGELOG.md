@@ -15,11 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Use the BSP's tick result to service the delay queue. Each panel
+  interrupt now checks CPU0 once and skips both tick counter samples.
 - Re-export `fm1` 0.3 as `bsp`. The `Timer5` interrupt handle owns the
   BSP timers and no longer implements `RefUnwindSafe`.
 - [BREAKING] Re-export `rticx-pi32v2` 0.3. Import channel errors from
   `fm1_rticx::rticx::asynchronous::channel` and scan errors from
   `fm1_controls`. These types no longer share the `rtic-sync` definitions.
+
+### Fixed
+
+- Stop TIMER2 and clear its pending interrupt when starting `DeadlineClock`
+  with an already armed alarm. An empty queue could leave TIMER2 running.
 
 ## 0.2.2 (2026-12-12)
 

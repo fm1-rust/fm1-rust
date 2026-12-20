@@ -12,6 +12,7 @@ categories = ["embedded", "hardware-support", "no-std"]
 [dependencies]
 embedded-hal = "1"
 embedded-hal-nb = "1"
+wl82-hal.workspace = true
 wl82-pac.workspace = true
 
 # optional dependencies
@@ -86,6 +87,10 @@ required-features = ["embedded-graphics"]
 [[example]]
 name = "loader-identity"
 path = "examples/checks/loader-identity.rs"
+
+[[example]]
+name = "startup-no-panic"
+path = "examples/checks/startup.rs"
 
 [[example]]
 name = "tone"

@@ -104,7 +104,9 @@ fn cancelled_fill_keeps_its_strip_until_dma_finishes() {
 }
 
 #[test]
-fn interrupt_releases_each_strip_and_early_completion_is_latched() {
+fn interrupt_wakes_the_waiter_and_early_completion_stays_latched() {
+    const IRQ: u32 = 1 << 13;
+    const DONE: u32 = 1 << 15;
     let _display = DISPLAY.lock().expect("exclusive display");
     let mut lcd = display_port().init().expect("working SPI");
     let alarm = Alarm::default();
@@ -120,13 +122,18 @@ fn interrupt_releases_each_strip_and_early_completion_is_latched() {
         assert!(write.as_mut().poll(&mut cx).is_pending());
         on_spi1_interrupt(); // spurious IRQ while the first strip is busy
         assert_eq!(wakes.0.load(Relaxed), 0);
+        assert_eq!(read(0x11d00) & (IRQ | DONE), IRQ);
         complete_dma();
         on_spi1_interrupt();
         assert_eq!(wakes.0.load(Relaxed), 1);
+        assert_eq!(read(0x11d00) & (IRQ | DONE), DONE);
         assert_eq!(write.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
     }
+    assert_eq!(read(0x11d00) & (IRQ | DONE), IRQ);
     complete_dma(); // last strip is ready before flush registers a waker
+    assert_eq!(read(0x11d00) & (IRQ | DONE), DONE);
     assert_eq!(pin!(writer.flush()).poll(&mut cx), Poll::Ready(Ok(())));
+    assert_eq!(read(0x11d00) & (IRQ | DONE), 0);
     CHIP.with_borrow(|chip| {
         let data: Vec<_> = chip
             .transfers
@@ -136,6 +143,25 @@ fn interrupt_releases_each_strip_and_early_completion_is_latched() {
         assert_eq!(data[0].1, pixels[..3840]);
         assert_eq!(data[1].1, pixels[3840..]);
     });
+
+    // Skip the writer's interrupt cleanup altogether. A blocking draw must
+    // still finish the pending transfer before reusing the staging strip.
+    assert_eq!(
+        pin!(writer.write_rect_buffered(0, 0, 1, 1, &[0xab, 0xcd])).poll(&mut cx),
+        Poll::Ready(Ok(()))
+    );
+    core::mem::forget(writer);
+    assert_eq!(read(0x11d00) & (IRQ | DONE), IRQ);
+    let before = CHIP.with_borrow_mut(|chip| {
+        chip.dma_stuck = false;
+        chip.transfers.len()
+    });
+    lcd.write_rect(0, 0, 1, 1, &[0x12, 0x34])
+        .expect("blocking draw");
+    CHIP.with_borrow(|chip| {
+        assert_eq!(chip.transfers[before], (true, std::vec![0xab, 0xcd]));
+    });
+    assert_eq!(read(0x11d00) & (IRQ | DONE), 0);
 }
 
 #[test]

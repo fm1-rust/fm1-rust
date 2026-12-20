@@ -1,5 +1,25 @@
 //! Register access for the JieLi WL82 (AC791N) peripherals.
 //!
+//! The register map is partial. New peripherals and interrupt sources may
+//! appear in compatible releases. Use `..` when destructuring [`Peripherals`]
+//! and a wildcard arm when matching [`Interrupt`].
+//!
+//! ```
+//! use wl82_pac::{Interrupt, Peripherals};
+//!
+//! if let Some(Peripherals { timer4, timer5, .. }) = wl82_pac::take() {
+//!     // Move timer4 and timer5 into their respective drivers.
+//! }
+//!
+//! let source = Interrupt::try_from(63).unwrap();
+//! let name = match source {
+//!     Interrupt::TIMER4 => "TIMER4",
+//!     Interrupt::TIMER5 => "TIMER5",
+//!     _ => "other",
+//! };
+//! assert_eq!(name, "TIMER5");
+//! ```
+//!
 //! [`take`] claims the mapped peripherals once. Applications using the FM-1 BSP
 //! should let the BSP claim them. A peripheral can be moved into a driver.
 //!
@@ -7,6 +27,54 @@
 //! let p = wl82_pac::take().unwrap();
 //! let radio = p.baseband;
 //! let second_radio = p.baseband;
+//! ```
+//!
+//! A register view borrows the handle. References point to address
+//! descriptors in ordinary Rust memory. Reads and writes use volatile
+//! operations on raw pointers. Synchronization belongs to the driver.
+//!
+//! ```compile_fail,E0505
+//! fn give_away(timer: wl82_pac::Timer2) {
+//!     let count = timer.cnt();
+//!     drop(timer);
+//!     let _ = count.read();
+//! }
+//! ```
+//!
+//! A peripheral can move to a new owner, but threads cannot share it.
+//!
+//! ```compile_fail,E0277
+//! fn require_sync<T: Sync>() {}
+//! require_sync::<wl82_pac::Timer2>();
+//! ```
+//!
+//! A peripheral claim grants access to registers. It cannot establish
+//! ownership of memory used by DMA. Every register store requires
+//! `unsafe`, even when the closure uses only typed fields or returns
+//! the original value. Use a driver that owns the transfer buffers.
+//!
+//! ```compile_fail,E0133
+//! #![forbid(unsafe_code)]
+//! fn update_control(uart: &wl82_pac::Uart1) {
+//!     uart.con0().modify(|_, w| w);
+//! }
+//! ```
+//!
+//! `from_modify` also writes the register after the closure returns.
+//!
+//! ```compile_fail,E0133
+//! #![forbid(unsafe_code)]
+//! fn update_address(uart: &wl82_pac::Uart1) {
+//!     uart.rxeadr().from_modify(|_, _| ());
+//! }
+//! ```
+//!
+//! The SVD leaves unknown reset values unspecified.
+//!
+//! ```compile_fail,E0599
+//! fn reset(timer: &wl82_pac::Timer2) {
+//!     unsafe { timer.con().reset() };
+//! }
 //! ```
 //!
 //! Access follows the operations observed in the FM-1 driver. For example,
@@ -20,7 +88,7 @@
 //!
 //! ```compile_fail,E0599
 //! fn change_random_word(rng: &wl82_pac::Rng) {
-//!     rng.word0().modify(|_, w| w);
+//!     unsafe { rng.word0().modify(|_, w| w) };
 //! }
 //! ```
 //!
@@ -32,7 +100,7 @@
 
 #![no_std]
 
-// Keep lint exceptions confined to unedited svd2rust output.
+// Keep lint exceptions confined to the generated register API.
 #[allow(
     missing_copy_implementations,
     missing_debug_implementations,
@@ -58,17 +126,43 @@ pub use generated::{
     pb, pc, pd, pe, pf, pg, ph, timer0, timer1, timer2, timer3, timer4, timer5,
 };
 
-// Enabling the generated take() would introduce an independent claim flag.
-#[cfg(feature = "critical-section")]
-compile_error!("The WL82 PAC uses a single atomic claim, independent of critical-section.");
+use core::sync::atomic::{AtomicBool, Ordering};
+
+// SAFETY: Keep svd2rust's reserved device symbol as the claim flag.
+// This PAC supplies its sole definition and all uses are atomic.
+// The final image must exclude conflicting definitions.
+#[unsafe(no_mangle)]
+static DEVICE_PERIPHERALS: AtomicBool = AtomicBool::new(false);
+
+impl Peripherals {
+    /// Obtain the full map even if already claimed. Future safe claims fail.
+    /// This neither accesses registers nor synchronizes peripheral state.
+    ///
+    /// # Safety
+    ///
+    /// The caller must exclude conflicting use of every returned handle
+    /// for as long as it can be used. This includes existing owners,
+    /// interrupts, other cores, and racing claims. Uphold any uniqueness
+    /// guarantees other drivers rely on. Access registers only on the
+    /// matching device with the required MMIO mapping. Concurrent calls
+    /// that simply discard their handles are permitted.
+    #[inline]
+    pub unsafe fn steal() -> Self {
+        DEVICE_PERIPHERALS.store(true, Ordering::Relaxed);
+        // SAFETY: The flag excludes later safe claims. The caller excludes
+        // conflicting use by earlier owners and concurrent claimants.
+        unsafe { Self::new_unchecked() }
+    }
+}
 
 /// Claim the complete register map once per reset on pi32v2.
 ///
 /// Returns `None` on the host and after the first successful call, even
 /// after dropping the handles. The claim does not initialize the radio
 /// or synchronize accesses to registers shared with interrupt handlers.
-/// Unsafe callers of `steal` must exclude all other users, including
-/// subsequent safe callers of this function.
+/// [`Peripherals::steal`] also consumes the claim. Stealing an individual
+/// peripheral leaves it available, so that caller must exclude conflicting
+/// use even by subsequent safe callers of this function.
 #[must_use]
 pub fn take() -> Option<Peripherals> {
     #[cfg(target_arch = "pi32v2")]
@@ -83,16 +177,13 @@ pub fn take() -> Option<Peripherals> {
 
 #[cfg(any(test, target_arch = "pi32v2"))]
 fn claim() -> Option<Peripherals> {
-    use core::sync::atomic::{AtomicBool, Ordering};
-
     // The flag only arbitrates ownership. It publishes no other data.
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    if TAKEN.swap(true, Ordering::Relaxed) {
+    if DEVICE_PERIPHERALS.swap(true, Ordering::Relaxed) {
         return None;
     }
-    // SAFETY: Only the winner can reach this point. The flag is never
-    // cleared and the generated critical-section claim path is disabled.
-    Some(unsafe { Peripherals::steal() })
+    // SAFETY: Only the first swap can observe false. No code clears the
+    // flag. Unsafe acquisitions must exclude conflicting use by the winner.
+    Some(unsafe { Peripherals::new_unchecked() })
 }
 
 #[cfg(test)]

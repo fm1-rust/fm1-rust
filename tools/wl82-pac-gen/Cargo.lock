@@ -308,8 +308,7 @@ dependencies = [
 [[package]]
 name = "svd2rust"
 version = "0.37.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1eaf6a040bfbc04e7b946a6a373b24aab09e1feb875bb0e20c929946c4b7bfc4"
+source = "git+https://github.com/fm1-rust/svd2rust#1c0d6d1a9c43b9dfd7e3d4367b69f46e2974acf9"
 dependencies = [
  "anyhow",
  "inflections",
@@ -442,10 +441,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
+name = "wl82-pac"
+version = "0.3.0"
+
+[[package]]
 name = "wl82-pac-gen"
 version = "0.0.0"
 dependencies = [
+ "quote",
+ "svd-parser",
  "svd2rust",
+ "syn 2.0.119",
+ "wl82-pac",
 ]
 
 [[package]]

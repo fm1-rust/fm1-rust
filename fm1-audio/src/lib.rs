@@ -27,7 +27,7 @@ pub const BLOCK_TICKS: u32 = FRAMES_PER_HALF as u32 * FRAME_RATE.1;
 /// A 128-frame DMA stream with one reusable staging block and smoothed MASTER gain.
 #[derive(Debug)]
 pub struct Output {
-    stream: fm1::Cpu0<Stream<'static, OUTPUT_FRAMES>>,
+    stream: fm1::Cpu0<Stream<OUTPUT_FRAMES>>,
     block: OutputBlock,
     gain: MasterLevel,
 }

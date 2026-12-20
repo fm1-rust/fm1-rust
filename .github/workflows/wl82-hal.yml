@@ -1,0 +1,51 @@
+name: wl82-hal
+
+on:
+  pull_request:
+    paths: &hal-paths
+      - 'wl82-hal/**'
+      - 'wl82-pac/**'
+      - Cargo.toml
+      - Cargo.lock
+      - '.cargo/**'
+      - .github/workflows/wl82-hal.yml
+  push:
+    branches: [main]
+    paths: *hal-paths
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -Dwarnings
+  RUSTDOCFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable test --locked -p wl82-hal
+      - run: cargo +stable doc --locked -p wl82-hal --no-deps
+
+  kani:
+    name: Kani - ALNK0, GPIO, SPI1, UART1, and crystal timers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable install --locked kani-verifier --version 0.68.0
+      - run: cargo kani setup
+      - run: cargo kani -p wl82-hal --lib --output-format terse -j 2

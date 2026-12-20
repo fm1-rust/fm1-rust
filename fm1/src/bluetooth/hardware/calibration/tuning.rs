@@ -321,3 +321,27 @@ fn dc_correction_tests_bounds_before_each_step() {
     assert_eq!(correct_dc(510, -1, 1), 510);
     assert_eq!(correct_dc(510, 1, 1), 509);
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    // Isolate neutral_transmit from MMIO. Each BBP operation completes
+    // on the first poll and can return any data byte.
+    fn bbp_read(address: usize) -> u32 {
+        assert_eq!(address, 0x3101c);
+        u32::from(kani::any::<u8>())
+    }
+
+    fn bbp_write(address: usize, _: u32) {
+        assert_eq!(address, 0x3101c);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    #[kani::stub(crate::registers::read, bbp_read)]
+    #[kani::stub(crate::registers::write, bbp_write)]
+    fn rf_neutral_tx() {
+        super::super::super::rf::with_proof_bus(neutral_transmit);
+    }
+}

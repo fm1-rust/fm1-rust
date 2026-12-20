@@ -1,0 +1,201 @@
+# wl82-hal
+
+Allocation-free `no_std` drivers for the JieLi WL82 (AC791N). A driver
+takes an owned [PAC](../wl82-pac/) handle. The board support package
+chooses the peripheral and configures clocks, pins, and interrupt routing.
+
+## GPIO
+
+Split a PAC bank once. Each line can move independently and stays on
+the core that split the bank. PA through PH each have 16 logical indices.
+Check the package and board wiring before assigning a line. Some indices
+may be unconnected or share a pad.
+
+For example, given PA4 already configured as an output and PA6 as an
+input, pass the lines to separate `embedded-hal` drivers.
+
+```rust
+use wl82_hal::gpio::{Input, InterruptMask, Output, Pins};
+use wl82_pac::Pa;
+
+fn split<M: InterruptMask>(pa: Pa) -> (Output<Pa, 4, M>, Input<Pa, 6, M>) {
+    let pins = Pins::<_, M>::new(pa);
+    (pins.p4.into_existing_output(), pins.p6.into_existing_input())
+}
+```
+
+Splitting, assigning a role, and dropping a pin leave the hardware
+untouched. The board owns mux selection, pulls, digital input enables,
+directions, and idle levels. An input samples IN. A stateful output
+reads OUT, even if the voltage on the pad differs.
+
+Implement [`gpio::InterruptMask`] on the board to exclude competing
+writers during each read and write of OUT. A toggle also takes just
+one masked update. Restore the previous mask after the update. The
+[FM-1 implementation](../fm1/src/gpio.rs) masks local interrupts
+because only CPU0 writes these banks. Other cores and DMA continue to run.
+
+## SPI1 transmit
+
+Configure the clock and pins and deselect the device before starting
+SPI1. Keep both handles on the same core. Serialize control register
+updates with the interrupt handler.
+
+```rust
+use wl82_hal::spi::{Divider, Interrupt, Spi1, Tx};
+
+fn start(port: wl82_pac::Spi1) -> (Tx, Interrupt) {
+    Spi1::new(port).start(Divider::Div5)
+}
+```
+
+The transmitter clears stale DONE with `prepare` before each byte or
+DMA transfer. Pass `true` to request an interrupt. The interrupt handler
+calls `Interrupt::mask_if_done` and wakes the waiter if it returns true.
+The owner still checks `Tx::is_done` and calls `Tx::acknowledge` before
+reusing the source.
+
+Only the board knows which memory is available to DMA and how to
+publish it. Calling `Tx::start_dma` requires an unsafe block. The
+[FM-1 display](../fm1/src/display.rs) uses a dedicated SRAM strip and
+relies on a fresh DONE to indicate the last read has finished. It keeps
+the strip reserved after a timeout, even if a late interrupt arrives.
+
+## UART1 receive DMA
+
+On the FM-1 use `board.trs_midi.into_rx()`. The board owns PH8, the
+48 MHz clock selection, and a permanent 256-byte SRAM ring.
+
+For another board, consume the UART1 claim, call `Uart1::prepare`, and
+configure the clock and input routing. Implement [`uart::RxSync`] for
+the local interrupt mask and CSYNC. The unsafe [`uart::Uart1::into_rx`]
+call takes the baud divider, timeout in clock cycles, exclusive ring
+range, and watermark in bytes. The ring must remain reserved even if
+the reader is forgotten. [`uart::Rx::restart`] reuses those same bounds.
+
+The receiver polls threshold and timeout flags. Both the count latch
+and acknowledgement commands enable DMA, so only an armed receiver
+can call [`uart::Rx::capture`]. The resulting [`uart::Batch`] reports
+a wrapping 16-bit byte count. DMA can continue while the CPU reads.
+The [FM-1 driver](../fm1/src/trs_midi.rs) stages a copy and checks the
+backlog again before publishing it to the caller.
+
+## ALNK0 stereo transmit
+
+On the FM-1 use `board.audio.into_stream_with_frames::<128>()`. Each
+half holds 128 stereo frames, or 256 aligned 32-bit words. The
+[audio driver](../fm1/src/audio.rs) checks the PLL and RUN, fills both
+halves with silence, and sequences the codec pins and settling delays.
+It keeps the entire allocation reserved until reset.
+
+For another board, pass an owned PAC handle to [`alnk::Alnk0::new`].
+The unsafe [`alnk::Alnk0::into_tx`] operation programs channel 3 for
+24-bit stereo output. Supply the address of two contiguous halves,
+the word count for **one** half, a handler for the [`alnk::Setup`]
+steps, and the CPU's CSYNC barrier. Call [`alnk::Tx::request_stop`]
+on shutdown. A stop request alone cannot establish that the final
+read has completed.
+
+[`alnk::Tx::take_boundary`] acknowledges all observed channels and
+reports only channel 3. It takes a timestamp immediately before
+sampling the active half. Check [`alnk::Tx::advanced`] before and after
+copying. A new pending flag can reveal a full turn even if the active
+half looks unchanged. The snapshot grants no borrow of the other half.
+
+## TIMER2
+
+On the FM-1, let the BSP claim the peripherals. Move
+`board.timer2.into_alarm()` into the [RTICX deadline clock](../fm1-rticx/).
+TIMER4 keeps time while TIMER2 wakes the next pending task. Moving
+`board.timers` to a different task leaves TIMER2 available.
+
+Other boards can construct an alarm from their TIMER2 handle. With a
+24 MHz crystal, 250 microseconds corresponds to 6,000 cycles. Arrange
+for exclusive access from the interrupt handler before enabling IRQ 6.
+
+```rust
+use wl82_hal::timer::{Alarm, Timer2};
+
+fn start(timer: wl82_pac::Timer2) -> Alarm {
+    let mut alarm = Timer2::new(timer).into_alarm();
+    alarm.arm_after(6_000);
+    alarm
+}
+
+fn on_interrupt(alarm: &mut Alarm) {
+    alarm.cancel();
+}
+```
+
+Constructing or dropping an unused `Timer2` leaves its registers alone.
+Conversion to an alarm stops the timer and clears a retained interrupt.
+Each arm stops and acknowledges the previous count, clears CNT, writes
+the requested PRD (at least one), and starts the crystal counter. TIMER2
+repeats until cancelled. Dropping the alarm stops it and acknowledges
+the interrupt. Neither drop returns the PAC claim.
+
+The [timer register notes](../wl82-pac/README.md#timers-and-gpio) give
+the SDK sources for the register layout and interrupt acknowledgement.
+
+## TIMER4 and TIMER5
+
+TIMER4 counts crystal cycles up to `u32::MAX` and then wraps. At 24 MHz
+that takes about 179 seconds. Use wrapping subtraction to measure an
+interval shorter than one wrap. Dropping the handle leaves the clock
+running for the board's other readers.
+
+TIMER5 divides the crystal by four. With a 24 MHz crystal the counter runs
+at 6 MHz. A 100 Hz tick takes 60,000 counts and a 10 kHz panel column
+takes 600. Supply the number of counts to `prepare_periodic`. The driver
+writes one less to PRD because the count includes zero.
+
+```rust
+use core::num::NonZeroU32;
+use wl82_hal::timer::{Timer4, Timer5};
+
+fn clocks(counter: wl82_pac::Timer4, periodic: wl82_pac::Timer5) -> (Timer4, Timer5) {
+    let clock = Timer4::start(counter);
+    let mut tick = Timer5::new(periodic);
+    let counts = NonZeroU32::new(60_000).unwrap();
+    tick.prepare_periodic(counts).start();
+    (clock, tick)
+}
+
+fn on_interrupt(tick: &mut Timer5) {
+    tick.acknowledge();
+}
+```
+
+Mask IRQ 63 during setup. Preparation stops TIMER5, clears a pending
+event, and loads the new count. Initialize any software divider before
+calling `start`. Abandoning preparation leaves TIMER5 stopped. Once it
+is running, dropping the driver leaves TIMER5 running. Call `stop` to
+disable it and acknowledge the last event.
+
+## Checks
+
+```sh
+cargo test --locked -p wl82-hal
+cargo test --locked -p fm1 --lib timer
+cargo test --locked -p fm1 --lib -- selector_ display_pins_leave
+cargo test --locked -p fm1 --lib --all-features -- trs_midi::
+cargo kani -p wl82-hal --lib --output-format terse
+cargo kani -p fm1 --lib -Z stubbing --harness time::proofs::
+cargo kani -p fm1 --lib -Z stubbing --harness spi1_ --harness dma_poll_order
+cargo kani -p fm1 --lib -Z stubbing --harness uart_
+cargo kani -p fm1 --lib --features audio -Z stubbing --harness alnk0_
+```
+
+Kani checks the TIMER2 arm and cancellation sequence for every 32-bit
+delay, TIMER4 startup and sampling, and TIMER5 setup and acknowledgement
+for every nonzero period. For GPIO, Kani varies the input and latch
+words independently and checks that setting or toggling PA4 preserves
+every other bit with one masked read and write. The SPI1 checks cover
+interrupt masking, address and count order, and DMA lengths up to the
+FM-1 strip size. The BSP proofs check the panel divider, clock rollover,
+interrupt routing, display startup, and strip reuse. UART1 checks cover
+the receive handshake, count wrap, and a preempted ring copy. ALNK0
+checks cover pending flags, half selection, refill deadlines, and
+coalesced events across TIMER4 rollover.
+These checks use a host register model. Test interrupt delivery and
+latency with the [timing example](../fm1-rticx/examples/rticx-timing.rs).

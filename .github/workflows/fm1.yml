@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &fm1-paths
       - 'fm1/**'
+      - 'wl82-hal/**'
       - 'wl82-pac/**'
       - 'fm1-cli/**'
       - 'tools/firmware-checks/**'
@@ -41,6 +42,19 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable test -p fm1 --all-features --locked
+
+  kani:
+    name: Kani - board startup and drivers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable install --locked kani-verifier --version 0.68.0
+      - run: cargo kani setup
+      - run: cargo kani -p fm1 --lib --features audio,bluetooth -Z stubbing --output-format terse -j 2
 
   firmware:
     uses: ./.github/workflows/pi32v2-firmware.yml

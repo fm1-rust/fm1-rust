@@ -16,10 +16,11 @@ pub mod cache_ram;
 mod cpu0;
 #[cfg(feature = "cpu1-probe")]
 pub mod cpu1;
-#[cfg(fm1)]
+#[cfg(any(fm1, kani))]
 mod cpu1_hold;
 pub use cpu0::Cpu0;
 pub mod display;
+mod dma;
 mod gpio;
 pub mod identity;
 pub mod panel;
@@ -62,6 +63,9 @@ impl Token {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Board {
+    /// Outcome of the boot-time P33 supply sequence. Reading it requires no
+    /// bridge access, even after moving a peripheral out of the board.
+    pub supply_setup: power::SupplySetup,
     /// ALNK0 stereo output. Acquiring the board leaves the codec idle.
     #[cfg(feature = "audio")]
     pub audio: audio::AudioPort,
@@ -70,8 +74,30 @@ pub struct Board {
     pub bluetooth: bluetooth::BluetoothPort,
     /// Shared 74HC595 column selector, PLAY LED and button.
     pub panel: panel::Play,
+    /// Independent countdown in 24 MHz crystal cycles. Only converting
+    /// the handle to an alarm touches TIMER2.
+    ///
+    /// ```compile_fail,E0382
+    /// fn duplicate(board: fm1::Board) {
+    ///     let alarm = board.timer2.into_alarm();
+    ///     drop(alarm);
+    ///     let again = board.timer2.into_alarm();
+    /// }
+    /// ```
+    pub timer2: time::Timer2,
     /// Free-running crystal timer and 100 Hz interrupt clock.
     pub timers: time::Timers,
+    /// Idle UART1 and the board's TRS MIDI input. Starting reception
+    /// consumes this port, even if the receiver is dropped or forgotten.
+    ///
+    /// ```compile_fail,E0382
+    /// fn duplicate(board: fm1::Board) {
+    ///     let rx = board.trs_midi.into_rx();
+    ///     drop(rx);
+    ///     let second = board.trs_midi.into_rx();
+    /// }
+    /// ```
+    pub trs_midi: trs_midi::TrsMidiPort,
     /// SPI1 and ST7789 panel. Call `init` when the screen is needed.
     pub display: display::DisplayPort,
     /// Raw headphone insertion switch (PB5).
@@ -98,6 +124,10 @@ impl Board {
 
     /// Called once by the runtime at the bootloader entry point.
     ///
+    /// If the PAC was already claimed, halt with interrupts masked before
+    /// touching any peripheral. The application cannot safely recover with
+    /// another set of handles.
+    ///
     /// # Safety
     ///
     /// Requires an FM-1 running on CPU0 with interrupts disabled, .data
@@ -105,16 +135,25 @@ impl Board {
     #[doc(hidden)]
     #[must_use]
     pub unsafe fn from_reset() -> Self {
+        #[cfg(fm1)]
+        let Some(peripherals) = wl82_pac::take() else {
+            unsafe extern "C" {
+                fn fm1_board_claim_failed() -> !;
+            }
+            // SAFETY: CPU0 is still in the masked reset prefix. The CRT
+            // halt touches no driver, stack data, or interrupt vector.
+            unsafe { fm1_board_claim_failed() }
+        };
         let board = Self::init(
             #[cfg(fm1)]
-            wl82_pac::take().expect("WL82 already claimed before board startup"),
+            peripherals,
         );
         time::install_tick_interrupt();
         board
     }
 
     fn init(#[cfg(fm1)] peripherals: wl82_pac::Peripherals) -> Self {
-        #[cfg(fm1)]
+        #[cfg(any(fm1, kani))]
         power::snapshot_reset_cause();
         let panel = panel::Play::init(
             #[cfg(fm1)]
@@ -128,15 +167,24 @@ impl Board {
         // accessed through the existing drivers remain reserved until reset.
         let timers = time::Timers::start(
             #[cfg(fm1)]
-            peripherals.timer2,
-            #[cfg(fm1)]
             peripherals.timer4,
             #[cfg(fm1)]
             peripherals.timer5,
         );
+        // TIMER4 now provides the settling delays. Keep the last error
+        // available to applications even if P33 remains inaccessible.
+        #[cfg(any(fm1, test, kani))]
+        let supply_setup = power::setup_with_retries(power::set_up_supplies);
+        #[cfg(not(any(fm1, test, kani)))]
+        let supply_setup = power::SupplySetup::Unavailable;
         Self {
+            supply_setup,
             #[cfg(feature = "audio")]
-            audio: audio::AudioPort(pc.audio),
+            audio: audio::AudioPort::new(
+                pc.audio,
+                #[cfg(fm1)]
+                peripherals.alnk0,
+            ),
             #[cfg(feature = "bluetooth")]
             bluetooth: bluetooth::BluetoothPort {
                 core: Token::new(),
@@ -148,13 +196,26 @@ impl Board {
                 rng: peripherals.rng,
             },
             panel,
+            #[cfg(fm1)]
+            timer2: time::Timer2::new(peripherals.timer2),
+            #[cfg(all(test, not(fm1)))]
+            timer2: time::Timer2::simulated(test_board::write),
+            #[cfg(not(any(fm1, test)))]
+            timer2: time::Timer2::simulated(|_, _| {}),
             timers,
+            trs_midi: trs_midi::TrsMidiPort::new(
+                #[cfg(fm1)]
+                peripherals.uart1,
+            ),
             display: display::DisplayPort::new(
                 pc.display,
                 #[cfg(fm1)]
                 peripherals.spi1,
             ),
-            headphones: HeadphoneJack(Token::new()),
+            headphones: HeadphoneJack(gpio::headphones(
+                #[cfg(fm1)]
+                peripherals.pb,
+            )),
         }
     }
 }
@@ -188,12 +249,12 @@ macro_rules! entry {
 /// Headphone insertion switch. The bootloader configures PB5 as an input.
 /// Low means inserted. Mechanical bounce is visible to the caller.
 #[derive(Debug)]
-pub struct HeadphoneJack(Token);
+pub struct HeadphoneJack(gpio::Headphones);
 impl HeadphoneJack {
     /// Whether headphones are plugged in.
     #[must_use]
     pub fn is_inserted(&self) -> bool {
-        registers::read(registers::PB + registers::IN) & (1 << 5) == 0
+        self.0.level() == embedded_hal::digital::PinState::Low
     }
 }
 impl ErrorType for HeadphoneJack {
@@ -240,7 +301,11 @@ fn prepare_reset() {
     }
     // SAFETY: both callers own terminal reset paths and never return.
     unsafe { fm1_cli() };
-    trs_midi::stop();
+    // Terminal reset can interrupt an active or forgotten receiver. Issue
+    // only the UART1 stop command, without constructing a second handle.
+    // No storage is returned to Rust on this path.
+    registers::write(wl82_pac::Uart1::ptr().addr(), 0x3400);
+    registers::csync();
     registers::write(wl82_pac::Timer5::ptr().addr(), 0x4000);
 }
 

@@ -8,7 +8,6 @@ pub use mipidsi;
 pub use oxstack_gfx::Framebuffer;
 
 use super::{CHUNK, Display, DisplayPort, Error, SIZE, Spi1, SpiClock};
-use crate::registers::write;
 use core::convert::Infallible;
 use embedded_hal::delay::DelayNs;
 use mipidsi::{
@@ -36,14 +35,14 @@ impl DisplayPort {
         clock: SpiClock,
         delay: &mut impl DelayNs,
     ) -> Result<MipidsiDisplay, InitError<Error, Infallible>> {
-        // mipidsi takes ownership of SPI1. Keep the divider address so the
-        // drawing clock takes effect only after the last initialization delay.
-        let baud = self.port.baud_addr();
-        let display = Builder::new(ST7789, SpiInterface(self.start_spi()))
+        let mut display = Builder::new(ST7789, SpiInterface(self.start_spi()))
             .display_size(SIZE, SIZE)
             .invert_colors(ColorInversion::Inverted)
             .init(delay)?;
-        write(baud, clock as u32);
+        // SAFETY: All initialization transfers and delays have finished.
+        // Only change the host divider. No DCS commands are sent and the
+        // panel state tracked by mipidsi is unchanged.
+        unsafe { display.dcs() }.0.port.set_divider(clock);
         Ok(display)
     }
 }
@@ -108,12 +107,12 @@ impl Interface for SpiInterface {
                 clippy::arithmetic_side_effects,
                 reason = "The strip has at most CHUNK slots."
             )]
-            for (slot, byte) in self.0.staging().iter_mut().zip(&mut bytes) {
+            for (slot, byte) in self.0.staging()?.iter_mut().zip(&mut bytes) {
                 *slot = byte;
                 len += 1;
             }
             if len != 0 {
-                self.0.start_dma(len, false);
+                self.0.start_dma(len, false)?;
                 self.0.wait_dma()?;
             }
             if len < CHUNK {

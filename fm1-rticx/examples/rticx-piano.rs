@@ -198,7 +198,7 @@ mod app {
 
     #[init]
     fn init() -> (Shared, TaskInits) {
-        let mut board = Board::take().expect("CPU0 board");
+        let board = Board::take().expect("CPU0 board");
         // pid.codes shared test VID/PID, for the diagnostic only.
         let port = board.take_usb().expect("one USB device");
         let device = port
@@ -209,7 +209,7 @@ mod app {
                 product: "FM-1 MIDI Piano",
             })
             .ok();
-        DeadlineClock::start::<3>(board.timers.take_alarm().expect("one TIMER2 alarm"));
+        DeadlineClock::start::<3>(board.timer2.into_alarm());
         let controls = board.panel.into_touch_controls();
         let audio_output = AudioOutput::start(board.audio).expect("audio clock");
         let timer = Clock::start(board.timers.with_panel_scan_rate());

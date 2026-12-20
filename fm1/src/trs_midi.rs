@@ -3,16 +3,16 @@
 //! Byte input from the FM-1's TRS MIDI jack on PH8 (UART1, 31,250 baud).
 //! The board wiring and PLL setup follow Felucca's `chip/fm1_uart.h`.
 
-use crate::{Board, Token, registers, time};
-use core::{
-    fmt,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use crate::time;
+use core::fmt;
 use embedded_hal_nb::{nb, serial};
+use wl82_hal::uart::{Batch, Uart1};
 
 #[cfg(feature = "midly")]
 mod events;
 mod hw;
+#[cfg(kani)]
+mod proofs;
 #[cfg(feature = "midly")]
 pub use events::{MidlyRx, midly};
 #[cfg(feature = "embedded-io")]
@@ -20,20 +20,14 @@ mod blocking;
 #[cfg(feature = "embedded-io")]
 pub use blocking::Blocking;
 
-const CON: usize = 0x12100;
-const RX_START: usize = CON + 0x1c;
-const RX_END: usize = CON + 0x20;
-const RX_COUNT: usize = CON + 0x24;
-const HRXCNT: usize = CON + 0x28;
-const RX_PENDING: u32 = 1 << 14;
-const TIMEOUT_PENDING: u32 = 1 << 11;
-const RX_ON: u32 = 0x41;
-const LATCH: u32 = RX_ON | 0x80;
-const ACK: u32 = RX_ON | 0x1400;
 const RING: u32 = 1 << u8::BITS;
 const WATERMARK: u32 = 8;
 const READ_CHUNK: usize = 32;
-static CLAIMED: AtomicBool = AtomicBool::new(false);
+
+// Before the next watermark, up to seven newer bytes may be present
+// without a pending event. Reserve room for them even during a copy.
+const MAX_BACKLOG: u32 = RING - (WATERMARK - 1);
+const _: () = assert!(READ_CHUNK <= MAX_BACKLOG as usize);
 
 /// A discontinuity in the incoming serial stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,75 +66,82 @@ impl Stamp {
     }
 
     fn count_may_have_wrapped(&self, now: &Self) -> bool {
-        // A 16-bit count wraps after ~21 s at full wire rate. The coarse
-        // clock also covers absences spanning an entire TIMER4 revolution.
+        // At 31,250 baud and ten bits per byte, 16 seconds allow 50,000
+        // bytes. Even with seven previously hidden bytes this is below
+        // the 65,536 needed to wrap HRXCNT. The coarse clock also covers
+        // absences spanning an entire TIMER4 revolution.
         now.cycles.wrapping_sub(self.cycles) >= 16 * time::Timers::CRYSTAL_HZ
             || now.ticks.wrapping_sub(self.ticks) >= 16 * time::Timers::TICK_HZ
     }
 }
 
-/// The exclusive CPU0 reader for UART1. Input goes into permanent BSP SRAM.
+/// The unused TRS input. Holding or dropping this port leaves UART1 and
+/// PH8 untouched. Only the board can construct it.
+///
+/// ```compile_fail,E0277
+/// fn require_send<T: Send>() {}
+/// require_send::<fm1::trs_midi::TrsMidiPort>();
+/// ```
+#[derive(Debug)]
+pub struct TrsMidiPort(Uart1);
+
+impl TrsMidiPort {
+    pub(crate) fn new(#[cfg(fm1)] port: wl82_pac::Uart1) -> Self {
+        #[cfg(fm1)]
+        return Self(Uart1::new(port));
+        #[cfg(not(fm1))]
+        Self(hw::simulated())
+    }
+
+    /// Route PH8 to UART1 and start receiving MIDI at 31,250 baud.
+    /// The receiver operates independently of USB MIDI.
+    #[must_use]
+    pub fn into_rx(self) -> TrsMidiRx {
+        let (port, checked) = hw::start(self.0);
+        TrsMidiRx {
+            port,
+            cursor: 0,
+            available: 0,
+            checked,
+        }
+    }
+}
+
+/// The exclusive CPU0 reader for UART1. Drop requests a stop. The DMA
+/// ring remains reserved until reset, even if the receiver is forgotten.
 #[derive(Debug)]
 pub struct TrsMidiRx {
-    _core: Token,
+    port: hw::Receiver,
     cursor: u8,
     available: u32,
     checked: Stamp,
 }
 
-impl Board {
-    /// Start the TRS MIDI input and claim it until its handle is dropped.
-    /// UART1 receives independently of the USB interface.
-    #[must_use]
-    pub fn take_trs_midi(&self) -> Option<TrsMidiRx> {
-        if CLAIMED.swap(true, Ordering::Acquire) {
-            return None;
-        }
-        use registers::{PH, modify, write};
-        write(CON, 0x3400); // Disable UART1 and clear the pending flags.
-        write(CON + 4, 0); // No flow control.
-        modify(0x10010, 3 << 10, 1 << 10); // PLL48M UART clock.
-        modify(0x51028, 0xf0, 5 << 4); // UART1 RX from input channel 1.
-        modify(0x51024, 0x3f00, 49 << 8); // Input channel 1 from PH8.
-        registers::pull_up_inputs(PH, 1 << 8);
-        write(CON + 8, 383); // 48 MHz / (4 * 31,250) - 1.
-        write(CON + 0x10, 60_000); // Timeout after 1.25 ms of silence.
-        let mut rx = TrsMidiRx {
-            _core: Token::new(),
-            cursor: 0,
-            available: 0,
-            checked: Stamp::now(),
-        };
-        rx.restart();
-        Some(rx)
-    }
-}
-
 impl TrsMidiRx {
     fn restart(&mut self) {
-        use registers::{csync, write};
-        write(CON, 0x3400);
-        csync();
-        hw::set_ring();
-        write(RX_COUNT, WATERMARK);
-        write(CON, 0x14c0); // RX DMA, reset count, clear RX and timeout flags.
-        csync();
-        write(CON, RX_ON); // Enable last, with UART interrupts masked.
+        // Count time spent preempted immediately after enabling DMA.
+        self.checked = Stamp::now();
+        self.port.restart();
         self.cursor = 0;
         self.available = 0;
-        self.checked = Stamp::now();
     }
 
     fn collect(&mut self) -> Result<(), RxError> {
         let before = Stamp::now();
-        let (bytes, watermark) = hw::capture();
-        let uncertain =
-            watermark && (bytes < WATERMARK || self.checked.count_may_have_wrapped(&Stamp::now()));
+        let batch = self.port.capture();
+        // A watermark with a short count signals ambiguity. A full turn
+        // plus eight bytes could otherwise look like a fresh batch. Use
+        // the time after capture for this test and the time before it as
+        // the conservative start of the next interval.
+        let uncertain = batch.is_some_and(|b| {
+            b.watermark
+                && (u32::from(b.bytes) < WATERMARK
+                    || self.checked.count_may_have_wrapped(&Stamp::now()))
+        });
         self.checked = before;
+        let bytes = batch.map_or(0, |Batch { bytes, .. }| u32::from(bytes));
         self.available = self.available.saturating_add(bytes);
-        // Up to WATERMARK-1 newer bytes can still be in DMA without either
-        // pending flag. Leave space for all of them, including during a copy.
-        if uncertain || self.available > RING - (WATERMARK - 1) {
+        if uncertain || self.available > MAX_BACKLOG {
             self.restart();
             return Err(RxError::Overrun);
         }
@@ -149,9 +150,12 @@ impl TrsMidiRx {
 
     /// Copy up to 32 available bytes in wire order. `Ok(0)` means that the
     /// destination is empty or there is no completed batch. The ring holds
-    /// about 80 ms of continuous traffic. If a custom runtime does not
-    /// advance the BSP's TIMER5 clock, poll at least once per TIMER4 cycle
-    /// (about 179 s) for wrap detection, including when the line is idle.
+    /// about 80 ms of continuous traffic. Empty reads skip polling.
+    ///
+    /// If a custom runtime stops the BSP's TIMER5 clock, keep the time
+    /// between polls strictly below one TIMER4 revolution (about 179 s),
+    /// including preemption and idle time. A full revolution can look like
+    /// zero elapsed time and hide a wrapped receive count.
     ///
     /// # Errors
     /// Returns [`RxError::Overrun`] before publishing bytes across a gap.
@@ -207,18 +211,6 @@ impl serial::Read<u8> for TrsMidiRx {
             _ => Ok(byte[0]),
         }
     }
-}
-
-impl Drop for TrsMidiRx {
-    fn drop(&mut self) {
-        stop();
-        CLAIMED.store(false, Ordering::Release);
-    }
-}
-
-pub(crate) fn stop() {
-    registers::write(CON, 0x3400);
-    registers::csync();
 }
 
 #[cfg(test)]

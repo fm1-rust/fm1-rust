@@ -8,10 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
-
 - Add `Board::take_cache_ram` to use up to 28 KiB of the data cache as
   ordinary memory on CPU0 while CPU1 is held. The words are tested and
   zeroed. On a fault the cache is restored.
+- Report the successful P33 supply setup attempt or the final bridge
+  error in `Board::supply_setup`. Board startup still returns after three
+  failed attempts.
 - Allow `Cpu0` to transfer the Bluetooth foreground handle from startup
   to an interrupt task while the radio handlers remain bound to CPU0.
 - Expose `time::ns_to_cycles` so blocking and async drivers can share
@@ -19,6 +21,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Skip repeated DATA levels when shifting a panel column. A sweep now
+  takes 36 DATA writes instead of 176, with all 16 clocks per column.
+- Use `wl82-hal` GPIO pins for the panel selector, headphone switch,
+  display, and codec. The board still sets idle levels and controls
+  when each driver enables its outputs.
+- [BREAKING] `Timers::on_interrupt()` now returns whether the 100 Hz
+  tick advanced. Callers that only need to acknowledge TIMER5 can
+  discard the result with a semicolon. The BSP now uses the WL82
+  HAL for TIMER4 and TIMER5 configuration.
+- [BREAKING] Replace `board.timers.take_alarm().expect("TIMER2")` with
+  `board.timer2.into_alarm()`. The independent handle moves once, even
+  after moving `board.timers` into the panel clock. The alarm now lives
+  in `wl82-hal` and remains available as `fm1::time::Alarm`.
+- Use the `wl82-hal` SPI1 transmitter for the display. The BSP keeps
+  ownership of the DMA strip, including across cancellation and timeout.
+  The display and USB copy engine now share a wraparound timeout check.
+- [BREAKING] The audio stream now owns the HAL's ALNK0 transmitter and
+  the codec pins. Replace `board.audio.start()` with
+  `board.audio.into_stream()`, `start_with_frames::<N>()` with
+  `into_stream_with_frames::<N>()`, and `Stream<'a, N>` with `Stream<N>`.
+  The port and DMA storage stay reserved until reset.
+- [BREAKING] Replace `board.take_trs_midi().expect("UART1")` with
+  `board.trs_midi.into_rx()`. Starting the receiver consumes the port.
+  Dropping the receiver requests a stop. The port and its DMA ring stay
+  reserved until reset.
 - Move CPU1 hold, UART1 receive, SPI1 DMA setup, and interrupt-masked
   register updates to Rust. The default BSP now builds without C sources.
 - Give applications one 496 KiB SRAM region (`0x01c00000..0x01c7c000`) in
@@ -46,11 +73,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sample time before starting or restarting UART1 RX DMA so preemption
+  immediately after enabling reception cannot hide a wrapped byte count.
+- Stop at `fm1_board_claim_halted` on a duplicate reset claim. Reject
+  invalid SPI1 DMA lengths and attempts to reuse a busy or failed strip
+  before publishing it to hardware.
+- Allow voltage and regulator steps to settle before retrying a timed-out
+  P33 write that may already have taken effect.
+- Reject invalid WL82 trim lists before the affected write. Report the
+  bad instruction through the radio program's existing error path.
 - Save the m-bootloader identity before clearing RAM, align both ends of
   the startup `.data` copy, and preserve the `.fm1_stage`, `.fm1_plugins`,
   and `.fm1_app` output names for linker scripts that use `SIZEOF`.
 - Keep Bluetooth buffers first in SRAM regardless of the order in which
   the linker sees application buffers in `.fm1_stage` and its subsections.
+- Set the core supplies up as the stock firmware does at board startup.
+  With the bootloader's settings the Bluetooth calibration could freeze
+  the FM-1, or fail after reading its code and tables wrong from flash.
 - Read C#5 through G5 on the sweeps where PA6 stays an input. A missed
   switch reading during the velocity probe or an unfinished ADC conversion
   can no longer suppress a press in `TouchControls`.

@@ -25,6 +25,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check workspace and tool lockfiles
+        run: ./tools/update-lockfiles.sh --locked
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Check dependency bans in the workspace and standalone tools
+        run: ./tools/check-dependencies.sh
       - name: Require a workflow that denies warnings for every workspace crate
         shell: bash
         run: |
@@ -131,7 +138,9 @@ jobs:
       - *install-alsa
       # fm1-cli is binary-only. Remove each unreleased library exclusion
       # once its first release provides a baseline on crates.io.
-      - run: cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth --exclude fm1-fat32 --exclude wl82-pac --all-features
+      - run: >-
+          cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth
+          --exclude fm1-fat32 --exclude wl82-hal --all-features
 
   typos:
     runs-on: ubuntu-latest
@@ -150,6 +159,13 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component miri --component rust-src --no-self-update
       - run: cargo miri setup
+      # Nightly rustdoc checks the error codes in compile_fail tests.
+      - name: Check PAC, HAL, and BSP compile-fail diagnostics
+        run: cargo test --locked -p wl82-pac -p wl82-hal -p fm1 --features fm1/audio --doc
+      - name: Check PAC ownership, RAM-backed registers, GPIO, and timers
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo miri test --locked -p wl82-pac -p wl82-hal --lib --tests
       - name: Check the interrupt backend, task wakers and clocks
         run: cargo miri test --locked --all-features --lib --tests -p rticx-pi32v2 -p fm1-rticx
       - name: Check panel queues and executor slot storage in release mode
@@ -159,11 +175,12 @@ jobs:
         run: |
           cargo miri test --release --locked -p fm1-controls --lib
           cargo miri test --release --locked -p rticx-pi32v2-macro --test slots
-      - name: Check peripheral affinity, audio refill, display DMA, Bluetooth vectors, and USB-MIDI
+      - name: Check peripheral affinity, GPIO, audio refill, display DMA, TRS MIDI, Bluetooth vectors, and USB-MIDI
         run: >-
           cargo miri test --locked --all-features -p fm1 --lib --
-          cpu0:: audio:: usb:: usb_host:: usb_midi:: bluetooth::hardware::registers:: test_board::async_display::
+          cpu0:: audio:: dma:: trs_midi:: usb:: usb_host:: usb_midi:: bluetooth::hardware::registers:: test_board::async_display::
           test_board::completion_before_resuming_after_preemption_wins
+          test_board::selector_ test_board::display_pins_leave test_board::blink_and_display_use_the_board_api
 
   careful:
     runs-on: ubuntu-24.04

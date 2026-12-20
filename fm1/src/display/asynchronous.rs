@@ -1,6 +1,7 @@
-#[cfg(any(fm1, test))]
-use super::read;
-use super::{CHUNK, DONE, Display, Error, IRQ_ENABLE, TIMEOUT_CYCLES, clear, cycles};
+use super::{
+    Budget, CHUNK, Display, Error, TIMEOUT_CYCLES, Transfer, cycles, with_interrupts_masked,
+};
+use crate::Cpu0;
 use core::{
     cell::Cell,
     future::poll_fn,
@@ -9,24 +10,31 @@ use core::{
 };
 use critical_section::Mutex;
 use embedded_hal_async::delay::DelayNs;
+use wl82_hal::spi::Interrupt;
 
 // The board gives CPU0 one display, with one staging strip and one possible waiter.
 static WAITER: Mutex<Cell<Option<Waker>>> = Mutex::new(Cell::new(None));
+static COMPLETION: Mutex<Cell<Option<Cpu0<Interrupt>>>> = Mutex::new(Cell::new(None));
 
 /// Service the LCD's DMA completion interrupt. Bind this function to SPI1 on CPU0.
 pub fn on_spi1_interrupt() {
     // The interrupted display owns SPI1. Only inspect and mask its completion
     // interrupt here, under the same exclusion as the driver's control updates.
-    #[cfg(any(fm1, test))]
+    if !crate::cpu0::on_cpu0() {
+        return;
+    }
     if let Some(waker) = critical_section::with(|cs| {
-        let control = wl82_pac::Spi1::ptr().addr();
-        if read(control) & (IRQ_ENABLE | DONE) != (IRQ_ENABLE | DONE) {
-            return None;
+        // Before the first async writer there is no SPI1 interrupt handle.
+        // Even a completion before the first poll must mask the source.
+        let slot = COMPLETION.borrow(cs);
+        let mut interrupt = slot.take()?;
+        let ready = interrupt.mask_if_done();
+        slot.set(Some(interrupt));
+        if ready {
+            WAITER.borrow(cs).take()
+        } else {
+            None
         }
-        // Mask the source even if DMA finished before the first poll. Leave DONE
-        // latched so a subsequent synchronous or asynchronous flush can consume it.
-        clear(control, IRQ_ENABLE);
-        WAITER.borrow(cs).take()
     }) {
         waker.wake();
     }
@@ -50,6 +58,12 @@ impl Display {
         delay: &'a mut D,
     ) -> Result<AsyncDisplay<'a, D>, Error> {
         self.flush()?;
+        // Install the mask-only handle before the first interrupt-enabled
+        // transfer. A cancelled or forgotten writer leaves it installed.
+        if let Some(interrupt) = self.spi.interrupt.take() {
+            let interrupt = Cpu0::from(interrupt);
+            critical_section::with(|cs| COMPLETION.borrow(cs).set(Some(interrupt)));
+        }
         Ok(AsyncDisplay { lcd: self, delay })
     }
 }
@@ -82,7 +96,7 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
         {
             self.wait_for_dma().await;
             self.lcd.spi.wait_dma()?;
-            self.lcd.spi.start_dma(len, true);
+            self.lcd.spi.start_dma(len, true)?;
         }
         self.flush().await
     }
@@ -110,7 +124,7 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
         for chunk in pixels.chunks(CHUNK) {
             self.wait_for_dma().await;
             self.lcd.spi.wait_dma()?;
-            self.lcd.spi.stage_bytes(chunk, true);
+            self.lcd.spi.stage_bytes(chunk, true)?;
         }
         Ok(())
     }
@@ -126,12 +140,12 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
     }
 
     async fn wait_for_dma(&mut self) {
-        let Some(start) = self.lcd.spi.pending_since else {
+        let Transfer::Pending(start) = self.lcd.spi.transfer else {
             return;
         };
-        let remaining = TIMEOUT_CYCLES.saturating_sub(cycles().wrapping_sub(start));
-        let port = &self.lcd.spi.port;
-        if port.control() & DONE == 0 && remaining != 0 {
+        let remaining = Budget::new(start, TIMEOUT_CYCLES).remaining(cycles());
+        let port = &mut self.lcd.spi.port;
+        if !port.is_done() && remaining != 0 {
             let mut timeout = pin!(self.delay.delay_us(remaining.div_ceil(24)));
             let _registration = Registration;
             poll_fn(|cx| {
@@ -140,7 +154,7 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
                     WAITER.borrow(cs).replace(Some(waker))
                 }));
                 // Completion may have raced registration. DONE stays set until flush.
-                if port.control() & DONE != 0 || timeout.as_mut().poll(cx).is_ready() {
+                if port.is_done() || timeout.as_mut().poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
@@ -150,7 +164,7 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
         }
         // A fast completion can be observed before its interrupt is dispatched.
         // Keep the following synchronous window commands out of the IRQ path.
-        clear(port.con_addr(), IRQ_ENABLE);
+        with_interrupts_masked(|| port.mask_interrupt());
     }
 }
 
@@ -165,6 +179,6 @@ impl Drop for Registration {
 impl<D> Drop for AsyncDisplay<'_, D> {
     fn drop(&mut self) {
         // A blocking caller can now finish any staged transfer using DONE.
-        clear(self.lcd.spi.port.con_addr(), IRQ_ENABLE);
+        with_interrupts_masked(|| self.lcd.spi.port.mask_interrupt());
     }
 }

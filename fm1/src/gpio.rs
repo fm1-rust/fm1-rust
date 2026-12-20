@@ -1,72 +1,78 @@
-//! Board-owned digital pins. Split a port once and only hand out pins
-//! whose electrical role stays fixed for the lifetime of the driver.
+//! FM-1 wiring. Keep multiplexed lines under the scanner's control and
+//! hand out fixed digital roles only after the board has set the idle levels.
 #![forbid(unsafe_code)]
 
-use crate::{Token, registers::*};
-use core::{convert::Infallible, marker::PhantomData};
-use embedded_hal::digital::{ErrorType, OutputPin, PinState};
-use wl82_pac::{Pa, Pc, Periph, pa::RegisterBlock};
+use crate::registers::*;
+use wl82_hal::gpio::{self, InterruptMask};
+use wl82_pac::{Pa, Pb, Pc};
 
-// The bank and bit are part of the type. Only the board wiring below can
-// construct a pin. The token keeps access on CPU0 after splitting the PAC.
+/// Only CPU0 writes these banks. Panel, display, and audio tasks can
+/// preempt one another even when their pins have different owners.
 #[derive(Debug)]
-pub(crate) struct Output<Bank, const BIT: u8> {
-    _core: Token,
-    _bank: PhantomData<fn() -> Bank>,
-}
+pub(crate) struct Local;
 
-impl<Bank, const BIT: u8> Output<Bank, BIT> {
-    const MASK: u32 = 1 << BIT;
-
-    fn new() -> Self {
-        Self {
-            _core: Token::new(),
-            _bank: PhantomData,
-        }
+impl InterruptMask for Local {
+    #[inline]
+    fn with(update: impl FnOnce()) {
+        update_latch(update);
     }
 }
 
-impl<Bank, const BIT: u8> ErrorType for Output<Bank, BIT> {
-    type Error = Infallible;
+// Keep the GPIO transaction separate from SPI1's interrupt mask so the
+// controller proof can model just the SPI registers.
+#[inline]
+pub(crate) fn update_latch(update: impl FnOnce()) {
+    with_interrupts_masked(update);
 }
 
-// All WL82 GPIO banks use PA's register layout. A pin owns one bit,
-// but the whole OUT word must stay protected against interrupt updates.
-impl<const BASE: usize, const BIT: u8> OutputPin for Output<Periph<RegisterBlock, BASE>, BIT> {
-    fn set_low(&mut self) -> Result<(), Infallible> {
-        clear(BASE.wrapping_add(OUT), Self::MASK);
-        Ok(())
-    }
+type Pins<B> = gpio::Pins<B, Local>;
+type Pin<B, const N: u8> = gpio::Pin<B, N, Local>;
+type Output<B, const N: u8> = gpio::Output<B, N, Local>;
 
-    fn set_high(&mut self) -> Result<(), Infallible> {
-        set(BASE.wrapping_add(OUT), Self::MASK);
-        Ok(())
-    }
-
-    fn set_state(&mut self, state: PinState) -> Result<(), Infallible> {
-        level(BASE.wrapping_add(OUT), Self::MASK, state.into());
-        Ok(())
-    }
+fn split<B: gpio::Bank>(#[cfg(fm1)] port: B) -> Pins<B> {
+    #[cfg(fm1)]
+    return Pins::new(port);
+    #[cfg(not(fm1))]
+    Pins::simulated(read, write)
 }
 
 pub(crate) type Data = Output<Pa, 4>;
 pub(crate) type Clock = Output<Pa, 3>;
 pub(crate) type Latch = Output<Pa, 1>;
 
-pub(crate) fn split_panel(#[cfg(fm1)] _port: Pa) -> (Data, Clock, Latch) {
-    // Set all three idle levels before enabling the drivers. PA2 must
-    // stay low for key reads, including in LED-only firmware. The
-    // scanner retains the other PA lines for its multiplexed rows.
-    const BACKLIGHT: u32 = 1 << 2;
-    outputs(
-        Pa::ptr().addr(),
-        Data::MASK | Clock::MASK | Latch::MASK | BACKLIGHT,
+pub(crate) fn split_panel(#[cfg(fm1)] port: Pa) -> (Data, Clock, Latch) {
+    let pa = split::<Pa>(
+        #[cfg(fm1)]
+        port,
     );
-    (Data::new(), Clock::new(), Latch::new())
+    // PA2 must stay low for key reads, even in LED-only firmware. Keep
+    // the grouped DIE, OUT, DIR sequence before the first selector edge.
+    outputs(
+        PA,
+        pa.p1.mask() | pa.p2.mask() | pa.p3.mask() | pa.p4.mask(),
+    );
+    (
+        pa.p4.into_existing_output(),
+        pa.p3.into_existing_output(),
+        pa.p1.into_existing_output(),
+    )
 }
 
-// The LCD and codec share port C. Split their wiring at board startup,
-// leaving the levels and directions untouched until each driver starts.
+pub(crate) type Headphones = gpio::Input<Pb, 5, Local>;
+
+pub(crate) fn headphones(#[cfg(fm1)] port: Pb) -> Headphones {
+    // The bootloader configured PB5. Leave the panel inputs, MASTER pot,
+    // and battery sense line on this bank untouched.
+    split::<Pb>(
+        #[cfg(fm1)]
+        port,
+    )
+    .p5
+    .into_existing_input()
+}
+
+// Split PC at board startup without changing levels or directions until
+// the corresponding driver starts. Only the codec can claim PC0..2 and PC6.
 pub(crate) struct PortC {
     pub display: DisplayPins,
     #[cfg(feature = "audio")]
@@ -74,22 +80,45 @@ pub(crate) struct PortC {
 }
 
 impl PortC {
-    pub(crate) fn split(#[cfg(fm1)] _port: Pc) -> Self {
+    pub(crate) fn split(#[cfg(fm1)] port: Pc) -> Self {
+        let pc = split::<Pc>(
+            #[cfg(fm1)]
+            port,
+        );
         Self {
-            display: DisplayPins(Token::new()),
+            display: DisplayPins {
+                cs: pc.p7,
+                dc: pc.p8,
+                data: pc.p9,
+                clock: pc.p10,
+            },
             #[cfg(feature = "audio")]
-            audio: AudioPins(Token::new()),
+            audio: AudioPins {
+                mclk: pc.p0,
+                bclk: pc.p1,
+                lrck: pc.p2,
+                data: pc.p6,
+            },
         }
     }
 }
 
-// PC0, PC1, PC2, and PC6 switch to ALNK0 together.
 #[cfg(feature = "audio")]
 #[derive(Debug)]
-pub(crate) struct AudioPins(Token);
+pub(crate) struct AudioPins {
+    pub mclk: Pin<Pc, 0>,
+    pub bclk: Pin<Pc, 1>,
+    pub lrck: Pin<Pc, 2>,
+    pub data: Pin<Pc, 6>,
+}
 
 #[derive(Debug)]
-pub(crate) struct DisplayPins(Token);
+pub(crate) struct DisplayPins {
+    cs: Pin<Pc, 7>,
+    dc: Pin<Pc, 8>,
+    data: Pin<Pc, 9>,
+    clock: Pin<Pc, 10>,
+}
 
 pub(crate) type ChipSelect = Output<Pc, 7>;
 pub(crate) type DataCommand = Output<Pc, 8>;
@@ -98,14 +127,15 @@ impl DisplayPins {
     pub(crate) fn configure(self) -> (ChipSelect, DataCommand) {
         // PC9 and PC10 carry SPI1 data and clock. Deassert CS before
         // changing direction so the panel sees no partial command.
-        const BUS: u32 = (1 << 9) | (1 << 10);
+        let cs = self.cs.mask();
+        let low = self.dc.mask() | self.data.mask() | self.clock.mask();
         let base = Pc::ptr().addr();
-        set(base.wrapping_add(OUT), ChipSelect::MASK);
-        clear(base.wrapping_add(OUT), DataCommand::MASK | BUS);
-        clear(
-            base.wrapping_add(DIR),
-            ChipSelect::MASK | DataCommand::MASK | BUS,
-        );
-        (ChipSelect::new(), DataCommand::new())
+        set(base.wrapping_add(OUT), cs);
+        clear(base.wrapping_add(OUT), low);
+        clear(base.wrapping_add(DIR), cs | low);
+        (
+            self.cs.into_existing_output(),
+            self.dc.into_existing_output(),
+        )
     }
 }

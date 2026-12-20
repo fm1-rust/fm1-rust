@@ -167,3 +167,31 @@ impl Calibration {
         Ok(())
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    // Model only the analog register boundary. Each read is independent.
+    fn analog_read(address: usize) -> u32 {
+        assert!(address & 3 == 0 && (0x11900..=0x11938).contains(&address));
+        kani::any()
+    }
+
+    fn analog_write(address: usize, _: u32) {
+        assert!(address & 3 == 0 && (0x11900..=0x11938).contains(&address));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(31)]
+    #[kani::stub(crate::registers::read, analog_read)]
+    #[kani::stub(crate::registers::write, analog_write)]
+    fn rf_analog_enable() {
+        let mode = match kani::any::<u8>() {
+            0 => Mode::Receive,
+            1 => Mode::TransmitCalibration,
+            _ => Mode::ReceiveCalibration,
+        };
+        enable(mode);
+    }
+}

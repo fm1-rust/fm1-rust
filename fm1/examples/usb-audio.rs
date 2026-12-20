@@ -29,7 +29,10 @@ fn tone(mut board: Board) -> ! {
     // with exclusive use of the idle copy engine. The loader must quiesce
     // both engines before reclaiming SRAM. A fault parks the firmware.
     let (mut usb, mut capture) = unsafe { port.into_midi_with_audio_capture(id, FIFO.take()) };
-    let mut audio = board.audio.start_with_frames::<128>().expect("DAC clock");
+    let mut audio = board
+        .audio
+        .into_stream_with_frames::<128>()
+        .expect("DAC clock");
     let mut block: Block<128> = [[0; 2]; 128];
     let mut phase = 0u8;
     let mut rx = PacketBuffer::default();

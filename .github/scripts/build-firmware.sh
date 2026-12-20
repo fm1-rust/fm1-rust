@@ -7,10 +7,10 @@ archive=${2:-}
 # RTICX path dependencies can be unpublished during pull requests.
 if [[ -n "$archive" || "$package" == fm1 ]]; then
     packages=(--package "${archive:-$package}")
-    # Verify the BSP archive against the matching local PAC before its
-    # first release. Cargo stages both packages in a temporary registry.
+    # Stage the local HAL and PAC alongside the BSP in Cargo's
+    # temporary registry so the archive uses the matching versions.
     if [[ ${archive:-$package} == fm1 ]]; then
-        packages+=(--package wl82-pac)
+        packages+=(--package wl82-hal --package wl82-pac)
     fi
     cargo package --locked "${packages[@]}" --all-features \
         --target "$PI32V2_TARGET" -Zjson-target-spec -Zbuild-std=core,compiler_builtins \
@@ -29,18 +29,27 @@ done
 
 if [[ $package == fm1 ]]; then
     ./fm1/scripts/host-tool.sh checks cpu1-hold "${FM1_OUT:-target/firmware}/cpu1-probe.elf"
+    ./fm1/scripts/host-tool.sh checks board-claim "${FM1_OUT:-target/firmware}/blink.elf"
     ./.github/scripts/test-hub-install.sh "$FM1_FELUCCA_BSP" "${FM1_OUT:-target/firmware}/firmware-update"
     # Cargo features unify. Enabling the probe dependency must leave an
     # ordinary image's reset path and SRAM layout intact.
     probe_check=$(mktemp -d)
     trap 'rm -rf "$probe_check"' EXIT
-    cargo build --locked -p fm1 --example blink --example loader-identity --features cpu1-probe \
+    cargo build --locked -p fm1 --example blink --example loader-identity \
+        --example startup-no-panic --features cpu1-probe \
         --profile firmware --target "$PI32V2_TARGET" --target-dir target \
         -Zjson-target-spec -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
     cp target/pi32v2-none/firmware/examples/blink "$probe_check/blink.elf"
     ./fm1/scripts/host-tool.sh fm1 package --app-only "$probe_check/blink.elf"
     cmp "${FM1_OUT:-target/firmware}/blink.bin" "$probe_check/blink.bin"
     ./fm1/scripts/host-tool.sh checks loader-identity target/pi32v2-none/firmware/examples/loader-identity
+    ./fm1/scripts/host-tool.sh checks board-claim target/pi32v2-none/firmware/examples/startup-no-panic
+    # Exercise ALNK0 separately so the audio feature cannot change the
+    # blink image used for the probe comparison above.
+    cargo build --locked -p fm1 --example startup-no-panic --features cpu1-probe,audio \
+        --profile firmware --target "$PI32V2_TARGET" --target-dir target \
+        -Zjson-target-spec -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
+    ./fm1/scripts/host-tool.sh checks board-claim target/pi32v2-none/firmware/examples/startup-no-panic
 fi
 
 if [[ $package == fm1-rticx ]]; then

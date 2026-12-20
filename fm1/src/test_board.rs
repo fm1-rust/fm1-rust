@@ -13,11 +13,19 @@ use registers::*;
 #[derive(Default)]
 pub(crate) struct Chip {
     regs: BTreeMap<usize, u32>,
+    timer2_writes: Vec<(usize, u32)>,
     ticks: u32,
     usb_reply: Option<u8>,
     p33_output: Vec<u8>,
     p33_input: VecDeque<u8>,
+    p33_frame_start: usize,
+    p33_busy_reads: usize,
     p33_stall_at: Option<usize>,
+    p33_stall_from: Option<usize>,
+    // TIMER4 count at the last supply step and its settling time in cycles.
+    p33_settle: Option<(u32, u32)>,
+    // When present, P33 commands act on these registers.
+    p33_regs: Option<BTreeMap<u8, u8>>,
     spi_done: bool,
     dma_stuck: bool,
     preempt_until_after_spi_timeout: bool,
@@ -27,7 +35,7 @@ pub(crate) struct Chip {
     dma: Option<(*const u8, usize)>,
     transfers: Vec<(bool, Vec<u8>)>,
     shifted: u16,
-    pa_trace: Option<Vec<u32>>,
+    gpio_trace: Option<Vec<(usize, u32)>>,
     latched: Vec<u16>,
     last_key_sample: Option<(u16, u32)>,
     /// Writes to the cache-way registers that still take effect.
@@ -53,6 +61,13 @@ static POWER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn display_port() -> display::DisplayPort {
     display::DisplayPort::new(gpio::PortC::split().display)
+}
+
+fn trace_gpio<T>(run: impl FnOnce() -> T) -> (T, Vec<(usize, u32)>) {
+    CHIP.with_borrow_mut(|chip| chip.gpio_trace = Some(Vec::new()));
+    let result = run();
+    let trace = CHIP.with_borrow_mut(|chip| chip.gpio_trace.take().expect("GPIO writes"));
+    (result, trace)
 }
 
 #[cfg(feature = "async-display")]
@@ -86,7 +101,10 @@ pub(crate) fn read(addr: usize) -> u32 {
                 // A higher-priority interrupt prevents the CPU from resuming for 51 ms.
                 chip.ticks = chip.ticks.wrapping_add(51 * 24_000);
             }
-            chip.ticks = chip.ticks.wrapping_add(24_000);
+            // Resolve the 100 us ramp steps in the supply model. Other
+            // fixtures use a millisecond per TIMER4 sample.
+            let step = if chip.p33_regs.is_some() { 240 } else { 24_000 };
+            chip.ticks = chip.ticks.wrapping_add(step);
             // Complete an outstanding SIE read while a millisecond elapses in an ISR.
             if chip.regs.get(&0x11804).is_some_and(|v| v & 0x4000 != 0)
                 && let Some(value) = chip.usb_reply.take()
@@ -94,6 +112,10 @@ pub(crate) fn read(addr: usize) -> u32 {
                 chip.regs.insert(0x11804, 0x8000 | u32::from(value));
             }
             chip.ticks
+        }
+        0x13e08 if chip.p33_busy_reads != 0 && chip.regs[&addr] & 1 != 0 => {
+            chip.p33_busy_reads = chip.p33_busy_reads.saturating_sub(1);
+            chip.regs[&addr] | 2
         }
         0x11d00 => {
             if !chip.dma_stuck {
@@ -120,6 +142,7 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             // Acknowledge a BBP command without simulating the RF front end.
             value &= !(1 << 17);
         }
+
         if (0x1ee_e00c..=0x1ee_e010).contains(&addr)
             && let Some(left) = &mut chip.cache_way_writes
         {
@@ -128,22 +151,69 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             }
             *left = left.saturating_sub(1);
         }
-        if addr == 0x13e08 && value & 0x10 != 0 {
+      
+        if addr == 0x13e08 && value & 0x11 == 1 {
+            if let Some((start, minimum)) = chip.p33_settle.take() {
+                let elapsed = chip.ticks.wrapping_sub(start);
+                assert!(
+                    elapsed >= minimum,
+                    "P33 supply step settled for {elapsed} cycles, expected at least {minimum}"
+                );
+            }
+            // A retry selects P33 again, even after an incomplete command.
+            chip.p33_frame_start = chip.p33_output.len();
+        }
+
+      if addr == 0x13e08 && value & 0x10 != 0 {
             assert_eq!(value & 0x101, 1, "P33 selected outside the RTC domain");
             let byte = chip.regs[&0x13e0c].to_le_bytes()[0];
             chip.p33_output.push(byte);
             value &= !0x10;
-            if chip.p33_stall_at == Some(chip.p33_output.len()) {
+            let byte_count = chip.p33_output.len();
+            if chip.p33_stall_at == Some(byte_count)
+                || chip.p33_stall_from.is_some_and(|first| byte_count >= first)
+            {
                 value |= 2;
             }
             if let Some(reply) = chip.p33_input.pop_front() {
                 chip.regs.insert(0x13e0c, u32::from(reply));
             }
-        }
-        if addr == PA + OUT {
-            if let Some(trace) = &mut chip.pa_trace {
-                trace.push(value);
+            if let Some(p33) = &mut chip.p33_regs
+                && let [command, address, data] = &chip.p33_output[chip.p33_frame_start..]
+            {
+                // The simulated counter advances even when disabled. Check
+                // that the supply ramp can actually use TIMER4 for its delays.
+                if *address == 0x06 {
+                    assert_eq!(chip.regs.get(&0x10800), Some(&0x4009), "TIMER4 not running");
+                }
+                // Model a write taking effect even if the last byte times
+                // out. A new attempt still has to respect that step's delay.
+                chip.p33_settle = match (*command, *address, *data) {
+                    (0, 0x06 | 0x09, _) => Some((chip.ticks, 2_400)),
+                    (0x20, 0, 4 | 8) | (0x40, 0, 0xfb) => Some((chip.ticks, 24_000)),
+                    _ => None,
+                };
+                let reg = p33.entry(*address).or_default();
+                match command {
+                    0x80 => {}
+                    0x00 => *reg = *data,
+                    0x20 => *reg |= data,
+                    _ => {
+                        assert_eq!(*command, 0x40, "unknown P33 command");
+                        *reg &= data;
+                    }
+                }
+                chip.regs.insert(0x13e0c, u32::from(*reg));
             }
+        }
+      
+        if let Some(trace) = &mut chip.gpio_trace
+            && (PA..PH + 0x40).contains(&addr)
+        {
+            trace.push((addr, value));
+        }
+      
+        if addr == PA + OUT {
             let last = chip.regs.get(&addr).copied().unwrap_or_default();
             let rising = value & !last;
             if rising & 8 != 0 {
@@ -153,6 +223,16 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 chip.latched.push(chip.shifted);
             }
         }
+      
+        if addr == PC + OUT && chip.dma.is_some() && chip.regs[&0x11d00] & 1 != 0 {
+            // A timeout can release CS only after disabling the controller.
+            assert_eq!(value & 0x180, 0x100, "CS or DC changed during SPI1 DMA");
+        }
+      
+        if (0x10600..0x10610).contains(&addr) {
+            chip.timer2_writes.push((addr, value));
+        }
+      
         if addr == 0x10600 {
             let pending = chip.regs.get(&addr).copied().unwrap_or_default() & (1 << 15);
             let clear = value & (1 << 14) != 0;
@@ -161,13 +241,18 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 value |= pending;
             }
         }
+      
         if addr == 0x11d00 {
             if value & (1 << 14) != 0 {
                 chip.spi_done = false;
             }
             value &= !((1 << 14) | (1 << 15));
         }
+      
         if addr == 0x11d08 {
+            assert!(!chip.spi_done, "stale DONE at SPI1 command");
+            assert!(chip.dma.is_none(), "SPI1 command before DMA finished");
+            assert_eq!(chip.regs[&0x11d00] & 0x2001, 1); // enabled, polling
             assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0); // CS and DC low
             chip.transfers.push((
                 false,
@@ -175,16 +260,21 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             ));
             chip.spi_done = true;
         }
+      
         if addr == 0x11d0c {
             let (ptr, _) = chip.published.expect("publish before programming ADR");
             assert_eq!(value, bus_address(ptr));
         }
+      
         if addr == 0x11d10 {
+            // A stale completion must be acknowledged before arming DMA.
+            // Clearing it here would hide a missing ACK in the driver.
+            assert!(!chip.spi_done, "stale DONE at SPI1 DMA start");
+            assert_ne!(chip.regs[&0x11d00] & 1, 0);
             let (ptr, len) = chip.published.take().expect("publish before writing CNT");
             assert_eq!(chip.regs[&0x11d0c], bus_address(ptr));
             assert_eq!(value as usize, len);
             assert!(chip.dma.replace((ptr, len)).is_none());
-            chip.spi_done = false;
             #[cfg(feature = "async-display")]
             if chip.hold_irq_dma && chip.regs[&0x11d00] & (1 << 13) != 0 {
                 chip.dma_stuck = true;
@@ -192,6 +282,27 @@ pub(crate) fn write(addr: usize, mut value: u32) {
         }
         chip.regs.insert(addr, value);
     })
+}
+
+#[test]
+fn p33_poll_budget_excludes_the_posted_read() {
+    let _lock = POWER.lock().expect("P33 fixture");
+    let mut power = Board::init().take_power().expect("exclusive P33 owner");
+    const CON: usize = 0x13e08;
+    const IDLE: u32 = 0x108;
+    write(CON, IDLE);
+    // A posted read followed by 0..1023 busy polls must still leave
+    // room for a successful last poll. The next case must time out.
+    for busy in 0..=1024 {
+        CHIP.with_borrow_mut(|chip| chip.p33_busy_reads = 1 + busy);
+        let result = power.supply_status().map(|_| ());
+        if busy < 1024 {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert_eq!(result, Err(power::Error::Timeout));
+        }
+        assert_eq!(read(CON), IDLE);
+    }
 }
 
 #[test]
@@ -258,6 +369,183 @@ fn p33_reads_only_status_registers_and_releases_the_bridge_after_timeout() {
     assert!(power.supply_status().is_ok());
     drop(power);
     assert!(board.take_power().is_some());
+}
+
+// P33 values left by m-bootloader on one FM-1.
+fn boot_supplies() -> BTreeMap<u8, u8> {
+    BTreeMap::from([
+        (0x00, 0x77),
+        (0x01, 0x60),
+        (0x02, 0x18),
+        (0x05, 0x47),
+        (0x06, 0x03),
+        (0x09, 0x0b),
+        (0x16, 0x00),
+    ])
+}
+
+// Expected settings after the V15 startup sequence used by Felucca.
+fn configured_supplies() -> BTreeMap<u8, u8> {
+    BTreeMap::from([
+        (0x00, 0xfb),
+        (0x01, 0x20),
+        (0x02, 0x58),
+        (0x05, 0x44),
+        (0x06, 0x07),
+        (0x07, 0xa5),
+        (0x08, 0x96),
+        (0x09, 0x0f),
+        (0x16, 0x00),
+        (0x74, 0xc0),
+    ])
+}
+
+#[test]
+fn board_startup_configures_supplies_and_retries_an_interrupted_ramp() {
+    // Call the same startup path that hands out the radio. A direct call
+    // to set_up_supplies would miss a board that skipped this step (#222).
+    // Byte six completes the first write. Byte seven starts the next read.
+    for (stall_at, attempts) in [(None, 1), (Some(6), 2), (Some(7), 2)] {
+        CHIP.with_borrow_mut(|chip| {
+            *chip = Chip {
+                p33_regs: Some(boot_supplies()),
+                p33_stall_at: stall_at,
+                ..Chip::default()
+            };
+        });
+        let board = Board::init();
+        assert_eq!(
+            board.supply_setup,
+            power::SupplySetup::Complete { attempts }
+        );
+        CHIP.with_borrow(|chip| {
+            assert_eq!(
+                chip.p33_regs,
+                Some(configured_supplies()),
+                "stall at {stall_at:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn board_startup_limits_retries_and_resumes_the_ramp_after_reset() {
+    CHIP.with_borrow_mut(|chip| {
+        chip.p33_regs = Some(boot_supplies());
+        chip.p33_stall_from = Some(7);
+    });
+    let board = Board::init();
+    assert_eq!(
+        board.supply_setup,
+        power::SupplySetup::Failed(power::Error::Timeout)
+    );
+    CHIP.with_borrow_mut(|chip| {
+        // The first increment took effect. The next read and both retries
+        // timed out on their first byte. The bridge must be deselected.
+        assert_eq!(chip.p33_output, [0x80, 6, 0x5e, 0, 6, 4, 0x80, 0x80, 0x80]);
+        assert_eq!(chip.regs[&0x13e08], 0);
+        let retained = chip.p33_regs.take().expect("P33 registers");
+        assert_eq!(retained[&0x06], 4);
+        *chip = Chip {
+            p33_regs: Some(retained),
+            ..Chip::default()
+        };
+    });
+    let board = Board::init();
+    assert_eq!(
+        board.supply_setup,
+        power::SupplySetup::Complete { attempts: 1 }
+    );
+    CHIP.with_borrow(|chip| assert_eq!(chip.p33_regs, Some(configured_supplies())));
+}
+
+#[test]
+fn board_startup_reports_a_busy_bridge_without_disturbing_it() {
+    const CON: usize = 0x13e08;
+    for occupied in [1, 2] {
+        write(CON, occupied);
+        let board = Board::init();
+        assert_eq!(read(CON), occupied);
+        write(CON, 0);
+        assert_eq!(
+            board.supply_setup,
+            power::SupplySetup::Failed(power::Error::Busy)
+        );
+        CHIP.with_borrow(|chip| assert!(chip.p33_output.is_empty()));
+    }
+}
+
+#[test]
+fn board_startup_finishes_a_regulator_switch_interrupted_by_reset() {
+    // The converter starts before the linear regulator stops. A reset
+    // between the two writes can leave both enabled in the P33 domain.
+    let mut retained = boot_supplies();
+    retained.insert(0x06, 7);
+    retained.insert(0x09, 15);
+    retained.insert(0x00, 0x77 | (1 << 3));
+    CHIP.with_borrow_mut(|chip| chip.p33_regs = Some(retained));
+    let board = Board::init();
+    assert_eq!(
+        board.supply_setup,
+        power::SupplySetup::Complete { attempts: 1 }
+    );
+    CHIP.with_borrow(|chip| assert_eq!(chip.p33_regs, Some(configured_supplies())));
+}
+
+#[test]
+fn supplies_reach_the_stock_levels_and_recover_from_a_failed_transfer() {
+    use crate::power::Error;
+    let _lock = POWER.lock().expect("P33 fixture");
+    let _board = Board::init();
+    let stock = configured_supplies();
+    let start = |stall_at| {
+        CHIP.with_borrow_mut(|chip| {
+            chip.p33_output.clear();
+            chip.p33_input.clear();
+            chip.p33_stall_at = stall_at;
+            chip.p33_regs = Some(boot_supplies());
+        });
+    };
+    let regs = || CHIP.with_borrow(|chip| chip.p33_regs.clone().expect("P33 registers"));
+    let sent = || CHIP.with_borrow(|chip| chip.p33_output.clone());
+    let writes = |address| {
+        sent()
+            .chunks(3)
+            .filter(|c| c[0] != 0x80 && c[1] == address)
+            .map(|c| (c[0], c[2]))
+            .collect::<Vec<_>>()
+    };
+
+    start(None);
+    power::set_up_supplies().expect("P33");
+    assert_eq!(regs(), stock);
+    let count = sent().len();
+    // One level at a time, and the converter starts before the regulator stops.
+    assert_eq!(writes(0x06), [(0, 4), (0, 5), (0, 6), (0, 7)]);
+    assert_eq!(writes(0x09), [(0, 12), (0, 13), (0, 14), (0, 15)]);
+    assert_eq!(
+        writes(0x00),
+        [(0x20, 4), (0x20, 8), (0x40, !4), (0x20, 0x80)]
+    );
+
+    // Lose each byte in turn. The next attempt must finish the job.
+    for byte in 1..=count {
+        start(Some(byte));
+        assert_eq!(power::set_up_supplies(), Err(Error::Timeout));
+        CHIP.with_borrow_mut(|chip| {
+            chip.p33_output.clear();
+            chip.p33_stall_at = None;
+        });
+        power::set_up_supplies().expect("second attempt");
+        assert_eq!(regs(), stock);
+    }
+
+    // With the supplies already up, neither the levels nor the regulator move.
+    CHIP.with_borrow_mut(|chip| chip.p33_output.clear());
+    power::set_up_supplies().expect("settled");
+    assert_eq!(regs(), stock);
+    assert_eq!((writes(0x06), writes(0x09)), (Vec::new(), Vec::new()));
+    assert_eq!(writes(0x00), [(0x20, 0x80)]);
 }
 
 #[test]
@@ -382,7 +670,8 @@ extern "C" fn fm1_timer5_isr() {
 unsafe extern "C" fn fm1_dma_publish(p: *const u8, n: u32) {
     CHIP.with_borrow_mut(|chip| {
         assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0x100); // CS low, DC high
-        assert_ne!(n, 0);
+        assert!((1..=3_840).contains(&n), "SPI1 strip length");
+        assert_eq!(p.addr() % 4, 0, "SPI1 strip alignment");
         // Require an ADR write for each transfer, even with the same strip.
         chip.regs.remove(&0x11d0c);
         assert!(chip.published.replace((p, n as usize)).is_none());
@@ -390,25 +679,110 @@ unsafe extern "C" fn fm1_dma_publish(p: *const u8, n: u32) {
 }
 
 #[test]
+fn timer_startup_replaces_retained_counter_and_tick_settings() {
+    CHIP.with_borrow_mut(|chip| {
+        for addr in [0x10800, 0x10804, 0x10808, 0x10900, 0x10904, 0x10908] {
+            chip.regs.insert(addr, 0xdead_beef);
+        }
+    });
+    let board = Board::init();
+    CHIP.with_borrow(|chip| {
+        let timer = |base| {
+            (
+                chip.regs[&base],
+                chip.regs[&(base + 4)],
+                chip.regs[&(base + 8)],
+            )
+        };
+        assert_eq!(timer(0x10800), (0x4009, 0, u32::MAX));
+        assert_eq!(timer(0x10900), (0x4019, 0, 59_999));
+    });
+    let start = board.timers.cycles();
+    assert_eq!(time::cycles().wrapping_sub(start), 24_000);
+}
+
+#[test]
+fn unused_timer2_keeps_the_bootloaders_settings() {
+    CHIP.with_borrow_mut(|chip| {
+        chip.regs.insert(0x10600, 0x8009);
+    });
+    {
+        let _board = Board::init();
+    }
+    CHIP.with_borrow(|chip| assert!(chip.timer2_writes.is_empty()));
+    assert_eq!(read(0x10600), 0x8009);
+}
+
+#[test]
 fn timer2_alarm_arms_acknowledges_and_leaves_other_timers_alone() {
-    let mut timers = time::Timers::start();
+    CHIP.with_borrow_mut(|chip| {
+        chip.regs.insert(0x10600, 0x8009);
+    });
+    let board = Board::init();
+    let _clocks = board.timers;
     let clocks = (read(0x10800), read(0x10900));
-    let mut alarm = timers.take_alarm().expect("first claim");
-    assert!(timers.take_alarm().is_none());
+    let mut alarm = board.timer2.into_alarm();
+    assert_eq!(read(0x10600), 0);
     alarm.arm_after(500_000);
     assert_eq!(
         (read(0x10600), read(0x10604), read(0x10608)),
         (9, 0, 500_000)
     );
+    CHIP.with_borrow_mut(|chip| {
+        chip.regs.insert(0x10600, 0x8009);
+        chip.regs.insert(0x10604, 123);
+        chip.timer2_writes.clear();
+    });
     alarm.arm_after(0);
+    CHIP.with_borrow(|chip| {
+        assert_eq!(
+            chip.timer2_writes,
+            [(0x10600, 0x4000), (0x10604, 0), (0x10608, 1), (0x10600, 9)]
+        );
+    });
+    assert_eq!(read(0x10600), 9);
     assert_eq!(read(0x10608), 1);
+    alarm.cancel();
+    assert_eq!(read(0x10600), 0);
+    alarm.arm_after(u32::MAX);
+    assert_eq!(read(0x10608), u32::MAX);
     CHIP.with_borrow_mut(|chip| {
         chip.regs.insert(0x10600, 9 | (1 << 15));
     });
     drop(alarm);
-    assert!(timers.take_alarm().is_none());
     assert_eq!(read(0x10600), 0);
     assert_eq!((read(0x10800), read(0x10900)), clocks);
+}
+
+#[test]
+fn selector_starts_low_before_enabling_outputs_even_on_restart() {
+    // PA1, PA3, and PA4 drive the shift registers. PA2 must also idle low.
+    const PINS: u32 = 0x1e;
+    const OTHER: u32 = 1 << 12;
+    CHIP.with_borrow_mut(|chip| {
+        chip.regs.insert(PA + OUT, OTHER | PINS);
+        chip.regs.insert(PA + DIR, OTHER | PINS);
+        chip.regs.insert(PA + DIE, OTHER);
+    });
+
+    // The second startup inherits the last shifted data bit and the
+    // enabled PLAY switch and LED lines from the first.
+    for _ in 0..2 {
+        let enabled = read(PA + DIE);
+        let direction = read(PA + DIR);
+        let (_, writes) = trace_gpio(Board::init);
+        assert_eq!(
+            &writes[..3],
+            [
+                (PA + DIE, enabled | PINS),
+                (PA + OUT, OTHER),
+                (PA + DIR, direction & !PINS),
+            ]
+        );
+        assert_eq!(read(PA + OUT), OTHER | (1 << 4));
+        assert_eq!(read(PA + DIR), OTHER | (1 << 6));
+        assert_eq!(read(PA + DIE), OTHER | PINS | (1 << 6) | (3 << 9));
+    }
 }
 
 #[test]
@@ -420,19 +794,47 @@ fn selector_shifts_each_column_msb_first_and_latches_only_after_sixteen_clocks()
     write(PA + OUT, OTHER | (1 << 2));
     let mut matrix = panel::Play::init().into_matrix();
 
-    for (index, word) in [(0, 0xf7fe_u16), (1, 0xeffd), (10, 0xfbff)] {
-        CHIP.with_borrow_mut(|chip| chip.pa_trace = Some(Vec::new()));
-        matrix.select(panel::Column::new(index).expect("panel column"));
-        let trace = CHIP.with_borrow_mut(|chip| chip.pa_trace.take().expect("PA writes"));
-        // The first write blanks the LEDs. All 50 selector writes must
-        // leave unrelated bits intact and PA2 low, even between edges.
-        assert_eq!(trace.len(), 51);
-        let mut last = OTHER;
-        for (step, bit) in trace[1..49].as_chunks::<3>().0.iter().zip((0..16).rev()) {
-            last = OTHER | if word & (1 << bit) != 0 { DATA } else { 0 };
-            assert_eq!(*step, [last, last | CLOCK, last]);
+    // The first two columns each have an extra active-low octave bit.
+    let words = [
+        0xf7fe_u16, 0xeffd, 0xfffb, 0xfff7, 0xffef, 0xffdf, 0xffbf, 0xff7f, 0xfeff, 0xfdff, 0xfbff,
+    ];
+    assert_eq!(words.len(), usize::from(panel::Column::COUNT));
+    for initial in [0, DATA] {
+        for (index, word) in (0..panel::Column::COUNT).zip(words) {
+            // Start with all LED drivers on and either retained DATA level.
+            // Both banks must blank before clocking. PA2 stays low throughout.
+            write(PA + OUT, OTHER | initial | (3 << 9));
+            write(PH + OUT, OTHER | (1 << 6) | (1 << 9));
+            let (_, writes) =
+                trace_gpio(|| matrix.select(panel::Column::new(index).expect("panel column")));
+            assert_eq!(
+                &writes[..2],
+                [(PA + OUT, OTHER | initial), (PH + OUT, OTHER)]
+            );
+
+            let mut edges = writes[2..].iter().copied();
+            let mut last = None;
+            for bit in (0..16).rev() {
+                let level = OTHER | if word & (1 << bit) != 0 { DATA } else { 0 };
+                if last != Some(level) {
+                    assert_eq!(edges.next(), Some((PA + OUT, level)));
+                    last = Some(level);
+                }
+                assert_eq!(edges.next(), Some((PA + OUT, level | CLOCK)));
+                assert_eq!(edges.next(), Some((PA + OUT, level)));
+            }
+            let level = last.expect("sixteen bits");
+            assert_eq!(edges.next(), Some((PA + OUT, level | LATCH)));
+            assert_eq!(edges.next(), Some((PA + OUT, level)));
+            assert_eq!(edges.next(), None);
+            let data_writes = match index {
+                0 => 4,
+                1 => 5,
+                _ => 3,
+            };
+            assert_eq!(writes.len(), 2 + data_writes + 32 + 2);
+            CHIP.with_borrow(|chip| assert_eq!(chip.latched.last(), Some(&word)));
         }
-        assert_eq!(&trace[49..], [last | LATCH, last]);
     }
 }
 
@@ -568,7 +970,7 @@ fn blink_and_display_use_the_board_api() {
         );
     });
 
-    lcd.write_rect_buffered(0, 0, 1, 1, &pixel)
+    lcd.write_rect_buffered(0, 0, 1, 1, &[0x56, 0x78])
         .expect("launch without waiting");
     CHIP.with_borrow_mut(|chip| chip.dma_stuck = true);
     assert_eq!(lcd.flush(), Err(display::Error::Timeout));
@@ -580,6 +982,21 @@ fn blink_and_display_use_the_board_api() {
         Err(display::Error::Timeout)
     );
     CHIP.with_borrow(|chip| assert_eq!(chip.transfers.len(), transfers));
+
+    // Model one final DMA read after the timeout and the attempted retry.
+    // The original pixel must still be there, and even late DONE cannot
+    // make the failed display available for another submission.
+    CHIP.with_borrow_mut(|chip| {
+        chip.complete_spi_dma();
+        assert_eq!(chip.transfers[transfers], (true, std::vec![0x56, 0x78]));
+    });
+    assert_eq!(read(0x11d00) & 0x8001, 0x8000);
+    assert_eq!(lcd.flush(), Err(display::Error::Timeout));
+    assert_eq!(
+        lcd.fill_rect(0, 0, 1, 1, 0xabcd),
+        Err(display::Error::Timeout)
+    );
+    CHIP.with_borrow(|chip| assert_eq!(chip.transfers.len(), transfers + 1));
 }
 
 #[test]
@@ -588,15 +1005,47 @@ fn display_pins_leave_the_codec_lines_alone() {
     // PC0, PC1, PC2, and PC6 belong to the audio driver. Keep a mixture
     // of high and low levels so both accidental sets and clears are visible.
     const CODEC: u32 = 0x47;
-    write(PC + OUT, 0x45);
+    write(PC + OUT, 0x745);
     write(PC + DIR, 0x7c2);
-    let port = display_port();
-    assert_eq!(read(PC + OUT), 0x45);
-    assert_eq!(read(PC + DIR), 0x7c2);
-    let mut lcd = port.init().expect("SPI init");
+    // Simulate a retained SPI1 completion with its interrupt still enabled.
+    write(0x11d00, 0x2021);
+    CHIP.with_borrow_mut(|chip| chip.spi_done = true);
+    let (board, startup) = trace_gpio(Board::init);
+    assert_eq!(read(0x11d00), 0xa021);
+    // PB5 already works as an input. Neither the headphone switch nor
+    // the unstarted display and audio drivers need to write their banks.
+    assert!(
+        startup
+            .iter()
+            .all(|(addr, _)| !(PB..PC + 0x40).contains(addr))
+    );
+    let (_, writes) = trace_gpio(|| {
+        let mut lcd = board.display.init().expect("SPI init");
+        lcd.write_rect(0, 0, 1, 1, &[0xab, 0xcd]).expect("draw");
+    });
+    // Deassert CS before clearing data/command and bus levels, then
+    // enable all four outputs. Even transient writes must spare the codec.
+    assert_eq!(
+        &writes[..3],
+        [(PC + OUT, 0x7c5), (PC + OUT, 0xc5), (PC + DIR, 0x42)]
+    );
+    // For every transfer, set DC while CS is high, assert CS, then
+    // release it. Check intermediate levels against the actual SPI trace
+    // so a transient change to a codec line cannot hide in the final word.
+    CHIP.with_borrow(|chip| {
+        let (edges, tail) = writes[3..].as_chunks::<3>();
+        assert!(tail.is_empty());
+        assert_eq!(edges.len(), chip.transfers.len());
+        for (edge, (data, _)) in edges.iter().zip(&chip.transfers) {
+            let selected = 0x45 | (u32::from(*data) << 8);
+            let idle = selected | (1 << 7);
+            assert_eq!(
+                *edge,
+                [(PC + OUT, idle), (PC + OUT, selected), (PC + OUT, idle)]
+            );
+        }
+    });
     assert_eq!(read(PC + DIR), 0x42);
-    assert_eq!(read(PC + OUT) & CODEC, 0x45);
-    lcd.write_rect(0, 0, 1, 1, &[0xab, 0xcd]).expect("draw");
     assert_eq!(read(PC + OUT) & CODEC, 0x45);
     assert_ne!(read(PC + OUT) & (1 << 7), 0);
 }

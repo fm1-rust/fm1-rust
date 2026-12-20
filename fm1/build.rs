@@ -52,6 +52,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     println!("cargo::rerun-if-changed=runtime");
     println!("cargo::rerun-if-env-changed=PI32V2_BIN");
     println!("cargo::rustc-check-cfg=cfg(fm1)");
+    println!("cargo::rustc-check-cfg=cfg(kani)");
     let update = env::var_os("CARGO_FEATURE_FIRMWARE_UPDATE").is_some();
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
     if update {

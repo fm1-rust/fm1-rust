@@ -29,16 +29,55 @@ the caller. Bind TIMER5 and call `board.timers.on_interrupt()` in its handler
 to maintain the tick count. [The FM-1 RTICX crate][fm1-rticx] uses this
 entry path.
 
+## Reset and panic checks
+
+If the PAC is already claimed, `Board::take()` returns `None`. The
+`fm1::entry!` path runs once after the CRT clears RAM and has no caller
+to recover the board. A duplicate claim there stops CPU0 with interrupts
+masked at `fm1_board_claim_halted`, before driver setup. Inspect that PC
+in the ELF to distinguish the halt from an application panic.
+
+CI links the `startup-no-panic` example with the firmware profile and
+an intentionally undefined panic target. A surviving reference to the
+panic handler fails the link. The example retains the CPU1 hold routine,
+both board constructors, TIMER5, the loader identity and version readers,
+the reset snapshot, one TRS MIDI read, and display initialization. It
+also retains audio startup, two timed 128-frame refills, and shutdown. This
+checks the optimized pi32v2 image for that feature set. Applications and
+other driver operations can still panic. A stalled clock can still block
+a delay.
+
+The `board-claim` interpreter check starts both blink and the link fixture
+with poisoned SRAM. It checks the CRT's `.data` copy and `.bss` clear,
+verifies the TIMER5 vector and priority, then reenters `main` with the
+claim intact and peripheral registers unmapped. Only the named halt with
+interrupts masked passes the second entry.
+
 ## Board peripherals
 
 Board startup claims [`wl82-pac`](../wl82-pac/) once on CPU0. Let the
 BSP make that claim. Calling `wl82_pac::take()` first prevents the board
 from starting. Move the board fields into their tasks. For example,
-`board.display` owns SPI1 and `board.timers` owns TIMER2, TIMER4, and
-TIMER5. Taking an alarm moves TIMER2 out of the clock driver. With
-`bluetooth` enabled, `board.bluetooth` owns the BLE baseband and RNG.
+`board.display` owns SPI1 and `board.timers` owns TIMER4 and TIMER5.
+`board.timer2` is an independent [WL82 HAL](../wl82-hal/) handle. Move
+it into an alarm before or after moving `board.timers`. With `bluetooth`
+enabled, `board.bluetooth` owns the BLE baseband and RNG.
 
-The display and codec share GPIO port C. Startup separates the display
+The HAL programs TIMER4 and TIMER5. The BSP sets the crystal frequency,
+routes interrupts, and keeps a 100 Hz clock. With an external runtime,
+`board.timers.with_panel_scan_rate()` selects a 100 us column interval.
+Call `Timers::on_interrupt()` on every TIMER5 interrupt. It returns true
+once per 100 columns, when a 10 ms tick elapses. An application using
+only `DeadlineClock` for async delays can own the BSP timers directly
+and leave the RTICX `Clock` queue uninitialized.
+
+The BSP splits GPIO banks A, B, and C through the [HAL](../wl82-hal/#gpio).
+It sets the panel selector's idle levels before enabling the outputs and
+preserves the bootloader's PB5 headphone input. The scanner controls
+the multiplexed rows directly. Only CPU0 writes these banks. Each
+shared register update saves and restores the local interrupt mask.
+
+The display and codec share port C. Startup separates the display
 lines (PC7 through PC10) from the audio lines (PC0, PC1, PC2, and PC6).
 Each driver configures its pins only when started. The SPI1 driver owns
 the chip select and data/command outputs across DMA transfers, including
@@ -64,28 +103,41 @@ queries return `None` on the host.
 | `board.panel.into_controls()` | Scan 14 panel buttons, 27 piano keys and their indicators, seven encoders, both PLAY/STOP LED channels, and the 10-bit MASTER potentiometer. |
 | `board.panel.into_touch_controls()` | Scan the same panel with per-key strike velocity and polyphonic aftertouch. |
 | `board.panel.into_matrix()` | Select one of 11 columns, sample six switch rows or drive the four LED rows. The application controls scan timing and debounce. |
-| `board.timers` | TIMER4 provides a 24 MHz cycle counter and `DelayNs`. TIMER5 counts 10 ms ticks. `take_alarm()` hands out the independent TIMER2 countdown once. |
+| `board.timer2.into_alarm()` | Stop TIMER2 and clear any retained interrupt. Arm it in 24 MHz crystal cycles. |
+| `board.timers` | TIMER4 provides a 24 MHz cycle counter and `DelayNs`. TIMER5 counts 10 ms ticks. |
 | `board.display.init()` | Initialize the 240 × 240 ST7789 LCD. `write_rect` sends big-endian RGB565 pixels by DMA. `write_rect_buffered` lets drawing overlap the last transfer, `flush` waits for it, and `fill_rect` repeats a solid color from SRAM. |
 | `board.headphones` | Read the raw PB5 jack switch with `is_inserted()` or `InputPin`. |
 | `board.take_power()` | Read the 5 V detector, charger and boot reset flags. Arm or feed the watchdog and reboot the instrument. For battery level, enable PB1 sampling on either panel scanner. |
-| `board.take_trs_midi()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
+| `board.trs_midi.into_rx()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
 | `board.bluetooth` | With the `bluetooth` feature, start the WL82 radio once per boot. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
 | `board.take_cache_ram()` | Use 1 to 7 of the eight 4 KiB data-cache ways as extra SRAM with `into_words(ways)`. Each word is tested first. For CPU0 only, with CPU1 held. Large constant tables in flash become slower to read. |
 | `board.take_usb()` | Claim USB0 once for MIDI device mode or, with `usb-host`, for reading a USB drive. |
-| `board.audio.start()` | With the `audio` feature, stream signed Q23 stereo samples to the DAC through ALNK0. Use `into_stream()` to move ownership into an interrupt task. Dropping the stream stops DMA. |
+| `board.audio.into_stream()` | With the `audio` feature, consume the port and stream signed Q23 stereo samples to the DAC through ALNK0. |
+
+Call methods that borrow the whole board, such as `board.take_usb()`,
+before moving `board.audio`. The stream owns ALNK0 and the codec pins.
+The [HAL](../wl82-hal/) programs channel 3. The BSP checks the PLL,
+sequences the pins, and reserves both DMA halves in SRAM until reset.
+Dropping the stream requests a stop and drives the data line low.
+Forgetting it can leave DMA running. Neither operation makes the port
+available for a second start.
 
 Use `fm1::audio::FRAME_RATE` for tuning and sample-based timing. The stock
 ALNK0 clock runs at 24 MHz / 544 (about 44,117.647 stereo frames per second).
 A [ten-minute hardware measurement][audio-clock] found 544.000002 TIMER4
 ticks per frame. The USB audio input advertises a nominal 44,100 Hz.
 
-By default audio consumes 256 stereo frames about every 5.8 ms.
-`start_with_frames` and `into_stream_with_frames` select a
-smaller DMA half at startup. Submit a prepared block with `try_write`, or use
-`try_write_with` to render when the next half becomes available. A long blocking
-LCD transfer can miss the refill deadline and cause old samples to repeat.
-`Refill::Late` reports a missed deadline during preparation or copying.
+By default audio consumes 256 stereo frames about every 5.8 ms. Use
+`board.audio.into_stream_with_frames::<128>()` for 128 frames per half
+(about 2.90 ms). Submit a prepared block with `try_write`, or use
+`try_write_with` to render when the next half becomes available.
+
+An interrupt can stay pending while DMA crosses both halves. The driver
+checks the active half and looks for a new pending event before and after
+copying. A long blocking LCD transfer can miss the refill deadline and
+cause old samples to repeat. `Refill::Late` reports a missed deadline
+during preparation or copying. A copy already in progress can be partial.
 Use `try_write_with_interval` when the application also needs to know how
 many DAC halves elapsed between refills. The callback can use that count
 to skip expired audio before it prepares the released half.
@@ -227,20 +279,31 @@ the failed transfer details on screen until PLAY.
 
 ### TRS MIDI input
 
-Claim `board.take_trs_midi()` before moving board fields into tasks. UART1
-receives on PH8 at 31,250 baud. `try_read(&mut bytes)` returns up to 32 bytes
-in wire order. For a nonempty buffer, `Ok(0)` means no bytes are ready. The raw
-interface preserves every byte, including running status, real-time and SysEx
+Use `let mut rx = board.trs_midi.into_rx();` to start UART1 on PH8 at
+31,250 baud. This consumes the port, which can move independently of
+`board.timers` and `board.display`. Call methods that borrow the whole
+board, such as `board.take_usb()`, before moving any fields. Dropping the
+receiver requests a stop. Forgetting it can leave DMA running. In both cases
+the port and its SRAM ring remain reserved until reset.
+
+`rx.try_read(&mut bytes)` returns up to 32 bytes in wire order. For a
+nonempty buffer, `Ok(0)` means no bytes are ready. The raw interface
+preserves every byte, including running status, real-time, and SysEx
 bytes. It also implements `embedded_hal_nb::serial::Read<u8>`. With the
 `embedded-io` feature, `rx.blocking()` implements `Read` and `ReadReady`.
 
-Service the receiver every few milliseconds. UART1 writes into 256 bytes of
-private SRAM. The BSP latches the count when eight bytes have arrived or the
-line has been quiet for 1.25 ms. Up to seven in-flight bytes are reserved.
-It rechecks the backlog after copying so a preempted reader can detect a lap
-before returning data. If the count is ambiguous or unread bytes exceed that
-budget, `RxError::Overrun` discards the backlog and restarts reception.
-Consumers can then release any notes held by this input and reset their parser.
+Service the receiver every few milliseconds. The [HAL](../wl82-hal/)
+latches the receive count when UART1 reports eight bytes or 1.25 ms of
+silence. Up to seven more bytes can arrive without a new count, so the BSP
+accepts at most 249 unread bytes in its 256-byte ring. It copies into
+temporary storage and rechecks the backlog before returning any bytes.
+
+At 10 bits per MIDI byte, the 16-bit count can wrap in about 21 seconds
+of continuous input. The BSP samples the clock before arming DMA so a long
+interruption immediately after startup counts toward the wrap check. If
+the count is ambiguous or the backlog exceeds the budget, the driver
+restarts reception and returns `RxError::Overrun` with the caller's buffer
+unchanged. Release any notes held by this input and reset the parser.
 
 Enable `fm1/midly` for `rx.into_midly()`. Its `read_events` method feeds
 borrowed `midly::live::LiveEvent` values to a callback. The parser retains
@@ -252,7 +315,7 @@ zero handling belong to the application.
 Build `./fm1/scripts/build-example.sh rticx-trs-midi` for the LCD diagnostic.
 Connect a MIDI source to the physical input, play a note, and release it.
 **NOTE OFF** should advance even if the sender sends no subsequent notes.
-The display also counts control changes, timing clocks and overruns.
+The display also counts control changes, timing clocks, and overruns.
 The FM-1's PLAY button returns to download mode.
 
 [Felucca UART1 setup](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/chip/fm1_uart.h) ·
@@ -296,6 +359,44 @@ Run `cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth`
 on the host. Use the [Hercules monitor][ble-monitor] to check MIDI input,
 encryption, and reconnection on the FM-1.
 
+#### Checking startup with Kani
+
+Run the same bounded checks as CI from the workspace root on Linux.
+
+```sh
+cargo +stable install --locked kani-verifier --version 0.68.0
+cargo kani setup
+cargo kani -p fm1 --lib --features audio,bluetooth -Z stubbing --output-format terse -j 2
+```
+
+The startup harnesses run sequentially with modeled register accesses.
+They check CPU1 hold and debug-state restoration, the loader tag and
+printable version bytes, the board handoff, and TIMER5 installation and
+tick rollover. Separate P33 checks cover release on timeout, voltage
+steps, settling before retries, and the outcome of up to three attempts.
+The UART1 model checks startup, restart, and shutdown. A preempted-read
+proof checks that a gap leaves the destination unchanged. It assumes a
+latched threshold survives count wrap and at least one clock tracks
+long interruptions. The ALNK0 model checks which half receives a
+clipped stereo block when rendering or publication is late. It uses
+two frames per half for the copy and covers all supported frame
+counts for interval estimation. The SPI1 proofs run
+a reset command and a DMA transfer through the simulated HAL. They check
+strip bounds and show that late completion after timeout cannot release
+the strip. The full startup proof models the HAL transfers and checks
+success or a stall at any of the eight submissions. Host tests also
+exercise the final UTF-8 conversion.
+These checks cannot establish bus timing, DMA coherence, or behavior
+under concurrent execution.
+
+The radio harnesses check trim list construction and use (including a
+damaged length or ID), the V15 section five batch, analog register access
+in all three modes and neutral transmit setup. They use the compiled
+tables and model register accesses. The baseband responds on the first
+poll. The harnesses run on the host and cover only those routines.
+Check pi32v2 code generation separately and test power stability, timing
+and RF behavior on the board.
+
 ### Battery and charging
 
 Call `enable_battery()` on `Controls` or `TouchControls`, then read
@@ -320,6 +421,20 @@ cycling USB produced no visible change. A separate board-level charger can
 operate independently of P33. A busy or timed-out P33 read returns an error.
 Sampling supply status only reads the power-management registers.
 
+The bootloader leaves the AC791N's core supplies lower than the stock firmware
+runs them, and the 1.3 V supply on its linear regulator. Board startup tries
+to set VDC14 to 1.60 V, SYSVDD to 1.38 V and switch the 1.3 V supply to the
+DC-DC converter. This normally takes about 4 ms. On the FM-1 tested, Bluetooth
+calibration crashed while the regulator carried that supply.
+
+Check `board.supply_setup` before starting the radio. Reading this field
+requires no P33 access. `power::SupplySetup::Complete { attempts }` reports
+which attempt completed the sequence (1 through 3). It cannot confirm the
+actual voltages under load. After three failures the BSP still returns the
+board. `Failed(error)` reports the last bridge error, and earlier writes
+may have taken effect. The scanner displays the error and skips calibration.
+`Unavailable` means the host build skipped setup.
+
 Build `./fm1/scripts/build-example.sh rticx-battery` for the LCD diagnostic.
 It shows **BATTERY OK** or **LOW BATTERY** above the live ADC value. Hold HOME
 to preview the warning, then release it to see the live status again. A real
@@ -328,6 +443,7 @@ flags, MASTER and the lowest F key. Press PLAY to enter download mode.
 
 [FM-1 battery divider](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/boards/fm1/fm1_adc.h) ·
 [fm1-base gauge thresholds](https://github.com/charlesvestal/fm1-base/blob/8820d6f4909e6fcd1f5d068f32598af077c27cf4/device/plat_fm1.c#L45-L63) ·
+[Stock supply setup](https://github.com/hugelton/felucca-bsp/blob/a449b48788b52ed19b693f3d5a21bcd050fc0efe/chip/fm1_sys.h#L85-L154) ·
 [P33 read protocol](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/chip/fm1_sys.h) ·
 [AC79 SDK charger flags](https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK/blob/d179b4484759423312073f5fbb232501aa491047/include_lib/driver/cpu/wl82/asm/p33.h#L664-L700) ·
 [fm1-base charging indication](https://github.com/charlesvestal/fm1-base/blob/8820d6f4909e6fcd1f5d068f32598af077c27cf4/device/plat_fm1.c#L64-L75)
@@ -536,6 +652,12 @@ Borrow the LCD with `lcd.as_async(&mut delay)?`, where `delay` implements
 leaves the last strip in flight. Prepare the next rectangle while it sends,
 then call `flush().await?` after the final rectangle. The timer wakes the task
 if SPI1 stalls for 50 ms. See the [RTICX waveform example][waveform-example].
+
+The [HAL](../wl82-hal/#spi1-transmit) gives the handler a separate
+handle that can mask the interrupt while leaving DONE latched. The
+display checks and acknowledges DONE before reusing the strip. Dropping
+a waiter leaves any pending transfer with the display. A timeout disables
+SPI1 and reserves the strip until reset, even if DONE arrives later.
 
 For a solid color, call `writer.fill_rect(x, y, width, height, rgb565).await?`.
 SPI1 replays one strip from the BSP's SRAM across a single panel window.

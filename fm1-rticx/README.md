@@ -51,6 +51,12 @@ These screenshots show the examples running in [fm1-emu](https://github.com/joak
 | ![Oscilloscope showing an A4 sine wave at the DAC output](https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1-rticx/v0.1.1/docs/images/rticx-waveform.png) | [`rticx-waveform`][rticx-waveform-example]<br>Turn **PRESETS** to cycle through sine, triangle, sawtooth and square waves. With **SEL DAC** displayed, press **FX** to halve the output and watch the trace shrink. **SEL** switches between the oscillator and DAC. Tap a key to latch F3–G5, transpose up to an octave with **SELECT**, set velocity (0–127) with **MASTER**, or mute and resume with **PLAY/STOP**. |
 | ![Host terminal showing ready followed by two play+ and play- pairs](https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1-rticx/v0.1.1/docs/images/usb-log.png) | [`usb-log`][usb-log-example]<br>Tap and release **PLAY**, then [read the log over USB](#read-a-log-over-usb). The firmware records `ready` at startup, `play+` on press and `play-` on release. The LCD stays dark. |
 
+The [`rticx-trs-midi`](examples/rticx-trs-midi.rs) diagnostic moves
+`board.trs_midi.into_rx().into_midly()` into the TIMER5 task. Connect a
+MIDI source to the TRS input, play a note, and release it. Check that
+**NOTE OFF** advances even when the source goes silent. **OVERRUNS**
+should stay at zero. Tap **PLAY** to return to download mode.
+
 The [`rticx-timing`][rticx-timing-example] diagnostic is a hardware-only timing
 benchmark. It displays summary counters and [exports detailed results over USB](#hardware-timing-diagnostic).
 
@@ -403,7 +409,7 @@ memory. This path uses the levels supplied by the instrument. Use
 ```rust
 use fm1_audio::{mix, OutputBlock, Refill, Stream, OUTPUT_FRAMES};
 
-fn submit(stream: &mut Stream<'_, OUTPUT_FRAMES>, completed: &mut OutputBlock,
+fn submit(stream: &mut Stream<OUTPUT_FRAMES>, completed: &mut OutputBlock,
           local: &[i16], gains: [mix::Gain; 2]) -> Refill {
     stream.try_write_with(|| {
         mix::mono_i16(completed, local, gains);
@@ -517,15 +523,16 @@ timeouts. The clock wraps after 2³² ticks of 10 ms. Keep deadlines less
 than 2³¹ ticks ahead. The blink example advances an absolute deadline each
 period so work done in the task does not accumulate as drift.
 
-For finer deadlines, take TIMER2 before moving the board timers into the
-panel or 100 Hz clock task. The deadline clock owns its interrupt handler.
-The const argument sets its RTICX priority.
+For finer deadlines, pass the independent TIMER2 alarm to the deadline
+clock. The clock owns its interrupt handler. The const argument sets
+its RTICX priority. You can move `board.timers` into the panel or 100 Hz
+clock task first.
 
 ```rust
 use fm1_rticx::time::{DeadlineClock, ExtU32, Timebase};
 
-# fn init(board: &mut fm1_rticx::bsp::Board) -> DeadlineClock {
-let delay = DeadlineClock::start::<3>(board.timers.take_alarm().expect("one TIMER2 alarm"));
+# fn init(board: fm1_rticx::bsp::Board) -> DeadlineClock {
+let delay = DeadlineClock::start::<3>(board.timer2.into_alarm());
 # delay
 # }
 
@@ -566,13 +573,15 @@ delay that needs a slot panics when all slots are in use.
 Use `start_with_slots` to choose a different budget per clock. For example,
 an application using `static_cell` can give TIMER2 room for 32 pending waits.
 
-```rust,ignore
+```rust
 use fm1_rticx::time::{DeadlineClock, TimerSlot};
 use static_cell::ConstStaticCell;
 
+# fn init(board: fm1_rticx::bsp::Board) {
 static SLOTS: ConstStaticCell<[TimerSlot; 32]> =
     ConstStaticCell::new([const { TimerSlot::EMPTY }; 32]);
-DeadlineClock::start_with_slots::<3>(board.timers.take_alarm().unwrap(), SLOTS.take());
+DeadlineClock::start_with_slots::<3>(board.timer2.into_alarm(), SLOTS.take());
+# }
 ```
 
 The queue scans the slot array with interrupts masked when finding the next

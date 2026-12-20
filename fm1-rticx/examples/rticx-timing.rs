@@ -66,7 +66,7 @@ mod app {
     fn init() -> (Shared, TaskInits) {
         static QUEUE: ConstStaticCell<ScanQueue<SCANS>> = ConstStaticCell::new(ScanQueue::new());
         let (send, recv) = QUEUE.take().split();
-        let mut board = Board::take().expect("CPU0 board");
+        let board = Board::take().expect("CPU0 board");
         let port = board.take_usb().expect("one USB device");
         let id = Identity {
             vendor_id: 0x1209,
@@ -118,7 +118,7 @@ mod app {
                 }
             }
         };
-        DeadlineClock::start::<3>(board.timers.take_alarm().expect("TIMER2 alarm"));
+        DeadlineClock::start::<3>(board.timer2.into_alarm());
         let timer = Clock::start(board.timers.with_panel_scan_rate());
         let delay = timer.clock();
         (

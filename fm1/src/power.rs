@@ -29,7 +29,7 @@ const CHIP_RESET: u8 = 1 << 4;
 static SYSTEM_RESET: AtomicU32 = AtomicU32::new(0);
 static P33_RESET: AtomicU32 = AtomicU32::new(u32::MAX);
 
-#[cfg(any(fm1, test))]
+#[cfg(any(fm1, test, kani))]
 pub(crate) fn snapshot_reset_cause() {
     SYSTEM_RESET.store(registers::read(0x100c0), Ordering::Relaxed);
     let flags = read_p33(0x12).map_or(u32::MAX, u32::from);
@@ -105,6 +105,22 @@ impl Drop for Power {
     fn drop(&mut self) {
         CLAIMED.store(false, Ordering::Release);
     }
+}
+
+/// Outcome of the P33 supply sequence at [board startup](Board::supply_setup).
+/// This records bridge transactions. Actual rail voltages remain unmeasured.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SupplySetup {
+    /// No setup was attempted on the host.
+    Unavailable,
+    /// All transactions completed on the indicated attempt.
+    Complete {
+        /// One on first success, up to three after retries.
+        attempts: u8,
+    },
+    /// All three attempts failed. This is the final bridge error.
+    /// Earlier writes may have taken effect. Board startup continues.
+    Failed(Error),
 }
 
 /// Three independent hardware indications, sampled in sequence.
@@ -225,6 +241,76 @@ fn read_p33(address: u8) -> Result<u8, Error> {
     transfer(READ, address, 0x5e)
 }
 
+#[cfg(any(fm1, test, kani))]
+pub(crate) fn setup_with_retries(mut setup: impl FnMut() -> Result<(), Error>) -> SupplySetup {
+    let mut attempts = 1u8;
+    loop {
+        match setup() {
+            Ok(()) => return SupplySetup::Complete { attempts },
+            Err(error) if attempts == 3 => return SupplySetup::Failed(error),
+            Err(_) => attempts = attempts.saturating_add(1),
+        }
+    }
+}
+
+// A timeout on the final byte can leave the new setting in effect. Always
+// allow time to settle before returning the result, including to a retry.
+#[cfg(any(fm1, test, kani))]
+fn change_and_settle(command: u8, address: u8, data: u8, cycles: u32) -> Result<(), Error> {
+    let result = transfer(command, address, data);
+    crate::time::wait_cycles(cycles);
+    result.map(|_| ())
+}
+
+/// Set the on-chip supplies up as the stock firmware does. The bootloader
+/// leaves the 1.3 V supply on its linear regulator and the core at lower
+/// voltages. The radio calibration then stops at a random step or reads flash
+/// wrong. On the FM-1 tested, the DC-DC converter alone prevented that and the
+/// higher voltages alone did not.
+///
+/// The order and values follow Felucca's `fm1_vdc14_raise`, `fm1_sysvdd_raise`
+/// and `fm1_power_stock`, which come from stock V15. Settings can survive a
+/// reset, so each step first checks or accepts that it's already done. Call
+/// again after an error.
+#[cfg(any(fm1, test, kani))]
+pub(crate) fn set_up_supplies() -> Result<(), Error> {
+    const LDO13: u8 = 1 << 2;
+    const DCDC13: u8 = 1 << 3;
+    const CYCLES_PER_US: u32 = crate::time::Timers::CRYSTAL_HZ / 1_000_000;
+
+    // VDC14 to 1.60 V, then SYSVDD, which is regulated from it, to 1.38 V.
+    // Both go up one level per 100 us.
+    for (address, highest) in [(0x06, 7), (0x09, 15)] {
+        for _ in 0..highest {
+            let value = read_p33(address)?;
+            if value & highest == highest {
+                break;
+            }
+            // The level occupies the low bits and is below its maximum, so
+            // the increment can't carry into the other fields.
+            change_and_settle(WRITE, address, value.wrapping_add(1), 100 * CYCLES_PER_US)?;
+        }
+    }
+
+    // Start the 1.3 V DC-DC converter beside the regulator, then stop the
+    // regulator. Allow 1 ms to settle after each step.
+    if read_p33(0x00)? & (LDO13 | DCDC13) != DCDC13 {
+        for (command, bits) in [(OR, LDO13), (OR, DCDC13), (AND, !LDO13)] {
+            change_and_settle(command, 0x00, bits, 1000 * CYCLES_PER_US)?;
+        }
+    }
+    transfer(WRITE, 0x01, 0x20)?;
+    transfer(WRITE, 0x07, 0xa5)?; // DC-DC bias, duty and oscillator
+    transfer(WRITE, 0x08, 0x96)?; // DC-DC current sense, comparator and ramp
+    let drive = read_p33(0x05)? & 0xc0;
+    transfer(WRITE, 0x05, drive | 4)?; // VDDIOM 3.2 V
+    transfer(OR, 0x00, 1 << 7)?; // 250 kHz RC oscillator
+    transfer(AND, 0x16, 0xc0)?;
+    transfer(OR, 0x02, 1 << 6)?; // VDDOK_DIS
+    transfer(WRITE, 0x74, 0xc0)?; // 1.2 V radio regulator on automatic
+    Ok(())
+}
+
 #[cfg(any(fm1, test))]
 pub(crate) fn request_chip_reset() -> Result<u8, Error> {
     transfer(OR, PR_PWR, CHIP_RESET)
@@ -237,17 +323,54 @@ fn transfer(command: u8, address: u8, data: u8) -> Result<u8, Error> {
     }
     let selected = (idle & !RTC) | SELECT;
     registers::write(CON, selected);
-    for byte in [command, address, data] {
+    let result = exchange(selected, [command, address, data]);
+    registers::write(CON, idle);
+    result
+}
+
+fn exchange(selected: u32, frame: [u8; 3]) -> Result<u8, Error> {
+    for byte in frame {
         registers::write(DAT, u32::from(byte));
         registers::write(CON, selected | START);
         // Read back the posted start before testing BUSY (Felucca's p33_xfer).
         let _ = registers::read(CON);
-        if !(0..1024).any(|_| registers::read(CON) & BUSY == 0) {
-            registers::write(CON, idle);
-            return Err(Error::Timeout);
-        }
+        wait_ready()?;
     }
-    let value = registers::read(DAT).to_le_bytes()[0];
-    registers::write(CON, idle);
-    Ok(value)
+    Ok(registers::read(DAT).to_le_bytes()[0])
+}
+
+fn wait_ready() -> Result<(), Error> {
+    (0..1024)
+        .any(|_| registers::read(CON) & BUSY == 0)
+        .then_some(())
+        .ok_or(Error::Timeout)
+}
+
+#[cfg(kani)]
+mod proofs;
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(4)]
+fn supply_retry_outcome() {
+    // Each attempt can complete, encounter a busy bridge, or time out.
+    // Only the attempt results are modeled. The host tests exercise P33.
+    let outcomes = kani::any::<[u8; 3]>().map(|code| match code {
+        0 => Ok(()),
+        1 => Err(Error::Busy),
+        _ => Err(Error::Timeout),
+    });
+    let mut calls = 0;
+    let actual = setup_with_retries(|| {
+        let outcome = outcomes[calls];
+        calls += 1;
+        outcome
+    });
+    let expected = match outcomes {
+        [Ok(()), _, _] => (1, SupplySetup::Complete { attempts: 1 }),
+        [_, Ok(()), _] => (2, SupplySetup::Complete { attempts: 2 }),
+        [_, _, Ok(())] => (3, SupplySetup::Complete { attempts: 3 }),
+        [_, _, Err(error)] => (3, SupplySetup::Failed(error)),
+    };
+    assert_eq!((calls, actual), expected);
 }
