@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Skip repeated DATA levels when shifting a panel column. A sweep now
+  takes 36 DATA writes instead of 176, with all 16 clocks per column.
 - Use `wl82-hal` GPIO pins for the panel selector, headphone switch,
   display, and codec. The board still sets idle levels and controls
   when each driver enables its outputs.
