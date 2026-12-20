@@ -70,6 +70,7 @@ missing_debug_implementations = "warn"
 missing_docs = "warn"
 trivial_casts = "warn"
 trivial_numeric_casts = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "warn"
 unused_qualifications = "warn"

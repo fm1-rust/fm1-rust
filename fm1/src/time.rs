@@ -153,13 +153,16 @@ pub(crate) fn install_tick_interrupt() {
     unsafe { fm1_set_icfg(0x300) };
 }
 
-/// Read the free-running TIMER4 crystal counter from any CPU0 task after board startup.
+/// Read the free-running TIMER4 crystal counter after board startup.
+/// CPU1 may also read CNT after CPU0 has signaled that initialization is complete.
+/// Neither core may reconfigure TIMER4 while the other is sampling it.
 /// The counter wraps every 2³² cycles (about 179 seconds). A host has no running counter.
+#[inline(always)] // Keep the CPU1 audio worker entirely in SRAM.
 #[must_use]
 pub fn cycles() -> u32 {
     #[cfg(any(fm1, test))]
     {
-        // TIMER4 runs continuously. Tasks and interrupt handlers share
+        // TIMER4 runs continuously. Both cores and interrupt handlers share
         // only read access to CNT after the owner starts it.
         crate::registers::read(wl82_pac::Timer4::ptr().addr().wrapping_add(4))
     }
