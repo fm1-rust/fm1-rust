@@ -73,12 +73,9 @@ impl Timer5 {
     /// Acknowledge TIMER5 and wake tasks on each 10 ms clock tick. A faster panel
     /// interrupt can therefore share TIMER5 with the normal async delay queue.
     pub fn on_interrupt(&mut self) {
-        let previous = self.0.ticks();
-        self.0.on_interrupt();
-        if self.0.ticks() == previous {
-            return;
+        if self.0.on_interrupt() {
+            QUEUE.service();
         }
-        QUEUE.service();
     }
 }
 

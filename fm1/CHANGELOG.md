@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- [BREAKING] `Timers::on_interrupt()` now returns whether the 100 Hz
+  tick advanced. Callers that only need to acknowledge TIMER5 can
+  discard the result with a semicolon. The BSP now uses the WL82
+  HAL for TIMER4 and TIMER5 configuration.
 - [BREAKING] Replace `board.timers.take_alarm().expect("TIMER2")` with
   `board.timer2.into_alarm()`. The independent handle moves once, even
   after moving `board.timers` into the panel clock. The alarm now lives
