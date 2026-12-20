@@ -751,22 +751,47 @@ fn selector_shifts_each_column_msb_first_and_latches_only_after_sixteen_clocks()
     write(PA + OUT, OTHER | (1 << 2));
     let mut matrix = panel::Play::init().into_matrix();
 
-    for (index, word) in [(0, 0xf7fe_u16), (1, 0xeffd), (10, 0xfbff)] {
-        let (_, writes) =
-            trace_gpio(|| matrix.select(panel::Column::new(index).expect("panel column")));
-        let trace: Vec<_> = writes
-            .into_iter()
-            .filter_map(|(addr, value)| (addr == PA + OUT).then_some(value))
-            .collect();
-        // The first write blanks the LEDs. All 50 selector writes must
-        // leave unrelated bits intact and PA2 low, even between edges.
-        assert_eq!(trace.len(), 51);
-        let mut last = OTHER;
-        for (step, bit) in trace[1..49].as_chunks::<3>().0.iter().zip((0..16).rev()) {
-            last = OTHER | if word & (1 << bit) != 0 { DATA } else { 0 };
-            assert_eq!(*step, [last, last | CLOCK, last]);
+    // The first two columns each have an extra active-low octave bit.
+    let words = [
+        0xf7fe_u16, 0xeffd, 0xfffb, 0xfff7, 0xffef, 0xffdf, 0xffbf, 0xff7f, 0xfeff, 0xfdff, 0xfbff,
+    ];
+    assert_eq!(words.len(), usize::from(panel::Column::COUNT));
+    for initial in [0, DATA] {
+        for (index, word) in (0..panel::Column::COUNT).zip(words) {
+            // Start with all LED drivers on and either retained DATA level.
+            // Both banks must blank before clocking. PA2 stays low throughout.
+            write(PA + OUT, OTHER | initial | (3 << 9));
+            write(PH + OUT, OTHER | (1 << 6) | (1 << 9));
+            let (_, writes) =
+                trace_gpio(|| matrix.select(panel::Column::new(index).expect("panel column")));
+            assert_eq!(
+                &writes[..2],
+                [(PA + OUT, OTHER | initial), (PH + OUT, OTHER)]
+            );
+
+            let mut edges = writes[2..].iter().copied();
+            let mut last = None;
+            for bit in (0..16).rev() {
+                let level = OTHER | if word & (1 << bit) != 0 { DATA } else { 0 };
+                if last != Some(level) {
+                    assert_eq!(edges.next(), Some((PA + OUT, level)));
+                    last = Some(level);
+                }
+                assert_eq!(edges.next(), Some((PA + OUT, level | CLOCK)));
+                assert_eq!(edges.next(), Some((PA + OUT, level)));
+            }
+            let level = last.expect("sixteen bits");
+            assert_eq!(edges.next(), Some((PA + OUT, level | LATCH)));
+            assert_eq!(edges.next(), Some((PA + OUT, level)));
+            assert_eq!(edges.next(), None);
+            let data_writes = match index {
+                0 => 4,
+                1 => 5,
+                _ => 3,
+            };
+            assert_eq!(writes.len(), 2 + data_writes + 32 + 2);
+            CHIP.with_borrow(|chip| assert_eq!(chip.latched.last(), Some(&word)));
         }
-        assert_eq!(&trace[49..], [last | LATCH, last]);
     }
 }
 
