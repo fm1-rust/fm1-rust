@@ -28,6 +28,18 @@ fn app(board: fm1::Board) -> ! {
         let _ = black_box(rx.try_read(&mut bytes));
         black_box(bytes);
     }
+    #[cfg(feature = "audio")]
+    if let Ok(mut stream) = board.audio.into_stream_with_frames::<128>() {
+        // Keep two observations so the optimizer must retain interval
+        // estimation as well as the first refill and stream shutdown.
+        static SILENCE: fm1::audio::Block<128> = [[0; 2]; 128];
+        for _ in 0..2 {
+            black_box(stream.try_write_with_interval(|interval| {
+                black_box(interval);
+                &SILENCE
+            }));
+        }
+    }
     let _display = black_box(board.display.init());
     loop {
         spin_loop();

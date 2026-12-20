@@ -179,7 +179,11 @@ impl Board {
         Self {
             supply_setup,
             #[cfg(feature = "audio")]
-            audio: audio::AudioPort(pc.audio),
+            audio: audio::AudioPort::new(
+                pc.audio,
+                #[cfg(fm1)]
+                peripherals.alnk0,
+            ),
             #[cfg(feature = "bluetooth")]
             bluetooth: bluetooth::BluetoothPort {
                 core: Token::new(),

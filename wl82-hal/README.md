@@ -80,6 +80,28 @@ a wrapping 16-bit byte count. DMA can continue while the CPU reads.
 The [FM-1 driver](../fm1/src/trs_midi.rs) stages a copy and checks the
 backlog again before publishing it to the caller.
 
+## ALNK0 stereo transmit
+
+On the FM-1 use `board.audio.into_stream_with_frames::<128>()`. Each
+half holds 128 stereo frames, or 256 aligned 32-bit words. The
+[audio driver](../fm1/src/audio.rs) checks the PLL and RUN, fills both
+halves with silence, and sequences the codec pins and settling delays.
+It keeps the entire allocation reserved until reset.
+
+For another board, pass an owned PAC handle to [`alnk::Alnk0::new`].
+The unsafe [`alnk::Alnk0::into_tx`] operation programs channel 3 for
+24-bit stereo output. Supply the address of two contiguous halves,
+the word count for **one** half, a handler for the [`alnk::Setup`]
+steps, and the CPU's CSYNC barrier. Call [`alnk::Tx::request_stop`]
+on shutdown. A stop request alone cannot establish that the final
+read has completed.
+
+[`alnk::Tx::take_boundary`] acknowledges all observed channels and
+reports only channel 3. It takes a timestamp immediately before
+sampling the active half. Check [`alnk::Tx::advanced`] before and after
+copying. A new pending flag can reveal a full turn even if the active
+half looks unchanged. The snapshot grants no borrow of the other half.
+
 ## TIMER2
 
 On the FM-1, let the BSP claim the peripherals. Move
@@ -161,6 +183,7 @@ cargo kani -p wl82-hal --lib --output-format terse
 cargo kani -p fm1 --lib -Z stubbing --harness time::proofs::
 cargo kani -p fm1 --lib -Z stubbing --harness spi1_ --harness dma_poll_order
 cargo kani -p fm1 --lib -Z stubbing --harness uart_
+cargo kani -p fm1 --lib --features audio -Z stubbing --harness alnk0_
 ```
 
 Kani checks the TIMER2 arm and cancellation sequence for every 32-bit
@@ -171,6 +194,8 @@ every other bit with one masked read and write. The SPI1 checks cover
 interrupt masking, address and count order, and DMA lengths up to the
 FM-1 strip size. The BSP proofs check the panel divider, clock rollover,
 interrupt routing, display startup, and strip reuse. UART1 checks cover
-the receive handshake, count wrap, and a preempted ring copy.
+the receive handshake, count wrap, and a preempted ring copy. ALNK0
+checks cover pending flags, half selection, refill deadlines, and
+coalesced events across TIMER4 rollover.
 These checks use a host register model. Test interrupt delivery and
 latency with the [timing example](../fm1-rticx/examples/rticx-timing.rs).

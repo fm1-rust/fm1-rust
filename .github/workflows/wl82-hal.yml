@@ -38,7 +38,7 @@ jobs:
       - run: cargo +stable doc --locked -p wl82-hal --no-deps
 
   kani:
-    name: Kani - GPIO, SPI1, UART1, and crystal timers
+    name: Kani - ALNK0, GPIO, SPI1, UART1, and crystal timers
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

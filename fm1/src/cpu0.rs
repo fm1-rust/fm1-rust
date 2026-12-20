@@ -72,7 +72,7 @@ impl Peripheral for wl82_hal::spi::Interrupt {}
 #[cfg(feature = "bluetooth")]
 impl<C: crate::bluetooth::Handler> Peripheral for crate::bluetooth::Foreground<C> {}
 #[cfg(feature = "audio")]
-impl<const N: usize> Peripheral for crate::audio::Stream<'_, N> {}
+impl<const N: usize> Peripheral for crate::audio::Stream<N> {}
 
 impl<T: Peripheral> From<T> for Cpu0<T> {
     fn from(value: T) -> Self {

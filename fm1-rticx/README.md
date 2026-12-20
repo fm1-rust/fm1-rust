@@ -409,7 +409,7 @@ memory. This path uses the levels supplied by the instrument. Use
 ```rust
 use fm1_audio::{mix, OutputBlock, Refill, Stream, OUTPUT_FRAMES};
 
-fn submit(stream: &mut Stream<'_, OUTPUT_FRAMES>, completed: &mut OutputBlock,
+fn submit(stream: &mut Stream<OUTPUT_FRAMES>, completed: &mut OutputBlock,
           local: &[i16], gains: [mix::Gain; 2]) -> Refill {
     stream.try_write_with(|| {
         mix::mono_i16(completed, local, gains);

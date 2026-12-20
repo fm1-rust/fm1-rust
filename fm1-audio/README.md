@@ -11,8 +11,10 @@ Extended audio functionality for the M-VAVE FM-1.
 
 `fm1-audio` re-exports the BSP's `fm1::audio` API and adds a 128-frame stereo
 output with a software mixer for the M-VAVE FM-1. It runs without an allocator.
-`fm1_audio::Stream` and `fm1::audio::Stream` are the same type. The BSP's
-`AudioPort::start` and `into_stream` use 256 frames by default.
+`fm1_audio::Stream` and `fm1::audio::Stream` are the same type.
+`Output::start(board.audio)` consumes the port. For direct access to the
+BSP stream, `board.audio.into_stream()` uses 256 frames per half, and
+`board.audio.into_stream_with_frames::<128>()` returns a `Stream<128>`.
 
 The board sends stereo I²S to a DAC identified by Felucca's author as a CS4344.
 Plugging in headphones mutes the built-in speaker. `board.headphones.is_inserted()`
@@ -31,7 +33,8 @@ The BSP reserves the last eighth of the service period for the DMA copy.
 Render into the cleared block, adding sources in signed Q23 units. The
 output applies a linear MASTER ramp and clips the mix once to the DAC range.
 After `Refill::Written`, `Output::block` exposes that same mix for a meter,
-oscilloscope or recording. A late render can cause the DAC to repeat old audio.
+oscilloscope, or recording. A late render can cause the DAC to repeat old
+audio. If the deadline passes during the copy, the update can be partial.
 
 For a sequencer that prepares numbered blocks, use `Output::render_with_interval`.
 After the first timed refill, `RefillInterval::Elapsed(n)` includes the current

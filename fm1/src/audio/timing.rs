@@ -1,3 +1,7 @@
+//! Estimate ALNK0 half-buffer releases between two samples of the active
+//! half. TIMER4 bounds the elapsed time and the half bit gives the parity
+//! of the count. The two sample windows must span less than one timer turn.
+
 use super::RefillInterval;
 use core::num::NonZeroU32;
 
@@ -19,7 +23,7 @@ impl Observation {
 
     #[allow(
         clippy::arithmetic_side_effects,
-        reason = "A DMA half is at least 544 ticks. Dividing leaves headroom for the parity adjustment."
+        reason = "Every supported DMA half lasts at least 544 ticks."
     )]
     #[inline]
     pub(super) fn interval_since(self, prev: Self, period: u32) -> RefillInterval {
@@ -33,14 +37,84 @@ impl Observation {
         // clock quantization, and a full sample window for interrupt preemption.
         let lower = (shortest.saturating_sub(1) / period).max(1);
         let upper = longest.saturating_add(1).div_ceil(period);
+        Self::classify(lower, upper, self.active != prev.active)
+    }
+
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Dividing the time by at least 544 leaves room to add three to the lower bound."
+    )]
+    #[inline]
+    fn classify(lower: u32, upper: u32, changed: bool) -> RefillInterval {
         // Each boundary toggles the active half. All candidates with matching
         // parity are two apart. Return a count only when exactly one fits.
-        let parity = u32::from(self.active != prev.active);
+        let parity = u32::from(changed);
         let first = lower + ((lower & 1) ^ parity);
         if first > upper || first + 2 <= upper {
             return RefillInterval::Uncertain;
         }
-        RefillInterval::Elapsed(NonZeroU32::new(first).expect("lower bound is positive"))
+        NonZeroU32::new(first).map_or(RefillInterval::Uncertain, RefillInterval::Elapsed)
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    use crate::audio::{BLOCK_FRAMES, FRAME_RATE};
+
+    #[kani::proof]
+    fn alnk0_refill_interval() {
+        // Each observation brackets a read of the active half with two
+        // TIMER4 samples. Leave their order and wraparound unconstrained.
+        let observation =
+            || Observation::new(kani::any(), kani::any(), u16::from(kani::any::<bool>()));
+        let prev = observation();
+        let next = observation();
+        // Cover 1..=256 without an assumption on a wide symbolic multiplier.
+        const { assert!(BLOCK_FRAMES == 256) };
+        let frames = u32::from(kani::any::<u8>()) + 1;
+        let period = frames * FRAME_RATE.1;
+        let result = next.interval_since(prev, period);
+
+        let shortest = next.before.wrapping_sub(prev.after);
+        let longest = next.after.wrapping_sub(prev.before);
+        if longest < shortest {
+            assert!(result == RefillInterval::Uncertain);
+        }
+        if let RefillInterval::Elapsed(count) = result {
+            assert!((count.get() % 2 == 1) == (prev.active != next.active));
+            kani::cover!(next.after < prev.before && count.get() > 1);
+        }
+    }
+
+    #[kani::proof]
+    fn alnk0_unique_count() {
+        // Check the decision independently of division. Even a one-frame
+        // half takes 544 ticks, so these ranges include every possible
+        // quantized time window, including windows with no positive count.
+        let lo: u32 = kani::any();
+        let hi: u32 = kani::any();
+        let changed: bool = kani::any();
+        let max = u32::MAX.div_ceil(FRAME_RATE.1);
+        kani::assume((1..=max).contains(&lo) && hi <= max);
+        let fits = |n: u32| lo <= n && n <= hi && (n % 2 == 1) == changed;
+        let candidate: u32 = kani::any();
+        match Observation::classify(lo, hi, changed) {
+            RefillInterval::Elapsed(count) => {
+                // Every admissible candidate must agree with the estimate.
+                assert!(fits(count.get()));
+                assert!(!fits(candidate) || candidate == count.get());
+            }
+            RefillInterval::Uncertain => {
+                // If any count fits, at least one of its same-parity
+                // neighbors must fit as well. Otherwise it was unique.
+                kani::cover!(fits(candidate));
+                if fits(candidate) {
+                    assert!(fits(candidate.saturating_sub(2)) || fits(candidate + 2));
+                }
+            }
+            RefillInterval::First => unreachable!("a previous observation exists"),
+        }
     }
 }
 
