@@ -11,13 +11,13 @@ static STEP: AtomicU32 = AtomicU32::new(0);
 fn read(addr: usize) -> u32 {
     match (STEP.fetch_add(1, Relaxed), addr) {
         (0 | 5, 0x12e08) => STATUS.load(Relaxed),
-        (2 | 4, 0x12e00) => CONTROL.load(Relaxed),
+        (3 | 4, 0x12e00) => CONTROL.load(Relaxed),
         _ => unreachable!("unexpected ALNK0 read"),
     }
 }
 
 fn write(addr: usize, value: u32) {
-    assert_eq!(STEP.fetch_add(1, Relaxed), 3);
+    assert_eq!(STEP.fetch_add(1, Relaxed), 1);
     assert_eq!(addr, 0x12e08);
     assert_eq!(value, (STATUS.load(Relaxed) >> 4) & 15);
 }
@@ -29,7 +29,7 @@ fn alnk0_observe_and_recheck() {
     STATUS.store(status, Relaxed);
     CONTROL.store(control, Relaxed);
     let mut tx = Tx(Alnk0::simulated(read, write));
-    let event = tx.take_boundary(|| assert_eq!(STEP.fetch_add(1, Relaxed), 1));
+    let event = tx.take_boundary(|| assert_eq!(STEP.fetch_add(1, Relaxed), 2));
 
     // Ignore low ACK bits, acknowledge all observed pending flags,
     // and never deliver auxiliary channels as audio events.

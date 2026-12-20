@@ -231,9 +231,9 @@ impl Alnk0 {
 }
 
 impl Tx {
-    /// Sample the board timestamp immediately before observing the active
-    /// half. Acknowledge exactly the pending channels before returning so
-    /// a later release can latch during rendering. Only channel 3 produces
+    /// Acknowledge the observed pending channels, then sample the board
+    /// timestamp immediately before observing the active half. A release
+    /// during the timestamp callback stays pending. Only channel 3 produces
     /// a refill, even when other channels interrupt at the same time.
     #[must_use]
     pub fn take_boundary<T>(&mut self, timestamp: impl FnOnce() -> T) -> Option<(T, Boundary)> {
@@ -241,14 +241,19 @@ impl Tx {
         if pending == 0 {
             return None;
         }
+        // Clear the old latch before sampling the selector. An ACK after
+        // that read could erase a release during preemption. Two releases
+        // can even restore the sampled half and hide a full turn.
+        self.0.write(Write::Ack(pending));
         let before = timestamp();
         let active = self.0.control() >> 15;
-        self.0.write(Write::Ack(pending));
         (pending & CHANNEL != 0).then_some((before, Boundary { active }))
     }
 
     /// Check both the half selector and the sticky channel 3 flag.
     /// Two transitions can restore the selector while leaving the flag set.
+    /// Use the most recent boundary before another call acknowledges the
+    /// latch. A false result does not reserve either half for the CPU.
     #[must_use]
     #[inline(always)]
     pub fn advanced(&self, boundary: Boundary) -> bool {

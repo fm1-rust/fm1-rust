@@ -104,6 +104,21 @@ impl Backend {
 
 /// An exclusive line with no assigned digital role. Dropping a line
 /// leaves it reserved until reset. Pins stay on the core that split the bank.
+/// All pins keep the interrupt mask policy chosen when splitting the bank.
+///
+/// ```compile_fail,E0308
+/// use core::marker::PhantomData;
+/// use wl82_hal::gpio::{InterruptMask, Output};
+/// use wl82_pac::Pa;
+///
+/// struct Mask<T>(PhantomData<T>);
+/// impl<T> InterruptMask for Mask<T> {
+///     fn with(_: impl FnOnce()) { unreachable!() }
+/// }
+/// fn change(pin: Output<Pa, 0, Mask<fn(&())>>) -> Output<Pa, 0, Mask<fn(&'static ())>> {
+///     pin
+/// }
+/// ```
 ///
 /// ```compile_fail,E0277
 /// fn require_send<T: Send>() {}
@@ -121,7 +136,9 @@ impl Backend {
 #[derive(Debug)]
 pub struct Pin<B, const N: u8, M> {
     backend: Backend,
-    _local: PhantomData<(*mut (), B, M)>,
+    // The raw pointer keeps the pin CPU-local and makes M invariant.
+    // Subtyping must not switch the mask policy on a split pin.
+    _local: PhantomData<(*mut M, B, M)>,
 }
 
 impl<B, const N: u8, M> Pin<B, N, M> {

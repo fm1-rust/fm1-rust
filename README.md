@@ -74,6 +74,12 @@ It refreshes the workspace and standalone tools while keeping compatible
 third-party dependencies pinned. Use `./tools/update-lockfiles.sh --locked`
 to check for stale lockfiles without writing them.
 
+Run `./tools/check-dependencies.sh` with `cargo-deny` installed to check
+direct and transitive dependencies in every workspace. Use `wl82-pac`
+for register access and `heapless` for fixed-capacity collections. The
+[ban list](deny.toml) applies to optional features, build dependencies,
+development dependencies, and target-specific dependencies.
+
 The [USB OUT DMA investigation](docs/usb-dma/README.md) records the physical
 FM-1 measurements, the receiver's safety requirements and how to reproduce them.
 

@@ -1,0 +1,29 @@
+# Run ./tools/check-dependencies.sh to include the standalone tools.
+# Resolve optional features and leave targets unfiltered so a host check
+# covers firmware dependencies as well.
+[graph]
+all-features = true
+
+[bans]
+# This check enforces named bans. Independent users of heapless 0.8 and
+# 0.9, for example, do not need to upgrade in lockstep.
+multiple-versions = "allow"
+deny = [
+    # References to device memory can introduce extra reads. See AGENTS.md.
+    { crate = "vcell", reason = "Use raw volatile MMIO through wl82-pac without forming device references" },
+
+    # Keep one register interface. New registers go in the WL82 SVD.
+    { crate = "mmio", use-instead = "wl82-pac" },
+    { crate = "ral-registers", use-instead = "wl82-pac" },
+    { crate = "reg-map", use-instead = "wl82-pac" },
+    { crate = "register", use-instead = "wl82-pac" },
+    { crate = "tock-registers", use-instead = "wl82-pac" },
+    { crate = "volatile-register", use-instead = "wl82-pac" },
+
+    # Use heapless for inline vectors, strings, and deques.
+    { crate = "arraydeque", use-instead = "heapless" },
+    { crate = "arrayvec", use-instead = "heapless" },
+    { crate = "fixedvec", use-instead = "heapless" },
+    { crate = "staticvec", use-instead = "heapless" },
+    { crate = "tinyvec", use-instead = "heapless" },
+]
