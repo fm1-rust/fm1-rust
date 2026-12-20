@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Henri David. Adapted from Felucca's chip/fm1_cache_ram.h.
 //! Extra SRAM taken from the data cache.
 //!
 //! The AC791N caches flash in eight 4 KiB data ways and eight instruction
@@ -10,11 +12,14 @@
 //! application before taking more. Data in SRAM is not affected. Reads from
 //! this memory take as long as reads from SRAM.
 //!
-//! Only CPU0 may use this memory for now, and only an application that
-//! keeps CPU1 held. Nobody has tested the cache with CPU1 running after
-//! ways were taken, or access to this memory from CPU1 or by DMA.
+//! Use this memory on CPU0 only. Keep CPU1 held for the rest of the boot
+//! and keep DMA buffers in ordinary SRAM. The returned slice has the usual
+//! Rust slice type. Its type alone cannot enforce these hardware restrictions.
 //!
-//! The register sequence comes from [felucca-bsp][source].
+//! The register sequence comes from [felucca-bsp][source]. The [AC79 SDK][sdk]
+//! maps the freed ways as one read/write region for data and BSS.
+//!
+//! [sdk]: https://github.com/amitv87/fw-AC79_AIoT_SDK/blob/ffbb2a8d925682ba6880d643a83a63ee0691ec09/cpu/wl82/sdk_ld_sfc.c#L26-L41
 //!
 //! [source]: https://github.com/hugelton/felucca-bsp/blob/1469240242ff4bd7a5d8b0fe4ea910cb3c894daa/chip/fm1_cache_ram.h
 use crate::{Board, Token, registers};
@@ -26,6 +31,7 @@ const DCACHE_WAY: usize = 0x01ee_e00c;
 const ICACHE_WAY: usize = 0x01ee_e010;
 /// CPU1 is held in reset.
 const C1_HOLD: u32 = 1 << 1;
+const C1_RUN: u32 = 1 << 3;
 
 /// Bytes in one data-cache way.
 pub const WAY_SIZE: usize = 4096;
@@ -39,9 +45,9 @@ const WAY_WORDS: usize = WAY_SIZE / size_of::<u32>();
 pub enum Error {
     /// The number of ways is outside `1..=MAX_WAYS`.
     OutOfRange,
-    /// CPU1 is running. Take the memory before starting it.
+    /// CPU1 is live or its held state could not be confirmed.
     Cpu1Active,
-    /// The cache did not become idle within 10 ms.
+    /// The 10 ms deadline or the independent poll limit expired.
     Busy,
     /// The way registers did not keep the requested value.
     Rejected,
@@ -54,6 +60,11 @@ pub enum Error {
 }
 
 /// The data cache, before any of it has become memory.
+///
+/// ```compile_fail,E0277
+/// fn require_send<T: Send>() {}
+/// require_send::<fm1::cache_ram::CacheRamPort>();
+/// ```
 #[derive(Debug)]
 pub struct CacheRamPort(Token);
 
@@ -78,13 +89,14 @@ impl Drop for CacheRamPort {
 impl CacheRamPort {
     /// Turn `ways` data-cache ways into zeroed memory of [`WAY_SIZE`] bytes each.
     ///
-    /// Every word is tested first. On failure the whole cache is restored and
-    /// the port is released, so the application can continue without the memory.
-    /// If the way registers don't read back their original values, the port
-    /// stays claimed. CPU0 interrupts are masked while the cache is off.
+    /// Every word is tested first. If the test or mask readback fails, the
+    /// BSP tries to restore both original masks. A failed restore returns
+    /// [`Error::NotRestored`] and keeps the port claimed until reset.
+    /// CPU0 interrupts are masked while waiting for idle and switching ways.
     ///
-    /// Call this on CPU0 with CPU1 held, and don't start CPU1 afterwards. Keep
-    /// DMA buffers in ordinary SRAM.
+    /// Call during startup, before starting time-sensitive work. The idle
+    /// timeout excludes the subsequent tag clearing and memory test. Keep
+    /// CPU1 held until reset and keep DMA buffers in ordinary SRAM.
     ///
     /// # Errors
     /// See [`Error`].
@@ -97,19 +109,31 @@ impl CacheRamPort {
     /// # }
     /// ```
     pub fn into_words(self, ways: u8) -> Result<&'static mut [u32], Error> {
-        let result = prepare(ways);
-        if matches!(result, Ok(_) | Err(Error::NotRestored)) {
-            // Keep the claim until reset. The slice below is the only access,
-            // and a second attempt must not start from a partial cache.
-            core::mem::forget(self);
-        }
-        let words = result?;
-        // SAFETY: the ways no longer serve the cache, `prepare` zeroed
-        // these words, and the claim above cannot be taken a second time.
-        // The range lies outside the linked SRAM, so no object overlaps it.
+        let words = self.reserve(ways)?;
+        // SAFETY: We rely on the AC79 SDK memory map cited above. With all
+        // instruction ways retained and the low data ways removed from all
+        // three masks, their contiguous prefix is one ordinary RAM allocation
+        // at BASE, separate from the BSP's linked SRAM and DMA buffers.
+        // `prepare` verified the masks and zeroed 1..=7 aligned 4 KiB ways
+        // (at most 28 KiB, ending before 0x01f2_f000). The token prevents a
+        // second mapping or rollback until reset. CPU1 was confirmed held,
+        // and the only BSP launch paths require unsafe pre-Board startup
+        // with no warm restart. No BSP driver reuses these words.
         Ok(unsafe {
             core::slice::from_raw_parts_mut(core::ptr::with_exposed_provenance_mut(BASE), words)
         })
+    }
+
+    // Finish the claim before creating a reference. Host models exercise
+    // this transition without forming a slice at a physical address.
+    fn reserve(self, ways: u8) -> Result<usize, Error> {
+        let result = prepare(ways);
+        if matches!(result, Ok(_) | Err(Error::NotRestored)) {
+            // A mapped region or an unverified rollback rules out a new
+            // selection for the rest of this boot.
+            core::mem::forget(self);
+        }
+        result
     }
 }
 
@@ -118,7 +142,15 @@ fn prepare(ways: u8) -> Result<usize, Error> {
     if !(1..=MAX_WAYS).contains(&ways) {
         return Err(Error::OutOfRange);
     }
-    if registers::read(C1_CON) & C1_HOLD == 0 {
+    // Match cpu1_hold::try_hold. A contradictory controller sample cannot
+    // establish a hold, and even a held sample cannot override a live worker.
+    #[cfg(fm1)]
+    let reply = crate::cpu1_hold::LIVE_REPLY.load(Ordering::Acquire);
+    #[cfg(all(not(fm1), test))]
+    let reply = crate::test_board::with_chip(|chip| chip.cpu1_live_reply);
+    #[cfg(not(any(fm1, test)))]
+    let reply = 0;
+    if reply != 0 || registers::read(C1_CON) & (C1_HOLD | C1_RUN) != C1_HOLD {
         return Err(Error::Cpu1Active);
     }
 
@@ -170,7 +202,9 @@ fn test(words: usize) -> Result<(), usize> {
         for addr in addresses() {
             registers::write(addr, pattern(addr, flip));
         }
+        // Match Felucca's FM1_CR_SYNC between the full write and read passes.
         registers::csync();
+        registers::ssync();
         for addr in addresses() {
             if registers::read(addr) != pattern(addr, flip) {
                 return Err(addr);
@@ -207,5 +241,7 @@ fn select((dcache, icache): (u32, u32)) -> bool {
     true
 }
 
+#[cfg(kani)]
+mod proofs;
 #[cfg(test)]
 mod tests;

@@ -1154,6 +1154,9 @@ The green PLAY indicator uses the position measured by [Araminta][play-green].
 Piano expression uses Felucca’s row-drive and probe wiring and the strike curves
 from Charles Vestal’s [MPL-2.0 `fm1-base` touch library][touch-driver].
 
+The [cache RAM driver](src/cache_ram.rs) and its [SRAM routine](runtime/cache_ram.S)
+adapt Henri David's MPL-2.0 [Felucca cache RAM implementation](https://github.com/hugelton/felucca-bsp/blob/1469240242ff4bd7a5d8b0fe4ea910cb3c894daa/chip/fm1_cache_ram.h).
+
 The `usb-host` controller adapts the MPL-2.0
 [USB host in felucca-bsp](https://github.com/hugelton/felucca-bsp/blob/eb01a61b0a0fb0a356aadd34838ae6f215f1654b/chip/usb_host.c)
 by Adrien Tibi (Recursive Field Instruments) and Kerem Kilic (Ellic Studio),
