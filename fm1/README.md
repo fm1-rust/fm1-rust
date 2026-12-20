@@ -869,10 +869,19 @@ On an upgrade request, stop audio, finish pending storage operations, and
 lend the USB device and exclusive storage port to `FirmwareUpdate::install`.
 Keep an active CPU1 worker polling `storage::cpu1_checkpoint` between jobs.
 The session polls USB synchronously. Its idle callback can feed a watchdog.
-It checks the NOR part, stages the next package's loader at
-`0xe0000..0xe5000`, verifies the flash readback and waits for host confirmation
-before committing the reboot record. On failure the call returns an error
-to the application. On success the peer is held and USB detaches for reset.
+Before erasing NOR, the first stage checks the flash part, UFW directory,
+loader headers, and any boot area the writer could replace. It stages the
+loader at `0xe0000..0xe5000`, verifies the body and header in flash, and
+waits for host confirmation before writing the reboot record. On success
+it holds CPU1, detaches USB, copies the verified record to retained RAM,
+and resets into the package's loader.
+
+Each read gets up to three five-second attempts within a two-minute USB session.
+The installer keeps a 1 KiB package buffer and a 642-byte SysEx frame on
+the CPU0 stack. Budget additional space for the caller, driver calls, and
+idle callback. On failure after staging starts, cleanup tries to erase the
+record sector first. If that erase fails, it leaves the rest of the loader
+in place for recovery and reports the original error.
 
 With a clone of `hugelton/felucca-bsp` containing the pinned loader revision:
 
@@ -1135,8 +1144,9 @@ scanner][panel-driver], [ADC setup][adc-driver], [TRS MIDI receiver](src/trs_mid
 [USB controller][usb-controller], and [USB endpoint driver][usb-driver]. The `audio` feature
 enables the port of the [ALNK0 audio driver][audio-driver] by Leo Kuroshita
 (Hügelton Instruments) and Kerem Kilic (Ellic Studio).
-The `firmware-update` feature includes Felucca's MPL-2.0
-[update protocol](runtime/felucca/README.md).
+The `firmware-update` feature ports Felucca's [MPL-2.0 first-stage update
+protocol][update-driver] to [Rust](src/usb_midi/update/stage.rs). The Hub
+packager builds the second-stage loader from the same upstream revision.
 
 The panel matrix and headphone switch wiring follow the [Felucca board map][felucca].
 The physical control names follow [Charles Vestal’s panel map][panel-labels].
@@ -1215,6 +1225,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [audio-driver]: https://github.com/hugelton/felucca-bsp/blob/f869dfa8dc3c081f040407e370d303349e4444d5/boards/fm1/fm1_audio.h
 [usb-controller]: https://github.com/hugelton/felucca-bsp/blob/f869dfa8dc3c081f040407e370d303349e4444d5/chip/fm1_usb.h
 [usb-driver]: https://github.com/hugelton/felucca-bsp/blob/f869dfa8dc3c081f040407e370d303349e4444d5/chip/usb.c
+[update-driver]: https://github.com/hugelton/felucca-bsp/blob/1469240242ff4bd7a5d8b0fe4ea910cb3c894daa/chip/ota.c
 [panel-driver]: https://github.com/hugelton/felucca-bsp/blob/f869dfa8dc3c081f040407e370d303349e4444d5/boards/fm1/fm1_input.h
 [panel-labels]: https://github.com/charlesvestal/fm1-base/blob/7932dff6f1474cc8c3420e0df75eb75879e47319/device/panel.c
 [touch-driver]: https://github.com/charlesvestal/fm1-base/blob/7932dff6f1474cc8c3420e0df75eb75879e47319/lib/touch.c

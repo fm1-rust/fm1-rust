@@ -25,7 +25,8 @@ SECTIONS {
      the archive even when only a dependency enabled cpu1-probe. */
   __fm1_image_entry = DEFINED(fm1_cpu1_probe_reset) ? ADDR(.entry) : _start;
   .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > flash
-  .fm1_product_id : { KEEP(*(.fm1_product_id)) } > flash
+  /* Only a linked installer references the Firmware Hub package marker. */
+  .fm1_product_id : { *(.fm1_product_id) } > flash
   /* Give the radio its own output so application input order cannot put
      .fm1_stage or .fm1_stage.* ahead of it or count it in SIZEOF(.fm1_stage). */
   .fm1_radio (NOLOAD) : ALIGN(32) { *(.fm1_radio) } > ram

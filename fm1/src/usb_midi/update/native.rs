@@ -1,16 +1,21 @@
-//! Synchronous transport hooks for Felucca's first stage. Only the CPU0 USB
-//! task enters these hooks; none of the pointers cross an interrupt or a poll.
-use super::{MidiDevice, OtaFrame, PacketBuffer, SysExPackets, ota_payload};
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+//! Synchronous M-UPGRADE reads on the USB session that requested the install.
+
+#![forbid(unsafe_code)]
+
+use super::{MidiDevice, OtaFrame, PacketBuffer, SysExPackets, ota_payload, stage::Host, wire};
 use crate::time::{Timers, cycles};
-use core::ffi::c_void;
+use core::ops::Range;
 
 pub(super) struct Link<'a> {
     usb: &'a mut MidiDevice,
     session: Option<u32>,
     idle: &'a mut dyn FnMut(),
+    start: u32,
     frame: OtaFrame,
     batch: PacketBuffer,
-    pending: core::ops::Range<usize>,
+    pending: Range<usize>,
 }
 
 impl<'a> Link<'a> {
@@ -19,80 +24,72 @@ impl<'a> Link<'a> {
             session: usb.session(),
             usb,
             idle,
+            start: cycles(),
             frame: OtaFrame::new(),
             batch: PacketBuffer::default(),
             pending: 0..0,
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self) -> Result<(), ()> {
         self.usb.poll();
         (self.idle)();
+        // TIMER4 wraps after about 179 seconds. Measure elapsed cycles
+        // from the original start, including retries and identity replies.
+        if self.usb.session() != self.session
+            || cycles().wrapping_sub(self.start) >= 120 * Timers::CRYSTAL_HZ
+        {
+            return Err(());
+        }
+        Ok(())
     }
 
-    fn receive(&mut self, out: &mut [u8]) -> usize {
-        if self.usb.session() != self.session {
-            return 0;
+    fn send(&mut self, frame: &[u8]) -> Result<(), ()> {
+        let mut pending = SysExPackets::new(frame).ok_or(())?;
+        let mut buf = PacketBuffer::default();
+        let start = cycles();
+        while pending.len() != 0 {
+            self.poll()?;
+            if cycles().wrapping_sub(start) >= Timers::CRYSTAL_HZ {
+                return Err(());
+            }
+            pending.send_with(&mut buf, |packets| self.usb.send(packets));
         }
+        Ok(())
+    }
+
+    fn receive(&mut self, address: u32, dst: &mut [u8]) -> Option<wire::Reply> {
         if self.pending.is_empty() {
             self.pending = 0..self.usb.receive(&mut self.batch).len();
         }
+        // A query and the beginning of a read reply can share a USB batch.
+        // Leave its suffix pending while we send the identity.
         for i in self.pending.by_ref() {
-            if let Some(frame) = ota_payload(&mut self.frame, self.batch[i]) {
-                out[..frame.len()].copy_from_slice(frame);
-                return frame.len();
+            if let Some(payload) = ota_payload(&mut self.frame, self.batch[i])
+                && let Some(reply) = wire::decode(payload, address, dst)
+            {
+                return Some(reply);
             }
         }
-        0
+        None
     }
 }
 
-unsafe extern "C" {
-    pub(super) fn fm1_update_session(link: *mut c_void) -> i32;
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn fm1_update_rx(ctx: *mut Link<'_>, out: *mut u8, n: u32) -> u32 {
-    // SAFETY: ota_frame_get supplies its entire 640-byte C array and the
-    // synchronous Rust caller's sole live context. Neither is retained.
-    let (link, out) = unsafe { (&mut *ctx, core::slice::from_raw_parts_mut(out, n as usize)) };
-    u32::try_from(link.receive(out)).expect("640-byte receive buffer")
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn fm1_update_tx(ctx: *mut Link<'_>, p: *const u8, n: u32) -> i32 {
-    // SAFETY: ota_send_msg supplies its initialized wire prefix and the
-    // synchronous Rust caller's sole live context.
-    let (link, wire) = unsafe { (&mut *ctx, core::slice::from_raw_parts(p, n as usize)) };
-    if wire.len() > 48 {
-        return -1;
-    }
-    let Some(mut pending) = SysExPackets::new(wire) else {
-        return -1;
-    };
-    let mut buf = PacketBuffer::default();
-    let start = cycles();
-    while pending.len() != 0 {
-        link.poll();
-        if link.usb.session() != link.session || cycles().wrapping_sub(start) >= Timers::CRYSTAL_HZ
-        {
-            return -1;
+impl Host for Link<'_> {
+    fn read(&mut self, address: u32, dst: &mut [u8]) -> Result<(), ()> {
+        let request = wire::request(address, u16::try_from(dst.len()).map_err(|_| ())?);
+        for _ in 0..3 {
+            self.send(&request)?;
+            let start = cycles();
+            while cycles().wrapping_sub(start) < 5 * Timers::CRYSTAL_HZ {
+                self.poll()?;
+                match self.receive(address, dst) {
+                    Some(wire::Reply::Data) => return Ok(()),
+                    Some(wire::Reply::Identity) => self.send(&wire::IDENTITY)?,
+                    None => (),
+                }
+            }
         }
-        pending.send_with(&mut buf, |packets| link.usb.send(packets));
+        Err(())
     }
-    0
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn fm1_update_poll(ctx: *mut Link<'_>) {
-    // SAFETY: valid exclusively for the active call to fm1_update_session.
-    unsafe { (*ctx).poll() };
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn fm1_update_detach() {
-    super::super::controller::detach();
-    super::super::controller::sync_tx();
-    crate::time::wait_cycles(Timers::CRYSTAL_HZ / 100 * 3);
-    crate::prepare_reset();
 }

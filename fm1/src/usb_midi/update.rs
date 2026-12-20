@@ -1,5 +1,13 @@
 //! Firmware Hub identity discovery and M-UPGRADE loader handoff on USB cable zero.
 
+#[cfg(fm1)]
+mod flash;
+#[cfg(fm1)]
+mod native;
+#[cfg(any(fm1, test))]
+mod stage;
+mod wire;
+
 use super::{EventPacket, MidiDevice, PacketBuffer, SysEx, SysExPackets};
 use crate::storage::StoragePort;
 use core::convert::Infallible;
@@ -9,26 +17,8 @@ const QUERY: &[u8] = &[0xf0, 0, 0x32, 0x45, 0, 0, 0, 0x40, 0x7f, 0xf7];
 const FULL: &[u8] = &[0xf0, 0, 0x32, 0x45, 8, 0, 0, 0x40, 0, 0x7e, 1, 0xf7];
 const START: &[u8] = &[0xf0, 0x22, 0x24, 0x35, 0x7f, 0xf7];
 
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "A 34-byte message occupies exactly 39 seven-bit groups."
-)]
 fn identity(out: &mut PacketBuffer) -> &[EventPacket] {
-    let mut message = [0u8; 34];
-    message[..6].copy_from_slice(&[0, 0x59, 0x11, 27, 0, 0]);
-    message[6..][..ID.len()].copy_from_slice(ID.as_bytes());
-    message[33] = !ID.bytes().fold(0u8, u8::wrapping_add);
-    // 34 bytes, split little-endian into 39 seven-bit groups.
-    let mut wire = [0; 41];
-    wire[0] = 0xf0;
-    wire[40] = 0xf7;
-    for (i, b) in message.into_iter().enumerate() {
-        let bit = i * 8;
-        let value = u16::from(b) << (bit % 7);
-        wire[1 + bit / 7] |= value.to_le_bytes()[0] & 127;
-        wire[2 + bit / 7] |= (value >> 7).to_le_bytes()[0];
-    }
-    let packets = SysExPackets::new(&wire).expect("seven-bit identity frame");
+    let packets = SysExPackets::new(&wire::IDENTITY).expect("seven-bit identity frame");
     let count = packets.len();
     for (slot, packet) in out.iter_mut().zip(packets) {
         *slot = packet;
@@ -92,22 +82,27 @@ impl FirmwareUpdate {
     /// Stage the host package's update loader and reboot. A failure returns
     /// the Felucca stage-one error code. -15 means the NOR probe failed and
     /// -16 means the original USB session is gone or never requested an update.
-    /// The idle callback can feed the application's watchdog.
+    /// -17 means CPU1 did not acknowledge the final hold. The idle callback
+    /// can feed the application's watchdog.
     ///
     /// # Safety
     /// Authorize the attached host to install executable firmware. Stop audio
     /// and other XIP-dependent DMA before calling. Uphold the system-wide
     /// exclusion and SRAM initialization contract of [`StoragePort::open`],
-    /// reserve physical 0xe0000..0xe5000 for staging and allow the BSP to use
+    /// reserve physical 0xe0000..0xe5000 for staging, and allow the BSP to use
     /// the loader mailbox at reset. A live CPU1 must poll the storage checkpoint.
+    /// Keep CPU1 control and debug registers exclusive to the BSP on CPU0,
+    /// and leave worker storage reserved through reset.
     /// Idle code must preserve these conditions and may not reenter USB or NOR.
     ///
     /// # Errors
-    /// Returns on disconnect, an invalid package, a flash error or a timeout.
+    /// Returns on disconnect, an invalid package, a flash error, or a timeout.
+    // Keep the receive frame and UFW scratch off the caller's normal path.
+    #[inline(never)]
     pub unsafe fn install(
         &mut self,
         usb: &mut MidiDevice,
-        _flash: &mut StoragePort,
+        flash: &mut StoragePort,
         mut idle: impl FnMut(),
     ) -> Result<Infallible, i32> {
         if !core::mem::take(&mut self.start)
@@ -118,23 +113,30 @@ impl FirmwareUpdate {
         }
         #[cfg(fm1)]
         {
-            let mut link = native::Link::new(usb, &mut idle);
-            // SAFETY: the exclusive flash and USB borrows serialize the native
-            // session. Its callbacks borrow link only until this call returns.
-            Err(unsafe { native::fm1_update_session((&raw mut link).cast()) })
+            // Keep the exact, unterminated release ID in the ELF only when
+            // this installer is linked and the build supplied an explicit ID.
+            #[cfg(fm1_package_id)]
+            {
+                // SAFETY: fm1.ld places this read-only marker in flash.
+                #[unsafe(link_section = ".fm1_product_id")]
+                static PRODUCT: [u8; ID.len()] =
+                    *ID.as_bytes().first_chunk().expect("exact ID size");
+                core::hint::black_box(&PRODUCT);
+            }
+            // SAFETY: The caller establishes the SRAM, DMA, CPU1, and
+            // reset conditions for the duration of both exclusive borrows.
+            let mut staging = unsafe { flash::Flash::probe(flash)? };
+            stage::install(&mut native::Link::new(usb, &mut idle), &mut staging)
         }
         #[cfg(not(fm1))]
         {
-            let _ = &mut idle;
+            let _ = (flash, &mut idle);
             Err(-15)
         }
     }
 }
 
-#[cfg(fm1)]
-mod native;
-
-// Felucca's ota_frame_get accepts 640 bytes between F0 and F7.
+// M-UPGRADE permits 640 bytes between the two SysEx delimiters.
 #[cfg(any(fm1, test))]
 type OtaFrame = SysEx<{ 640 + 2 }>;
 
