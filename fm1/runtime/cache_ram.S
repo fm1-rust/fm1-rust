@@ -4,7 +4,8 @@
 
 /* uint32_t fm1_cache_select(uint32_t dcache, uint32_t icache)
  * Select the ways which stay caches and invalidate every line. CPU0 only, with
- * CPU1 held. Returns 0 and changes nothing if the cache isn't idle within 10 ms.
+ * CPU1 held. Return 0 without touching the cache or tags on a 10 ms timeout
+ * or if the poll limit is reached first.
  *
  * No code or data in flash is reachable while the cache is off. This routine
  * runs from SRAM with interrupts masked and calls nothing. */
@@ -12,6 +13,7 @@
 	.equ CACHE_IDLE, 1 << 14
 	.equ TICKS, 0x10804		/* TIMER4, 24 MHz */
 	.equ TIMEOUT, 10 * 24000
+	.equ MAX_POLLS, 1000000		/* independent of TIMER4 */
 
 /* Zero the words from start up to end. r1 holds zero. */
 	.macro clear_tags start, end
@@ -27,7 +29,7 @@
 	.globl fm1_cache_select
 	.type fm1_cache_select,@function
 fm1_cache_select:
-	[--sp] = {r7-r4}
+	[--sp] = {r8-r4}
 	r2 = icfg
 	cli
 	csync
@@ -35,12 +37,15 @@ fm1_cache_select:
 	r5 = TICKS
 	r6 = [r5+0]
 	r7 = TIMEOUT + 1
+	r8 = MAX_POLLS
 .Lidle:
 	r4 = [r3+0]
 	if ((r4 & CACHE_IDLE) != 0) goto .Lselect
 	r4 = [r5+0]
 	r4 = r4 - r6
-	if (r4 < r7) goto .Lidle
+	if (r4 >= r7) goto .Ltimeout
+	if (--r8 != 0) goto .Lidle
+.Ltimeout:
 	icfg = r2
 	csync
 	r0 = 0
@@ -64,6 +69,6 @@ fm1_cache_select:
 	csync
 	r0 = 1
 .Ldone:
-	{r7-r4} = [sp++]
+	{r8-r4} = [sp++]
 	rts
 	.size fm1_cache_select, . - fm1_cache_select

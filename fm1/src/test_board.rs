@@ -38,6 +38,8 @@ pub(crate) struct Chip {
     gpio_trace: Option<Vec<(usize, u32)>>,
     latched: Vec<u16>,
     last_key_sample: Option<(u16, u32)>,
+    /// Nonzero until a managed CPU1 worker is confirmed stopped.
+    pub(crate) cpu1_live_reply: u32,
     /// Writes to the cache-way registers that still take effect.
     pub(crate) cache_way_writes: Option<u32>,
     /// A data-cache word with bits that always read as zero.
@@ -143,7 +145,7 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             value &= !(1 << 17);
         }
 
-        if (0x1ee_e00c..=0x1ee_e010).contains(&addr)
+        if matches!(addr, 0x01ee_e00c | 0x01ee_e010)
             && let Some(left) = &mut chip.cache_way_writes
         {
             if *left == 0 {
