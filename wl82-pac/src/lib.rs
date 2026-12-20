@@ -29,6 +29,33 @@
 //! let second_radio = p.baseband;
 //! ```
 //!
+//! A register view borrows the handle. References point to address
+//! descriptors in ordinary Rust memory. Reads and writes use volatile
+//! operations on raw pointers. Synchronization belongs to the driver.
+//!
+//! ```compile_fail,E0505
+//! fn give_away(timer: wl82_pac::Timer2) {
+//!     let count = timer.cnt();
+//!     drop(timer);
+//!     let _ = count.read();
+//! }
+//! ```
+//!
+//! A peripheral can move to a new owner, but threads cannot share it.
+//!
+//! ```compile_fail,E0277
+//! fn require_sync<T: Sync>() {}
+//! require_sync::<wl82_pac::Timer2>();
+//! ```
+//!
+//! The SVD leaves unknown reset values unspecified.
+//!
+//! ```compile_fail,E0599
+//! fn reset(timer: &wl82_pac::Timer2) {
+//!     timer.con().reset();
+//! }
+//! ```
+//!
 //! Access follows the operations observed in the FM-1 driver. For example,
 //! acknowledgements are written directly, without reading the register.
 //!

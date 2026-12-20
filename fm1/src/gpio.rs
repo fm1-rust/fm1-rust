@@ -5,7 +5,7 @@
 use crate::{Token, registers::*};
 use core::{convert::Infallible, marker::PhantomData};
 use embedded_hal::digital::{ErrorType, OutputPin, PinState};
-use wl82_pac::{Pa, Pc, Periph, pa::RegisterBlock};
+use wl82_pac::{Pa, Pc, Periph, PeripheralSpec, pa::RegisterBlock};
 
 // The bank and bit are part of the type. Only the board wiring below can
 // construct a pin. The token keeps access on CPU0 after splitting the PAC.
@@ -32,19 +32,19 @@ impl<Bank, const BIT: u8> ErrorType for Output<Bank, BIT> {
 
 // All WL82 GPIO banks use PA's register layout. A pin owns one bit,
 // but the whole OUT word must stay protected against interrupt updates.
-impl<const BASE: usize, const BIT: u8> OutputPin for Output<Periph<RegisterBlock, BASE>, BIT> {
+impl<P: PeripheralSpec<RB = RegisterBlock>, const BIT: u8> OutputPin for Output<Periph<P>, BIT> {
     fn set_low(&mut self) -> Result<(), Infallible> {
-        clear(BASE.wrapping_add(OUT), Self::MASK);
+        clear(P::ADDRESS.wrapping_add(OUT), Self::MASK);
         Ok(())
     }
 
     fn set_high(&mut self) -> Result<(), Infallible> {
-        set(BASE.wrapping_add(OUT), Self::MASK);
+        set(P::ADDRESS.wrapping_add(OUT), Self::MASK);
         Ok(())
     }
 
     fn set_state(&mut self, state: PinState) -> Result<(), Infallible> {
-        level(BASE.wrapping_add(OUT), Self::MASK, state.into());
+        level(P::ADDRESS.wrapping_add(OUT), Self::MASK, state.into());
         Ok(())
     }
 }

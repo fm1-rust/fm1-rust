@@ -16,6 +16,7 @@ members = [
     "wl82-hal",
     "wl82-pac",
 ]
+
 # Keep the default firmware workspace build independent of the host MIDI stack.
 default-members = [
     "fm1",

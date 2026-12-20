@@ -7,6 +7,7 @@ pub use wl82_hal::timer::{Alarm, Timer2};
 use crate::{Token, panel::Controls, registers::write};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use embedded_hal::delay::DelayNs;
+use wl82_pac::{Periph, PeripheralSpec, timer0::RegisterBlock};
 
 const ICFG_WORDS: usize = 0x01ee_f100;
 const SOURCE: usize = wl82_pac::Interrupt::TIMER5 as usize;
@@ -63,7 +64,10 @@ impl<P> Timer<P> {
     }
 }
 
-impl<const BASE: usize> Timer<wl82_pac::Periph<wl82_pac::timer0::RegisterBlock, BASE>> {
+impl<P: PeripheralSpec<RB = RegisterBlock>> Timer<Periph<P>>
+where
+    Periph<P>: core::ops::Deref<Target = RegisterBlock>,
+{
     fn control(&mut self, value: u32) {
         #[cfg(fm1)]
         // SAFETY: The driver writes a complete control word to its own
@@ -72,7 +76,7 @@ impl<const BASE: usize> Timer<wl82_pac::Periph<wl82_pac::timer0::RegisterBlock, 
             self.raw.con().write_with_zero(|w| w.bits(value));
         }
         #[cfg(not(fm1))]
-        write(BASE, value);
+        write(P::ADDRESS, value);
     }
 
     fn clear_count(&mut self) {
@@ -82,7 +86,7 @@ impl<const BASE: usize> Timer<wl82_pac::Periph<wl82_pac::timer0::RegisterBlock, 
             self.raw.cnt().write_with_zero(|w| w.bits(0));
         }
         #[cfg(not(fm1))]
-        write(BASE.wrapping_add(4), 0);
+        write(P::ADDRESS.wrapping_add(4), 0);
     }
 
     fn period(&mut self, value: u32) {
@@ -92,7 +96,7 @@ impl<const BASE: usize> Timer<wl82_pac::Periph<wl82_pac::timer0::RegisterBlock, 
             self.raw.prd().write_with_zero(|w| w.bits(value));
         }
         #[cfg(not(fm1))]
-        write(BASE.wrapping_add(8), value);
+        write(P::ADDRESS.wrapping_add(8), value);
     }
 }
 

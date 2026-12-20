@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial release of the partial WL82 (AC791N) register map, generated
   from the included SVD.
+- Borrow register views from peripheral handles and access hardware with
+  raw volatile loads and stores, without creating references to device memory.
 - Claim the mapped peripherals once per reset with `wl82_pac::take()`
   on pi32v2. On other targets, `take()` returns `None`.
 - Allow new peripheral handles and interrupt sources in compatible
