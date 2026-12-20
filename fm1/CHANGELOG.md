@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Update the optional USB host implementation to `embassy-usb-driver` 0.3
+  for use with `embassy-usb` 0.7.
 - Port the first-stage Firmware Hub updater to Rust. Keep the existing
   `FirmwareUpdate` API and error codes. Check the USB session deadline
   during retries and reject inconsistent loader headers before erasing NOR.

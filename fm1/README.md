@@ -254,7 +254,7 @@ OTG adapter. The FM-1 cannot supply VBUS. This driver supports full-speed
 USB with 64-byte bulk endpoints. It does not enumerate hubs.
 
 The BSP implements the `embassy-usb-driver` controller, allocator, and pipe
-traits. [`fm1-fat32`](../fm1-fat32/README.md) uses `embassy-usb-host` for
+traits. [`fm1-fat32`](../fm1-fat32/README.md) uses `embassy-usb` 0.7 for
 enumeration and SCSI commands over Bulk-Only Transport. It opens logical
 unit zero on a drive with 512-byte blocks. Enumeration uses a 320-byte
 configuration descriptor buffer.

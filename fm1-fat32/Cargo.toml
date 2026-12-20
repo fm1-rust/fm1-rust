@@ -11,21 +11,15 @@ categories = ["embedded", "no-std", "filesystem"]
 
 [features]
 default = ["usb"]
-usb = ["dep:fm1", "dep:embassy-usb-host", "dep:embassy-usb-driver", "dep:embassy-time", "dep:ssmarshal"]
+usb = ["dep:fm1", "dep:embassy-usb", "dep:embassy-usb-driver", "dep:embassy-time"]
 
 [dependencies]
-embassy-usb-driver = { version = "0.2.2", optional = true }
-embassy-usb-host = { version = "0.1.0", optional = true }
+embassy-usb = { version = "0.7.0", optional = true, default-features = false, features = ["host"] }
+embassy-usb-driver = { version = "0.3.0", optional = true }
 embassy-time = { version = "0.5.2", optional = true }
 embedded-io-async = "0.7"
 fm1 = { workspace = true, features = ["usb-host"], optional = true }
 sdmmc-async = { version = "0.3.0", default-features = false, features = ["fat32"] }
-
-[target.'cfg(not(target_os = "none"))'.dependencies]
-# The default HID feature of embassy-usb pulls in ssmarshal without std.
-# In workspace builds fm1-cli enables serde/std, so ssmarshal needs its
-# matching std feature to implement std::error::Error.
-ssmarshal = { version = "1", features = ["std"], optional = true }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 sdmmc-async = { version = "0.3.0", default-features = false, features = ["fat32", "test-support"] }

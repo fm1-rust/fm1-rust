@@ -25,14 +25,14 @@
 use core::{cell::Cell, fmt};
 
 use embassy_time::Timer;
+pub use embassy_usb::host::BusState;
+use embassy_usb::{
+    class::msc::host::{BlockCapacity, MscDevice, MscError, MscLun},
+    host::{BusHandle, BusRoute, EnumerationError, bus},
+};
 use embassy_usb_driver::{
     Speed,
     host::{DeviceEvent, PipeError},
-};
-pub use embassy_usb_host::BusState;
-use embassy_usb_host::{
-    BusHandle, BusRoute, EnumerationError, bus,
-    class::msc::{BlockCapacity, MscDevice, MscError, MscLun},
 };
 use fm1::usb_host::{Diagnostics, Error, Port};
 
@@ -42,18 +42,21 @@ type Allocator<'d, 'h> = BusHandle<'d, &'d Port<'h>>;
 
 // Release the assigned address after the class pipes, including when
 // setup is cancelled between SET_CONFIGURATION and opening the drive.
-struct Address<'d>(&'d BusState, u8);
+struct Address<'d, 'h> {
+    bus: Allocator<'d, 'h>,
+    number: u8,
+}
 
-impl Drop for Address<'_> {
+impl Drop for Address<'_, '_> {
     fn drop(&mut self) {
-        self.0.free_address(self.1);
+        self.bus.free_address(self.number);
     }
 }
 
 /// An enumerated USB mass-storage interface on the FM-1 root port.
 pub struct Device<'d, 'h> {
     msc: MscDevice<'d, Allocator<'d, 'h>>,
-    address: Address<'d>,
+    address: Address<'d, 'h>,
     port: &'d Port<'h>,
     opened: Cell<bool>,
 }
@@ -61,7 +64,7 @@ pub struct Device<'d, 'h> {
 impl fmt::Debug for Device<'_, '_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Device")
-            .field("address", &self.address.1)
+            .field("address", &self.address.number)
             .field("interface", &self.msc.interface())
             .finish_non_exhaustive()
     }
@@ -95,16 +98,19 @@ pub async fn enumerate<'d, 'h: 'd>(
                 Error::Unsupported
             }
         })?;
-    let address = Address(state, info.device_address);
+    let address = Address {
+        bus,
+        number: info.device_address,
+    };
 
     // Keep the browser's 100 ms settling interval after SET_CONFIGURATION
-    // before Embassy probes the interface with GET_MAX_LUN and a BOT reset.
+    // before Embassy probes the interface with GET_MAX_LUN.
     Timer::after_millis(100).await;
-    let msc = MscDevice::new(&bus, &info, &config[..len])
+    let msc = MscDevice::new(&address.bus, &info, &config[..len])
         .await
         .map_err(|error| msc_error(port, error))?;
-    // Embassy allows a stall on its best-effort startup reset. A hardware
-    // timeout or disconnect still makes the current DMA session unusable.
+    // A single-LUN device can stall GET_MAX_LUN. A hardware timeout or
+    // disconnect still makes the current DMA session unusable.
     if let Some(error) = port.last_error().filter(|e| *e != Error::Stall) {
         return Err(error);
     }
