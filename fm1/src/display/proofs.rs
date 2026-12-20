@@ -8,6 +8,10 @@
 use super::*;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
+const DONE: u32 = 1 << 15;
+const ACK: u32 = 1 << 14;
+const IRQ_ENABLE: u32 = 1 << 13;
+
 static WRITES: AtomicU32 = AtomicU32::new(0);
 static PUBLISHED: AtomicU32 = AtomicU32::new(0);
 static ADDRESSED: AtomicBool = AtomicBool::new(false);
@@ -35,7 +39,11 @@ fn read(address: usize) -> u32 {
 fn write(address: usize, value: u32) {
     WRITES.fetch_add(1, Relaxed);
     match address {
-        0x11d00 => CONTROL.store(value & !(ACK | DONE), Relaxed),
+        0x11d00 => {
+            let previous = CONTROL.load(Relaxed);
+            let latch = if value & ACK == 0 { previous & DONE } else { 0 };
+            CONTROL.store((value & !(ACK | DONE)) | latch, Relaxed);
+        }
         0x11d04 => BAUD.store(value, Relaxed),
         0x11d0c => {
             assert_ne!(PUBLISHED.load(Relaxed), 0);
@@ -68,19 +76,21 @@ fn display_port() -> DisplayPort {
 #[kani::stub(super::fm1_dma_publish, publish)]
 fn spi1_dma_footprint() {
     let mut spi = display_port().start_spi();
-    let failed = kani::any();
-    let pending: Option<u32> = kani::any();
-    spi.failed = failed;
-    spi.pending_since = pending;
+    let initial = match kani::any::<u8>() {
+        0 => Transfer::Idle,
+        1 => Transfer::Pending(kani::any()),
+        _ => Transfer::Faulted,
+    };
+    spi.transfer = initial;
     let writes = WRITES.load(Relaxed);
     let len: usize = kani::any();
-    let idle = !failed && pending.is_none();
+    let idle = initial == Transfer::Idle;
     assert_eq!(spi.staging().is_ok(), idle);
 
     let result = spi.start_dma(len, kani::any());
     if idle && len != 0 && len <= CHUNK {
         assert_eq!(result, Ok(()));
-        assert!(spi.pending_since.is_some());
+        assert!(matches!(spi.transfer, Transfer::Pending(_)));
         assert_eq!(COUNT.load(Relaxed) as usize, len);
     } else {
         assert_eq!(
@@ -91,11 +101,10 @@ fn spi1_dma_footprint() {
                 Error::Timeout
             })
         );
-        assert_eq!(spi.pending_since, pending);
+        assert!(spi.transfer == initial);
         assert_eq!(WRITES.load(Relaxed), writes);
         assert_eq!(COUNT.load(Relaxed), 0);
     }
-    assert_eq!(spi.failed, failed);
     assert_eq!(PUBLISHED.load(Relaxed), 0);
     assert!(!ADDRESSED.load(Relaxed));
 }
@@ -125,20 +134,9 @@ fn init_write(address: usize, value: u32) {
     }
 }
 
-// GPIO and the clock gate are outside this model. Only SPI control
-// updates affect the modeled controller and its completion latch.
-fn init_modify(address: usize, clear: u32, set: u32) {
-    if address == 0x11d00 {
-        let con = (CONTROL.load(Relaxed) & !clear) | set;
-        CONTROL.store(
-            if con & ACK == 0 {
-                con
-            } else {
-                con & !(ACK | DONE)
-            },
-            Relaxed,
-        );
-    }
+// Only board pin setup and the clock gate use this helper.
+fn init_modify(address: usize, _: u32, _: u32) {
+    assert!(matches!(address, 0x51020 | 0x50080 | 0x50088));
 }
 
 // As with init_modify, leave the GPIO latch outside the SPI1 model.
@@ -147,6 +145,97 @@ fn ignore_gpio(_update: impl FnOnce()) {}
 
 #[kani::proof]
 #[kani::unwind(2)]
+#[kani::stub(crate::gpio::update_latch, ignore_gpio)]
+#[kani::stub(crate::registers::read, read)]
+#[kani::stub(crate::registers::write, write)]
+#[kani::stub(crate::registers::modify, init_modify)]
+#[kani::stub(crate::time::cycles, clock)]
+#[kani::stub(super::fm1_dma_publish, publish)]
+fn spi1_strip_reuse_requires_completion() {
+    let mut spi = display_port().start_spi();
+    // Model a retained DONE, followed by a new submission. The IRQ may
+    // still be enabled if the caller forgot the async writer.
+    CONTROL.fetch_or(DONE, Relaxed);
+    assert_eq!(spi.start_dma(CHUNK, kani::any()), Ok(()));
+    assert_eq!(CONTROL.load(Relaxed) & DONE, 0);
+    assert!(spi.staging().is_err());
+
+    // The clock stub advances beyond the deadline on the first poll.
+    if kani::any() {
+        CONTROL.fetch_or(DONE, Relaxed);
+        assert_eq!(spi.wait_dma(), Ok(()));
+        assert_eq!(CONTROL.load(Relaxed) & (DONE | IRQ_ENABLE), 0);
+        assert!(spi.staging().is_ok());
+    } else {
+        assert_eq!(spi.wait_dma(), Err(Error::Timeout));
+        assert_eq!(CONTROL.load(Relaxed) & (1 | IRQ_ENABLE), 0);
+        let writes = WRITES.load(Relaxed);
+        CONTROL.fetch_or(DONE, Relaxed);
+        assert_eq!(spi.wait_dma(), Err(Error::Timeout));
+        assert!(spi.staging().is_err());
+        assert_eq!(spi.start_dma(1, false), Err(Error::Timeout));
+        assert_eq!(WRITES.load(Relaxed), writes);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::stub(crate::gpio::update_latch, ignore_gpio)]
+#[kani::stub(crate::registers::read, read)]
+#[kani::stub(crate::registers::write, init_write)]
+#[kani::stub(crate::registers::modify, init_modify)]
+#[kani::stub(crate::time::cycles, clock)]
+fn spi1_reset_command() {
+    let mut spi = display_port().start_spi();
+    let stall = kani::any::<bool>();
+    STALL.store(u32::from(stall), Relaxed);
+    let result = spi.command(0x01);
+    assert_eq!(TRANSFERS.load(Relaxed), 1);
+    assert_eq!(CONTROL.load(Relaxed) & (IRQ_ENABLE | DONE), 0);
+    assert_eq!(spi.transfer == Transfer::Faulted, stall);
+    assert_eq!(result, if stall { Err(Error::Timeout) } else { Ok(()) });
+}
+
+// Check each kind of transfer through the HAL above. For the eight-transfer
+// startup sequence, model the HAL calls at their interface to avoid
+// expanding all register access paths eight times. The BSP still owns
+// the sequencing, strip, publication, deadline, and error handling.
+fn prepare_polling(_: &mut spi::Tx, interrupt: bool) {
+    assert!(!interrupt);
+    CONTROL.fetch_and(!(DONE | IRQ_ENABLE), Relaxed);
+}
+
+fn send_byte(_: &mut spi::Tx, byte: u8) {
+    init_write(0x11d08, u32::from(byte));
+}
+
+// Match the unsafe HAL signature. This model only records the bus
+// address and count. It never reads from the supplied address.
+unsafe fn launch(_: &mut spi::Tx, address: u32, bytes: NonZeroU32) {
+    init_write(0x11d0c, address);
+    init_write(0x11d10, bytes.get());
+}
+
+fn done(_: &spi::Tx) -> bool {
+    CONTROL.load(Relaxed) & DONE != 0
+}
+
+fn acknowledge(_: &mut spi::Tx) {
+    assert_ne!(CONTROL.fetch_and(!DONE, Relaxed) & DONE, 0);
+}
+
+fn disable(_: &mut spi::Tx) {
+    assert_eq!(CONTROL.fetch_and(!1, Relaxed) & DONE, 0);
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::stub(wl82_hal::spi::Tx::prepare, prepare_polling)]
+#[kani::stub(wl82_hal::spi::Tx::send_byte, send_byte)]
+#[kani::stub(wl82_hal::spi::Tx::start_dma, launch)]
+#[kani::stub(wl82_hal::spi::Tx::is_done, done)]
+#[kani::stub(wl82_hal::spi::Tx::acknowledge, acknowledge)]
+#[kani::stub(wl82_hal::spi::Tx::disable, disable)]
 #[kani::stub(crate::gpio::update_latch, ignore_gpio)]
 #[kani::stub(crate::registers::read, read)]
 #[kani::stub(crate::registers::write, init_write)]

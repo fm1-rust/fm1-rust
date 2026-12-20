@@ -197,6 +197,10 @@ pub(crate) fn write(addr: usize, mut value: u32) {
                 chip.latched.push(chip.shifted);
             }
         }
+        if addr == PC + OUT && chip.dma.is_some() && chip.regs[&0x11d00] & 1 != 0 {
+            // A timeout can release CS only after disabling the controller.
+            assert_eq!(value & 0x180, 0x100, "CS or DC changed during SPI1 DMA");
+        }
         if (0x10600..0x10610).contains(&addr) {
             chip.timer2_writes.push((addr, value));
         }
@@ -215,6 +219,9 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             value &= !((1 << 14) | (1 << 15));
         }
         if addr == 0x11d08 {
+            assert!(!chip.spi_done, "stale DONE at SPI1 command");
+            assert!(chip.dma.is_none(), "SPI1 command before DMA finished");
+            assert_eq!(chip.regs[&0x11d00] & 0x2001, 1); // enabled, polling
             assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0); // CS and DC low
             chip.transfers.push((
                 false,
@@ -227,11 +234,14 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             assert_eq!(value, bus_address(ptr));
         }
         if addr == 0x11d10 {
+            // A stale completion must be acknowledged before arming DMA.
+            // Clearing it here would hide a missing ACK in the driver.
+            assert!(!chip.spi_done, "stale DONE at SPI1 DMA start");
+            assert_ne!(chip.regs[&0x11d00] & 1, 0);
             let (ptr, len) = chip.published.take().expect("publish before writing CNT");
             assert_eq!(chip.regs[&0x11d0c], bus_address(ptr));
             assert_eq!(value as usize, len);
             assert!(chip.dma.replace((ptr, len)).is_none());
-            chip.spi_done = false;
             #[cfg(feature = "async-display")]
             if chip.hold_irq_dma && chip.regs[&0x11d00] & (1 << 13) != 0 {
                 chip.dma_stuck = true;
@@ -927,7 +937,7 @@ fn blink_and_display_use_the_board_api() {
         );
     });
 
-    lcd.write_rect_buffered(0, 0, 1, 1, &pixel)
+    lcd.write_rect_buffered(0, 0, 1, 1, &[0x56, 0x78])
         .expect("launch without waiting");
     CHIP.with_borrow_mut(|chip| chip.dma_stuck = true);
     assert_eq!(lcd.flush(), Err(display::Error::Timeout));
@@ -939,6 +949,21 @@ fn blink_and_display_use_the_board_api() {
         Err(display::Error::Timeout)
     );
     CHIP.with_borrow(|chip| assert_eq!(chip.transfers.len(), transfers));
+
+    // Model one final DMA read after the timeout and the attempted retry.
+    // The original pixel must still be there, and even late DONE cannot
+    // make the failed display available for another submission.
+    CHIP.with_borrow_mut(|chip| {
+        chip.complete_spi_dma();
+        assert_eq!(chip.transfers[transfers], (true, std::vec![0x56, 0x78]));
+    });
+    assert_eq!(read(0x11d00) & 0x8001, 0x8000);
+    assert_eq!(lcd.flush(), Err(display::Error::Timeout));
+    assert_eq!(
+        lcd.fill_rect(0, 0, 1, 1, 0xabcd),
+        Err(display::Error::Timeout)
+    );
+    CHIP.with_borrow(|chip| assert_eq!(chip.transfers.len(), transfers + 1));
 }
 
 #[test]
@@ -949,7 +974,11 @@ fn display_pins_leave_the_codec_lines_alone() {
     const CODEC: u32 = 0x47;
     write(PC + OUT, 0x745);
     write(PC + DIR, 0x7c2);
+    // Simulate a retained SPI1 completion with its interrupt still enabled.
+    write(0x11d00, 0x2021);
+    CHIP.with_borrow_mut(|chip| chip.spi_done = true);
     let (board, startup) = trace_gpio(Board::init);
+    assert_eq!(read(0x11d00), 0xa021);
     // PB5 already works as an input. Neither the headphone switch nor
     // the unstarted display and audio drivers need to write their banks.
     assert!(

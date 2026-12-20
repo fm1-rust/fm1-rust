@@ -35,6 +35,32 @@ one masked update. Restore the previous mask after the update. The
 [FM-1 implementation](../fm1/src/gpio.rs) masks local interrupts
 because only CPU0 writes these banks. Other cores and DMA continue to run.
 
+## SPI1 transmit
+
+Configure the clock and pins and deselect the device before starting
+SPI1. Keep both handles on the same core. Serialize control register
+updates with the interrupt handler.
+
+```rust
+use wl82_hal::spi::{Divider, Interrupt, Spi1, Tx};
+
+fn start(port: wl82_pac::Spi1) -> (Tx, Interrupt) {
+    Spi1::new(port).start(Divider::Div5)
+}
+```
+
+The transmitter clears stale DONE with `prepare` before each byte or
+DMA transfer. Pass `true` to request an interrupt. The interrupt handler
+calls `Interrupt::mask_if_done` and wakes the waiter if it returns true.
+The owner still checks `Tx::is_done` and calls `Tx::acknowledge` before
+reusing the source.
+
+Only the board knows which memory is available to DMA and how to
+publish it. Calling `Tx::start_dma` requires an unsafe block. The
+[FM-1 display](../fm1/src/display.rs) uses a dedicated SRAM strip and
+relies on a fresh DONE to indicate the last read has finished. It keeps
+the strip reserved after a timeout, even if a late interrupt arrives.
+
 ## TIMER2
 
 On the FM-1, let the BSP claim the peripherals. Move
@@ -113,13 +139,16 @@ cargo test --locked -p fm1 --lib timer
 cargo test --locked -p fm1 --lib -- selector_ display_pins_leave
 cargo kani -p wl82-hal --lib --output-format terse
 cargo kani -p fm1 --lib -Z stubbing --harness time::proofs::
+cargo kani -p fm1 --lib -Z stubbing --harness spi1_ --harness dma_poll_order
 ```
 
 Kani checks the TIMER2 arm and cancellation sequence for every 32-bit
 delay, TIMER4 startup and sampling, and TIMER5 setup and acknowledgement
 for every nonzero period. For GPIO, Kani varies the input and latch
 words independently and checks that setting or toggling PA4 preserves
-every other bit with one masked read and write. The BSP proofs check the
-panel divider, clock rollover, and interrupt routing.
+every other bit with one masked read and write. The SPI1 checks cover
+interrupt masking, address and count order, and DMA lengths up to the
+FM-1 strip size. The BSP proofs check the panel divider, clock rollover,
+interrupt routing, display startup, and strip reuse.
 These checks use a host register model. Test interrupt delivery and
 latency with the [timing example](../fm1-rticx/examples/rticx-timing.rs).

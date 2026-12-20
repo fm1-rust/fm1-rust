@@ -23,6 +23,17 @@ in, and when reuse is safe. Show where the BSP enforces each condition.
   is unknown, leave DMA disabled. Keep buffers valid and prevent
   conflicting access until hardware stops using them, even if a caller
   cancels or forgets a transfer. Test failed stops and late writes.
+- An interrupt can wake a waiter. It cannot prove a DMA buffer is safe
+  to reuse. Before returning a region to the CPU, identify the device
+  status or ownership transition that proves hardware has finished with
+  that region for this transfer. Rule out stale completions, check errors,
+  and perform the required acknowledgement and memory ordering. The
+  [SPI1 handler](fm1/src/display/asynchronous.rs) leaves DONE latched
+  for the [display driver](fm1/src/display.rs) to check and acknowledge.
+  A timeout, cancellation, interrupt mask, or memory fence alone cannot
+  return ownership. If a stop fails, keep the region reserved until
+  recovery or reset proves the device has stopped. Test late completion
+  after timeout.
 - Keep `unsafe` at the hardware boundary. Document caller obligations in
   `# Safety` and justify each operation locally. For fixed addresses,
   check alignment, width, and permissions. Avoid pointer operations that

@@ -349,9 +349,12 @@ They check CPU1 hold and debug-state restoration, the loader tag and
 printable version bytes, the board handoff, and TIMER5 installation and
 tick rollover. Separate P33 checks cover release on timeout, voltage
 steps, settling before retries, and the outcome of up to three attempts.
-The UART1 model checks claim, restart, and release. The SPI1 models check
-the DMA strip bounds and simulate completion or a stalled transfer during
-display startup. Host tests also exercise the final UTF-8 conversion.
+The UART1 model checks claim, restart, and release. The SPI1 proofs run
+a reset command and a DMA transfer through the simulated HAL. They check
+strip bounds and show that late completion after timeout cannot release
+the strip. The full startup proof models the HAL transfers and checks
+success or a stall at any of the eight submissions. Host tests also
+exercise the final UTF-8 conversion.
 These checks cannot establish bus timing, DMA coherence, or behavior
 under concurrent execution.
 
@@ -618,6 +621,12 @@ Borrow the LCD with `lcd.as_async(&mut delay)?`, where `delay` implements
 leaves the last strip in flight. Prepare the next rectangle while it sends,
 then call `flush().await?` after the final rectangle. The timer wakes the task
 if SPI1 stalls for 50 ms. See the [RTICX waveform example][waveform-example].
+
+The [HAL](../wl82-hal/#spi1-transmit) gives the handler a separate
+handle that can mask the interrupt while leaving DONE latched. The
+display checks and acknowledges DONE before reusing the strip. Dropping
+a waiter leaves any pending transfer with the display. A timeout disables
+SPI1 and reserves the strip until reset, even if DONE arrives later.
 
 For a solid color, call `writer.fill_rect(x, y, width, height, rgb565).await?`.
 SPI1 replays one strip from the BSP's SRAM across a single panel window.

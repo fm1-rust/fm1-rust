@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `board.timer2.into_alarm()`. The independent handle moves once, even
   after moving `board.timers` into the panel clock. The alarm now lives
   in `wl82-hal` and remains available as `fm1::time::Alarm`.
+- Use the `wl82-hal` SPI1 transmitter for the display. The BSP keeps
+  ownership of the DMA strip, including across cancellation and timeout.
+  The display and USB copy engine now share a wraparound timeout check.
 - Move CPU1 hold, UART1 receive, SPI1 DMA setup, and interrupt-masked
   register updates to Rust. The default BSP now builds without C sources.
 - Give applications one 496 KiB SRAM region (`0x01c00000..0x01c7c000`) in
