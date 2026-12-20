@@ -38,8 +38,8 @@ fm1_cpu1_reply:
 	r0 = [r1+0]
 	rts
 
-/* The complete peer path is copied into SRAM by crt0. No indirect calls,
-   CPU0 interrupt handlers, Rust references or borrowed stack arguments. */
+/* The complete peer path is copied into SRAM by crt0. The bootstrap passes
+   only the challenge by value. A persistent worker may use shared atomics. */
 	.section .cpu1.text.entry,"ax",@progbits
 	.globl fm1_cpu1_entry
 fm1_cpu1_entry:
@@ -109,8 +109,8 @@ fm1_cpu1_probe_exception:
 	r0 = 4
 	goto .Lpublish
 
-	/* All peer writes use this private storage. Keep it outside Rust's .bss
-	   so the board still enters with its ordinary statics freshly initialized. */
+	/* The boot mailbox and stacks live outside Rust's .bss. A worker's
+	   own mailbox can live in .bss, cleared under hold before release. */
 	.section .cpu1.scratch,"aw",@nobits
 	.p2align 5
 fm1_cpu1_request:

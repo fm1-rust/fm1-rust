@@ -14,63 +14,57 @@ mod protocol;
 #[path = "rticx-cpu1-audio/dashboard.rs"]
 mod dashboard;
 
+#[cfg(any(target_os = "none", test))]
+#[path = "rticx-cpu1-audio/mailbox.rs"]
+mod mailbox;
+
 #[cfg(target_os = "none")]
-mod native {
-    use fm1_audio::OutputBlock;
+static MAILBOX: mailbox::Mailbox = mailbox::Mailbox::new();
 
-    // SAFETY: the archive implements this private ABI on pi32v2. Only CPU0
-    // calls these functions. CPU1 can reach only its fixed SRAM loop and the
-    // scalar sample function. Scalar mailbox operations use aligned atomic
-    // words, fixed addresses and bounds independent of the peer's observations.
-    #[link(name = "fm1_cpu1_probe", kind = "static")]
-    unsafe extern "C" {
-        fn fm1_cpu1_audio_clear();
-        pub(super) safe fn fm1_cpu1_audio_submit(job: u32, gate: u32);
-        pub(super) safe fn fm1_cpu1_audio_done() -> u32;
-        pub(super) safe fn fm1_cpu1_audio_held() -> u32;
-        pub(super) safe fn fm1_cpu1_audio_release(job: u32);
-        pub(super) safe fn fm1_cpu1_audio_ticks() -> u32;
-        fn fm1_cpu1_audio_copy(out: *mut [i32; 2]) -> u32;
-    }
+/// # Safety
+/// Enter once from cpu1_entry.S on CPU1 after it has masked interrupts,
+/// switched to the reserved stacks, and checked the context. Pass the
+/// original boot challenge. The CRT must have initialized the mailbox.
+// SAFETY: this image supplies the sole C ABI worker symbol. The linker
+// puts its code in the region the CRT copies into SRAM before CPU1 starts.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".cpu1.text.audio")]
+unsafe extern "C" fn fm1_cpu1_probe_word(challenge: u32) -> ! {
+    use fm1_rticx::bsp::cpu1;
 
-    /// # Safety
-    /// Call once on CPU0 from RTICX init, before starting timers or enabling
-    /// dispatch. The linked reset prefix must have held CPU1 before CRT init.
-    pub(super) unsafe fn start() -> u32 {
-        // SAFETY: the caller establishes exclusive startup access. Clear the
-        // NOLOAD mailbox while held, before releasing the fixed peer entry.
-        unsafe {
-            fm1_cpu1_audio_clear();
-            fm1_rticx::bsp::cpu1::start() as u32
+    let mut worker = mailbox::Worker::default();
+    // SAFETY: CPU1 alone publishes the original challenge response once.
+    unsafe { cpu1::ready(challenge) };
+    loop {
+        if worker.poll(&MAILBOX).is_err() {
+            // SAFETY: CPU1 has IRQs masked and owns no locks or DMA buffers.
+            // Its mailbox and stacks stay reserved even after a bad request.
+            unsafe { cpu1::fault_and_park() };
         }
     }
+}
 
-    pub(super) fn copy(block: &mut OutputBlock) -> u32 {
-        // SAFETY: the native loop writes exactly 128 consecutive pairs of i32
-        // to this exclusively borrowed array and retains no pointer. The
-        // compile-time frame-count check is in protocol.rs.
-        unsafe { fm1_cpu1_audio_copy(block.as_mut_ptr()) }
-    }
+#[cfg(target_os = "none")]
+fn stop() {
+    // SAFETY: only CPU0 requests terminal shutdown. All shared words and
+    // CPU1's private stacks remain reserved until reset.
+    unsafe { fm1_rticx::bsp::cpu1::stop() };
+}
 
-    pub(super) fn stop() {
-        // SAFETY: CPU0 exclusively shuts down this fixed worker, which
-        // owns only permanent mailbox words and its private stacks.
-        unsafe { fm1_rticx::bsp::cpu1::stop() };
-    }
-
-    pub(super) fn exit() -> ! {
-        stop();
-        fm1_rticx::bsp::enter_download_mode()
-    }
+#[cfg(target_os = "none")]
+fn exit() -> ! {
+    stop();
+    fm1_rticx::bsp::enter_download_mode()
 }
 
 #[cfg(target_os = "none")]
 #[fm1_rticx::app(dispatchers = [SOFT0, SOFT1])]
 mod app {
     use super::{
+        MAILBOX,
         dashboard::Dashboard,
-        native,
-        protocol::{Action, DELAYED, JOBS, Pipeline, Report, mix_and_check},
+        protocol::{Action, JOBS, Pipeline, Report},
     };
     use fm1_audio::{OUTPUT_FRAMES, OutputBlock, Refill, Stats, Stream};
     use fm1_rticx::{
@@ -96,8 +90,10 @@ mod app {
     fn init() -> (Shared, TaskInits) {
         // SAFETY: the explicitly linked probe reset prefix held CPU1 before
         // CRT initialized RAM. RTICX enters init once on CPU0 with IRQs off,
-        // before Board::take starts TIMER4. Only this image owns the worker.
-        let boot = unsafe { native::start() };
+        // before Board::take starts TIMER4. The fixed SRAM worker keeps IRQs
+        // masked and publishes readiness once. Its stacks and atomic mailbox
+        // stay reserved until reset. Job 1 follows TIMER4 initialization.
+        let boot = unsafe { fm1_rticx::bsp::cpu1::start() } as u32;
         let board = Board::take().expect("CPU0 board");
         let port = board.take_usb().expect("one USB port");
         // SAFETY: this bench image uses the normal MIDI RX layout on a
@@ -122,7 +118,7 @@ mod app {
             report.status = "LCD";
         }
         if report.status == "RUN" {
-            native::fm1_cpu1_audio_submit(1, 0);
+            MAILBOX.submit(1);
         }
         let output = board.audio.into_stream_with_frames().ok().map(Cpu0::from);
         if output.is_none() && report.status == "RUN" {
@@ -195,15 +191,10 @@ mod app {
                 action = if !fm1_rticx::bsp::cpu1::healthy() {
                     Err("CPU1")
                 } else {
-                    self.pipe
-                        .try_take(native::fm1_cpu1_audio_done(), native::fm1_cpu1_audio_held())
+                    MAILBOX.try_mix(&self.pipe, block)
                 };
                 if action == Ok(Action::Play) {
-                    let checksum = native::copy(block);
-                    if mix_and_check(job, block, checksum) {
-                        return &*block;
-                    }
-                    action = Err("DATA");
+                    return &*block;
                 }
                 &SILENCE
             });
@@ -215,12 +206,12 @@ mod app {
                 (_, Err(reason)) => report.status = reason,
                 (Refill::Written, Ok(Action::Silence)) => {
                     self.pipe.silenced = true;
-                    native::fm1_cpu1_audio_release(job);
+                    MAILBOX.release(job);
                 }
                 (Refill::Written, Ok(action)) => {
                     if action == Action::Play {
                         self.pipe.accepted = self.pipe.accepted.saturating_add(1);
-                        report.worker = report.worker.max(native::fm1_cpu1_audio_ticks());
+                        report.worker = report.worker.max(MAILBOX.ticks());
                     } else {
                         self.pipe.discarded = true;
                     }
@@ -231,8 +222,7 @@ mod app {
                             "DRAW"
                         };
                     } else {
-                        let next = self.pipe.job();
-                        native::fm1_cpu1_audio_submit(next, if next == DELAYED { next } else { 0 });
+                        MAILBOX.submit(self.pipe.job());
                     }
                 }
                 _ => report.status = "DMA",
@@ -318,7 +308,7 @@ mod app {
                     });
                 }
                 if report.status != "RUN" && !stopped {
-                    native::stop();
+                    super::stop();
                     stopped = true;
                 }
                 let mut led = self.panel.led();
@@ -330,7 +320,7 @@ mod app {
                 let Ok(()) = led.set_state((report.status != "RUN" || redraw & 16 == 0).into());
                 if self.panel.button().is_pressed() {
                     if now.wrapping_sub(*pressed.get_or_insert(now)) >= 2 * Timers::CRYSTAL_HZ {
-                        native::exit();
+                        super::exit();
                     }
                 } else {
                     pressed = None;
@@ -369,7 +359,12 @@ mod app {
 #[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    native::exit()
+    if fm1_rticx::bsp::identity::core_id() == Some(1) {
+        // SAFETY: the worker runs with IRQs masked and shares only atomics.
+        // CPU0 observes the failed reply and retains the worker's storage.
+        unsafe { fm1_rticx::bsp::cpu1::fault_and_park() };
+    }
+    exit()
 }
 
 #[cfg(not(target_os = "none"))]

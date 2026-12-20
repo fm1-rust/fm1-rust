@@ -54,6 +54,11 @@ fi
 
 if [[ $package == fm1-rticx ]]; then
     ./fm1/scripts/host-tool.sh checks critical-section "${FM1_OUT:-target/firmware}/rticx-cpu1-audio.elf"
+    # The portable variant is an alias, so the example loop above skips it.
+    ./fm1/scripts/build-example.sh rticx-cpu1-audio-portable
+    for image in rticx-cpu1-audio rticx-cpu1-audio-portable; do
+        ./fm1/scripts/host-tool.sh checks cpu1-audio "${FM1_OUT:-target/firmware}/$image.elf"
+    done
     # Exercise the native mixer from a downstream firmware binary.
     ./fm1/scripts/build-example.sh mix-bench
     ./fm1/scripts/host-tool.sh checks mixer "${FM1_OUT:-target/firmware}/mix-bench.elf"

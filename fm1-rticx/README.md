@@ -347,9 +347,10 @@ C1 PASS 1FF 11 <commit> <gap> <worker>
 | `gap` | Maximum interval between serviced audio interrupt entries. |
 | `worker` | Longest CPU1 render for a validated, played block. Excludes the deliberately stalled job. |
 
-On a physical FM-1 the native mixer build displayed `AUDIO MIX PASS` with
-511 accepted blocks. USB was online with one reset, zero retries and no
-recorded timeout or stall. The host received this reply from `fm1 log`.
+Before the Rust worker port, the native mixer build on a physical FM-1
+displayed `AUDIO MIX PASS` with 511 accepted blocks. USB was online with
+one reset, zero retries, and no recorded timeout or stall. The host received
+this reply from `fm1 log`.
 
 ```text
 C1 PASS 1FF 11 000005E5 00011002 00000166
@@ -384,18 +385,64 @@ peripheral failures. `DRAW` means no LCD fill overlapped an accepted audio
 block. A CPU0 exception can stop the reporter. The REC power-on download
 gesture remains available.
 
-CPU1 polls one sequence-tagged SRAM slot. It owns the samples until it has
-published all 128 words, their checksum and its render time. CPU0 copies a
-completed block into its own stereo buffer. `mix::mono_i16` adds the local
-voice in place. CPU0 checks both output channels against the expected mix
-and the worker checksum before handing the buffer to ALNK0. At job 64 CPU1
-pauses after 64 stores. Only a successful
-silent refill releases it. The next normal job must pass the same checks.
-CPU0 holds the peer on completion, failure and the download path. Boot and
-handoff rely on aligned SRAM words, `csync` and the hardware hold. A pass
-measures this exchange on the tested unit. Application linker scripts with
-larger CPU0 stack reservations should check `__fm1_statics_end`, which
-includes the CPU1 stacks and mailbox after `.bss`.
+The [Rust worker and mailbox](examples/rticx-cpu1-audio/mailbox.rs) belong
+to this example. Startup clears the 576-byte audio mailbox in `.bss` while
+CPU1 is held. CPU0 and CPU1 publish sequence numbers on separate 32-byte
+lines. Acquire and release order the atomic accesses, and explicit fences
+emit `csync` on pi32v2. Only CPU1 writes the 128 sample words.
+
+The CPU0 audio interrupt checks for a matching completion without blocking.
+It copies a completed block into its stereo buffer, then uses `mix::mono_i16`
+to add the local voice in place. CPU0 checks
+both output channels and the worker checksum before handing the buffer to
+ALNK0. At job 64 CPU1 pauses after 64 stores. CPU0 commits silence, releases
+the worker, and discards the late result. The host tests exercise this same
+sequence, including a stale release and a check that CPU0 leaves its last
+complete buffer intact.
+
+CPU0 holds the peer on completion, failure, and the download path. A pass
+measures this exchange on the tested unit. Check `__fm1_statics_end` when
+enlarging CPU0 stacks. The BSP reserves the CPU1 stacks and boot mailbox
+separately in `.cpu1_scratch`.
+
+Some units have shown [CPU1 SRAM misreads](https://github.com/charlesvestal/fm1-x0x/issues/10).
+A bad pointer read can redirect PCM stores before CPU0 checks the block.
+CI runs the linked CPU1 worker in both mixer builds. The `cpu1-audio` check
+allows the initial register push and rejects any stack read on the paths
+it executes. It checks all 512 blocks and their checksums, a stale release
+and TIMER4 rollover at job 64, and parking after a malformed request.
+Run it again after a compiler change.
+
+```sh
+./fm1/scripts/build-example.sh rticx-cpu1-audio
+./fm1/scripts/host-tool.sh checks cpu1-audio target/firmware/rticx-cpu1-audio.elf
+./fm1/scripts/build-example.sh rticx-cpu1-audio-portable
+./fm1/scripts/host-tool.sh checks cpu1-audio target/firmware/rticx-cpu1-audio-portable.elf
+```
+
+### Checking the mailbox with Kani
+
+Run the same checks as CI from the workspace root on Linux.
+
+```sh
+cargo +stable install --locked kani-verifier --version 0.68.0
+cargo kani setup
+cargo kani -p fm1-rticx --tests --features audio,cpu1-probe,async-usb,usb-log \
+    -Z stubbing --output-format terse -j 1 --harness mailbox::proofs::
+```
+
+The [proofs](examples/rticx-cpu1-audio/mailbox/proofs.rs) check that one
+CPU1 poll cannot panic for any request, worker state, or TIMER4 readings.
+This includes both 64-frame render loops and a counter that wraps between
+reads. A separate check allows any renderer digest and follows job 64 from
+submission through a stale release, a matching release, and discard.
+
+On CPU0, Kani checks the decision for arbitrary pipeline state and reply
+words. It also checks a single portable mix and frame validation for every
+job, frame position, and 32-bit PCM word, including corrupt input. The host
+tests exercise the 128-frame copy and checksum together. Kani models the
+cores as sequential steps. The native DSP instructions, cache visibility,
+and refill deadlines still need the board test.
 
 ### Mixing a completed block for ALNK0
 

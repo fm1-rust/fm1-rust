@@ -24,13 +24,17 @@ pub struct Memory {
 
 impl Memory {
     pub fn new(elf: &Elf<'_>) -> Result<Self> {
+        // The checkpoint stops on entry to SRAM. Until then it may only
+        // fetch from XIP, even if the ELF also contains executable RAM.
+        Self::with_code(elf, 0x0200_0000..0x020d_4000)
+    }
+
+    pub fn with_code(elf: &Elf<'_>, addresses: std::ops::Range<u64>) -> Result<Self> {
         let mut code = Vec::new();
         for segment in elf.segments().ok_or("missing ELF segments")? {
-            // The checkpoint stops on entry to SRAM. Until then it may only
-            // fetch from XIP, even if the ELF also contains executable RAM.
             if segment.p_type == abi::PT_LOAD
                 && segment.p_flags & abi::PF_X != 0
-                && (0x0200_0000..0x020d_4000).contains(&segment.p_vaddr)
+                && addresses.contains(&segment.p_vaddr)
             {
                 let mut data = elf.segment_data(&segment)?.to_vec();
                 // The decoder fetches an eight-byte window at each instruction.

@@ -3,21 +3,23 @@ use fm1_audio::{OUTPUT_FRAMES, OutputBlock, mix};
 
 pub(super) const JOBS: u32 = 512;
 pub(super) const DELAYED: u32 = 64;
-const _: () = assert!(OUTPUT_FRAMES == 128); // native ABI in cpu1_audio.c
+pub(super) const HALF: u32 = 64;
+const _: () = core::assert!(OUTPUT_FRAMES == 2 * HALF as usize);
 
-// SAFETY: this binary supplies the sole C ABI sample function called by the
-// fixed worker. CRT copies this section into SRAM. Its two integer arguments
-// and wrapping and bitwise operations need no globals or CPU0 services.
-#[cfg_attr(target_os = "none", unsafe(no_mangle))]
-#[cfg_attr(target_os = "none", unsafe(link_section = ".cpu1.text.rust"))]
-#[inline(never)]
-pub(super) extern "C" fn fm1_cpu1_pcm_sample(job: u32, frame: u32) -> u32 {
-    let square = if frame & 64 == 0 { 32_768 } else { 0xffff_8000 };
+// One square-wave period spans 128 frames. Encode the job and frame in the
+// low ten bits so CPU0 can detect a stale block or a misplaced sample.
+#[inline(always)]
+pub(super) fn sample(job: u32, frame: u32) -> u32 {
+    let square = if frame & HALF == 0 {
+        32_768
+    } else {
+        0xffff_8000
+    };
     square | ((job.wrapping_mul(73) ^ frame.wrapping_mul(17)) & 0x3ff)
 }
 
 // A quiet PCM16 square one octave above CPU1's tone. On the right CPU1 plays alone.
-static OVERTONE: [i16; OUTPUT_FRAMES] = {
+pub(super) static OVERTONE: [i16; OUTPUT_FRAMES] = {
     let mut samples = [64; OUTPUT_FRAMES];
     let mut i = 0;
     while i < samples.len() {
@@ -29,20 +31,26 @@ static OVERTONE: [i16; OUTPUT_FRAMES] = {
     samples
 };
 
+#[inline(never)]
 pub(super) fn mix_and_check(job: u32, block: &mut OutputBlock, claimed: u32) -> bool {
     mix::mono_i16(block, &OVERTONE, [mix::Gain::UNITY, mix::Gain::ZERO]);
 
     // Check both the actual mixed samples and the digest published by CPU1.
     let mut digest = job;
-    for (i, (&[left, right], &tone)) in (0_u32..).zip(block.iter().zip(&OVERTONE)) {
-        let word = right.cast_unsigned();
-        if word != fm1_cpu1_pcm_sample(job, i) || left != right.saturating_add(i32::from(tone) << 8)
-        {
+    for (i, (&pair, &tone)) in (0_u32..).zip(block.iter().zip(&OVERTONE)) {
+        if !valid_frame(job, i, pair, tone) {
             return false;
         }
-        digest = digest.rotate_left(5).wrapping_add(word);
+        digest = digest.rotate_left(5).wrapping_add(pair[1].cast_unsigned());
     }
     digest == claimed
+}
+
+#[inline(always)]
+pub(super) fn valid_frame(job: u32, frame: u32, [left, right]: [i32; 2], tone: i16) -> bool {
+    // The expected right channel is in -32768..=33791. Adding the
+    // left-only tone (+/-16384) always fits in i32, even at the peaks.
+    right.cast_unsigned() == sample(job, frame) && left == right.wrapping_add(i32::from(tone) << 8)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +148,32 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Rendering and validation share sample(). Check its distinguishing
+    // property independently of the formula and the rolling checksum.
+    #[test]
+    fn sample_distinguishes_stale_jobs_and_misplaced_frames() {
+        let mut seen = std::collections::HashSet::new();
+        for frame in 0..2 * HALF {
+            seen.clear();
+            for job in 1..=JOBS {
+                assert!(
+                    seen.insert(sample(job, frame)),
+                    "repeated job tag at frame {frame}"
+                );
+            }
+        }
+        for job in 1..=JOBS {
+            seen.clear();
+            for frame in 0..2 * HALF {
+                assert!(
+                    seen.insert(sample(job, frame)),
+                    "repeated frame tag in job {job}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn delayed_job_needs_a_written_silence_then_a_fresh_job() {
         let mut p = Pipeline {
@@ -164,8 +198,8 @@ mod tests {
         let job = 19;
         let mut digest = job;
         for (i, pair) in (0_u32..).zip(&mut block) {
-            let sample = fm1_cpu1_pcm_sample(job, i);
-            *pair = [i32::from_ne_bytes(sample.to_ne_bytes()); 2];
+            let sample = sample(job, i);
+            *pair = [sample.cast_signed(); 2];
             digest = digest.rotate_left(5).wrapping_add(sample);
         }
         let mut mixed = block;

@@ -73,12 +73,12 @@ pub unsafe fn probe() -> BootStatus {
 /// Release the linked persistent worker. Only [`BootStatus::Passed`] leaves it running.
 ///
 /// # Safety
-/// Meet the same startup conditions as [`probe`], using a nonreturning
-/// `extern "C" fn(u32) -> !` entry that calls [`ready`] once instead of
-/// returning the response. The worker must keep interrupts masked, fit its
-/// linked stacks, obey the board's flash and cache restrictions, and use a
-/// synchronized handoff for all shared data. Its storage must remain reserved
-/// even on failed startup or shutdown. No warm restart is supported.
+/// Meet the same startup conditions as [`probe`]. The nonreturning C ABI
+/// entry must take the original `u32` challenge and call [`ready`] once.
+/// The worker must keep interrupts masked, fit its linked stacks, obey
+/// the board's flash and cache restrictions, and use a synchronized handoff
+/// for all shared data. Its storage must remain reserved even on failed
+/// startup or shutdown. No warm restart is supported.
 #[must_use]
 pub unsafe fn start() -> BootStatus {
     #[cfg(fm1)]
