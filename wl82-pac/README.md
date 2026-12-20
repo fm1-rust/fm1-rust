@@ -3,7 +3,7 @@
 A partial, community-maintained peripheral access crate for the JieLi WL82
 (AC791N) in the M-VAVE FM-1. It covers the BLE baseband, RNG, timers,
 clocks, pin routing, GPIO, SPI, UART, ALNK0, DMA, and DCP. Firmware builds use
-the checked-in Rust code and depend only on `vcell`.
+the checked-in Rust code. The PAC has no external dependencies.
 
 `Peripherals` and `Interrupt` are non-exhaustive so the map can grow.
 Use `..` in patterns such as `let Peripherals { timer4, timer5, .. } = p;`
@@ -24,6 +24,13 @@ Reading a column, for instance, requires a synchronization instruction
 between writing `COLCMD` and reading `COLRES`. Acquiring a PAC handle
 alone does not enforce those sequences. Unsafe `steal` calls bypass the
 atomic claim and must exclude all competing access.
+
+Each handle is zero-sized. Its register block is an address descriptor
+in ordinary Rust memory. Accessors borrow the handle and return register
+views by value. Only the volatile load or store touches device memory.
+`Timer2::ptr()`, for example, returns a byte pointer to the timer base.
+Do not cast it to a `RegisterBlock` pointer. The descriptor has no device
+layout.
 
 ## Register evidence
 
@@ -184,10 +191,12 @@ cargo run --locked --manifest-path tools/wl82-pac-gen/Cargo.toml
 cargo test --locked -p wl82-pac
 ```
 
-The standalone generator pins `svd2rust` 0.37.1 and uses strict parsing,
-target `none`, Rust 2024, and module output. It adds `#[non_exhaustive]` to
+The standalone generator pins a revision of
+[`fm1-rust/svd2rust`](https://github.com/fm1-rust/svd2rust) and uses raw
+access, strict parsing, target `none`, Rust 2024, and module output.
+It adds `#[non_exhaustive]` to
 `Peripherals` and `Interrupt` before formatting the generated code. Review
-the `src/generated.rs` diff alongside SVD changes. The host tests check layout,
+the `src/generated.rs` diff alongside SVD changes. The host tests check offsets,
 claiming, and compile-time restrictions without touching hardware.
 
 [facts]: https://github.com/w0ts/optimist/blob/3274ce561fcf95c77fecdb1cbb6b838d1fbe7ee3/docs/BLE-HW-FACTS.md#L22-L89

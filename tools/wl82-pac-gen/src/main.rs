@@ -40,6 +40,8 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     config.target = Target::None;
     config.edition = RustEdition::E2024;
     config.make_mod = true;
+    config.raw_access = true;
+    config.skip_crate_attributes = true;
     config.strict = true;
 
     let input = fs::read_to_string(pac.join("wl82.svd"))?;
@@ -47,7 +49,8 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     let mut api = syn::parse_file(&output.lib_rs)?;
     allow_map_growth(&mut api)?;
     let file = pac.join("src/generated.rs");
-    let header = "// Generated from wl82.svd by tools/wl82-pac-gen with svd2rust 0.37.1.\n";
+    let header =
+        "// Generated from wl82.svd by tools/wl82-pac-gen with fm1-rust/svd2rust (raw access).\n";
     fs::write(&file, format!("{header}{}", api.into_token_stream()))?;
     let status = Command::new("rustfmt")
         .args(["--edition", "2024"])

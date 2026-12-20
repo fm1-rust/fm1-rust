@@ -10,5 +10,5 @@ publish = false
 
 [dependencies]
 quote = "1"
-svd2rust = { version = "=0.37.1", default-features = false }
+svd2rust = { git = "https://github.com/fm1-rust/svd2rust", default-features = false }
 syn = { version = "2", features = ["full"] }
