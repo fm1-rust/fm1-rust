@@ -61,6 +61,25 @@ publish it. Calling `Tx::start_dma` requires an unsafe block. The
 relies on a fresh DONE to indicate the last read has finished. It keeps
 the strip reserved after a timeout, even if a late interrupt arrives.
 
+## UART1 receive DMA
+
+On the FM-1 use `board.trs_midi.into_rx()`. The board owns PH8, the
+48 MHz clock selection, and a permanent 256-byte SRAM ring.
+
+For another board, consume the UART1 claim, call `Uart1::prepare`, and
+configure the clock and input routing. Implement [`uart::RxSync`] for
+the local interrupt mask and CSYNC. The unsafe [`uart::Uart1::into_rx`]
+call takes the baud divider, timeout in clock cycles, exclusive ring
+range, and watermark in bytes. The ring must remain reserved even if
+the reader is forgotten. [`uart::Rx::restart`] reuses those same bounds.
+
+The receiver polls threshold and timeout flags. Both the count latch
+and acknowledgement commands enable DMA, so only an armed receiver
+can call [`uart::Rx::capture`]. The resulting [`uart::Batch`] reports
+a wrapping 16-bit byte count. DMA can continue while the CPU reads.
+The [FM-1 driver](../fm1/src/trs_midi.rs) stages a copy and checks the
+backlog again before publishing it to the caller.
+
 ## TIMER2
 
 On the FM-1, let the BSP claim the peripherals. Move
@@ -137,9 +156,11 @@ disable it and acknowledge the last event.
 cargo test --locked -p wl82-hal
 cargo test --locked -p fm1 --lib timer
 cargo test --locked -p fm1 --lib -- selector_ display_pins_leave
+cargo test --locked -p fm1 --lib --all-features -- trs_midi::
 cargo kani -p wl82-hal --lib --output-format terse
 cargo kani -p fm1 --lib -Z stubbing --harness time::proofs::
 cargo kani -p fm1 --lib -Z stubbing --harness spi1_ --harness dma_poll_order
+cargo kani -p fm1 --lib -Z stubbing --harness uart_
 ```
 
 Kani checks the TIMER2 arm and cancellation sequence for every 32-bit
@@ -149,6 +170,7 @@ words independently and checks that setting or toggling PA4 preserves
 every other bit with one masked read and write. The SPI1 checks cover
 interrupt masking, address and count order, and DMA lengths up to the
 FM-1 strip size. The BSP proofs check the panel divider, clock rollover,
-interrupt routing, display startup, and strip reuse.
+interrupt routing, display startup, and strip reuse. UART1 checks cover
+the receive handshake, count wrap, and a preempted ring copy.
 These checks use a host register model. Test interrupt delivery and
 latency with the [timing example](../fm1-rticx/examples/rticx-timing.rs).

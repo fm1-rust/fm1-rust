@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Use the `wl82-hal` SPI1 transmitter for the display. The BSP keeps
   ownership of the DMA strip, including across cancellation and timeout.
   The display and USB copy engine now share a wraparound timeout check.
+- [BREAKING] Replace `board.take_trs_midi().expect("UART1")` with
+  `board.trs_midi.into_rx()`. Starting the receiver consumes the port.
+  Dropping the receiver requests a stop. The port and its DMA ring stay
+  reserved until reset.
 - Move CPU1 hold, UART1 receive, SPI1 DMA setup, and interrupt-masked
   register updates to Rust. The default BSP now builds without C sources.
 - Give applications one 496 KiB SRAM region (`0x01c00000..0x01c7c000`) in
@@ -62,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sample time before starting or restarting UART1 RX DMA so preemption
+  immediately after enabling reception cannot hide a wrapped byte count.
 - Stop at `fm1_board_claim_halted` on a duplicate reset claim. Reject
   invalid SPI1 DMA lengths and attempts to reuse a busy or failed strip
   before publishing it to hardware.

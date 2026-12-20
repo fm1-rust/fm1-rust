@@ -86,6 +86,17 @@ pub struct Board {
     pub timer2: time::Timer2,
     /// Free-running crystal timer and 100 Hz interrupt clock.
     pub timers: time::Timers,
+    /// Idle UART1 and the board's TRS MIDI input. Starting reception
+    /// consumes this port, even if the receiver is dropped or forgotten.
+    ///
+    /// ```compile_fail,E0382
+    /// fn duplicate(board: fm1::Board) {
+    ///     let rx = board.trs_midi.into_rx();
+    ///     drop(rx);
+    ///     let second = board.trs_midi.into_rx();
+    /// }
+    /// ```
+    pub trs_midi: trs_midi::TrsMidiPort,
     /// SPI1 and ST7789 panel. Call `init` when the screen is needed.
     pub display: display::DisplayPort,
     /// Raw headphone insertion switch (PB5).
@@ -187,6 +198,10 @@ impl Board {
             #[cfg(not(any(fm1, test)))]
             timer2: time::Timer2::simulated(|_, _| {}),
             timers,
+            trs_midi: trs_midi::TrsMidiPort::new(
+                #[cfg(fm1)]
+                peripherals.uart1,
+            ),
             display: display::DisplayPort::new(
                 pc.display,
                 #[cfg(fm1)]
@@ -281,7 +296,11 @@ fn prepare_reset() {
     }
     // SAFETY: both callers own terminal reset paths and never return.
     unsafe { fm1_cli() };
-    trs_midi::stop();
+    // Terminal reset can interrupt an active or forgotten receiver. Issue
+    // only the UART1 stop command, without constructing a second handle.
+    // No storage is returned to Rust on this path.
+    registers::write(wl82_pac::Uart1::ptr().addr(), 0x3400);
+    registers::csync();
     registers::write(wl82_pac::Timer5::ptr().addr(), 0x4000);
 }
 

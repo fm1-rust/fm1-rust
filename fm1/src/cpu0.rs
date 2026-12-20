@@ -53,6 +53,7 @@ peripherals!(
     Play,
     TouchControls,
     crate::power::Power,
+    crate::trs_midi::TrsMidiPort,
     crate::trs_midi::TrsMidiRx,
     Timers,
     MidiDevice,

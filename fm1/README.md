@@ -107,7 +107,7 @@ queries return `None` on the host.
 | `board.display.init()` | Initialize the 240 × 240 ST7789 LCD. `write_rect` sends big-endian RGB565 pixels by DMA. `write_rect_buffered` lets drawing overlap the last transfer, `flush` waits for it, and `fill_rect` repeats a solid color from SRAM. |
 | `board.headphones` | Read the raw PB5 jack switch with `is_inserted()` or `InputPin`. |
 | `board.take_power()` | Read the 5 V detector, charger and boot reset flags. Arm or feed the watchdog and reboot the instrument. For battery level, enable PB1 sampling on either panel scanner. |
-| `board.take_trs_midi()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
+| `board.trs_midi.into_rx()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
 | `board.bluetooth` | With the `bluetooth` feature, start the WL82 radio once per boot. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
 | `board.take_usb()` | Claim USB0 once for MIDI device mode or, with `usb-host`, for reading a USB drive. |
@@ -265,20 +265,31 @@ the failed transfer details on screen until PLAY.
 
 ### TRS MIDI input
 
-Claim `board.take_trs_midi()` before moving board fields into tasks. UART1
-receives on PH8 at 31,250 baud. `try_read(&mut bytes)` returns up to 32 bytes
-in wire order. For a nonempty buffer, `Ok(0)` means no bytes are ready. The raw
-interface preserves every byte, including running status, real-time and SysEx
+Use `let mut rx = board.trs_midi.into_rx();` to start UART1 on PH8 at
+31,250 baud. This consumes the port, which can move independently of
+`board.timers` and `board.display`. Call methods that borrow the whole
+board, such as `board.take_usb()`, before moving any fields. Dropping the
+receiver requests a stop. Forgetting it can leave DMA running. In both cases
+the port and its SRAM ring remain reserved until reset.
+
+`rx.try_read(&mut bytes)` returns up to 32 bytes in wire order. For a
+nonempty buffer, `Ok(0)` means no bytes are ready. The raw interface
+preserves every byte, including running status, real-time, and SysEx
 bytes. It also implements `embedded_hal_nb::serial::Read<u8>`. With the
 `embedded-io` feature, `rx.blocking()` implements `Read` and `ReadReady`.
 
-Service the receiver every few milliseconds. UART1 writes into 256 bytes of
-private SRAM. The BSP latches the count when eight bytes have arrived or the
-line has been quiet for 1.25 ms. Up to seven in-flight bytes are reserved.
-It rechecks the backlog after copying so a preempted reader can detect a lap
-before returning data. If the count is ambiguous or unread bytes exceed that
-budget, `RxError::Overrun` discards the backlog and restarts reception.
-Consumers can then release any notes held by this input and reset their parser.
+Service the receiver every few milliseconds. The [HAL](../wl82-hal/)
+latches the receive count when UART1 reports eight bytes or 1.25 ms of
+silence. Up to seven more bytes can arrive without a new count, so the BSP
+accepts at most 249 unread bytes in its 256-byte ring. It copies into
+temporary storage and rechecks the backlog before returning any bytes.
+
+At 10 bits per MIDI byte, the 16-bit count can wrap in about 21 seconds
+of continuous input. The BSP samples the clock before arming DMA so a long
+interruption immediately after startup counts toward the wrap check. If
+the count is ambiguous or the backlog exceeds the budget, the driver
+restarts reception and returns `RxError::Overrun` with the caller's buffer
+unchanged. Release any notes held by this input and reset the parser.
 
 Enable `fm1/midly` for `rx.into_midly()`. Its `read_events` method feeds
 borrowed `midly::live::LiveEvent` values to a callback. The parser retains
@@ -290,7 +301,7 @@ zero handling belong to the application.
 Build `./fm1/scripts/build-example.sh rticx-trs-midi` for the LCD diagnostic.
 Connect a MIDI source to the physical input, play a note, and release it.
 **NOTE OFF** should advance even if the sender sends no subsequent notes.
-The display also counts control changes, timing clocks and overruns.
+The display also counts control changes, timing clocks, and overruns.
 The FM-1's PLAY button returns to download mode.
 
 [Felucca UART1 setup](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/chip/fm1_uart.h) ·
@@ -349,7 +360,10 @@ They check CPU1 hold and debug-state restoration, the loader tag and
 printable version bytes, the board handoff, and TIMER5 installation and
 tick rollover. Separate P33 checks cover release on timeout, voltage
 steps, settling before retries, and the outcome of up to three attempts.
-The UART1 model checks claim, restart, and release. The SPI1 proofs run
+The UART1 model checks startup, restart, and shutdown. A preempted-read
+proof checks that a gap leaves the destination unchanged. It assumes a
+latched threshold survives count wrap and at least one clock tracks
+long interruptions. The SPI1 proofs run
 a reset command and a DMA transfer through the simulated HAL. They check
 strip bounds and show that late completion after timeout cannot release
 the strip. The full startup proof models the HAL transfers and checks

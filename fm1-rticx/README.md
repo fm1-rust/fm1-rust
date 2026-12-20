@@ -51,6 +51,12 @@ These screenshots show the examples running in [fm1-emu](https://github.com/joak
 | ![Oscilloscope showing an A4 sine wave at the DAC output](https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1-rticx/v0.1.1/docs/images/rticx-waveform.png) | [`rticx-waveform`][rticx-waveform-example]<br>Turn **PRESETS** to cycle through sine, triangle, sawtooth and square waves. With **SEL DAC** displayed, press **FX** to halve the output and watch the trace shrink. **SEL** switches between the oscillator and DAC. Tap a key to latch F3–G5, transpose up to an octave with **SELECT**, set velocity (0–127) with **MASTER**, or mute and resume with **PLAY/STOP**. |
 | ![Host terminal showing ready followed by two play+ and play- pairs](https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1-rticx/v0.1.1/docs/images/usb-log.png) | [`usb-log`][usb-log-example]<br>Tap and release **PLAY**, then [read the log over USB](#read-a-log-over-usb). The firmware records `ready` at startup, `play+` on press and `play-` on release. The LCD stays dark. |
 
+The [`rticx-trs-midi`](examples/rticx-trs-midi.rs) diagnostic moves
+`board.trs_midi.into_rx().into_midly()` into the TIMER5 task. Connect a
+MIDI source to the TRS input, play a note, and release it. Check that
+**NOTE OFF** advances even when the source goes silent. **OVERRUNS**
+should stay at zero. Tap **PLAY** to return to download mode.
+
 The [`rticx-timing`][rticx-timing-example] diagnostic is a hardware-only timing
 benchmark. It displays summary counters and [exports detailed results over USB](#hardware-timing-diagnostic).
 
