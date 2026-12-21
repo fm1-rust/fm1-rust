@@ -6,16 +6,19 @@
 //! the stack. A callback can change modes and invalidate both RX slots.
 
 use super::adapter::{Device, Radio};
-use super::baseband::{
-    Advertising, BB, Stop, open, set_priority, set_window, stop as stop_link, write_address,
-};
+use super::baseband::{BB, Stop, open, set_priority, set_window, stop as stop_link, write_address};
 use super::dma::{clear_rx_headers, prepare_rx, release_rx, rx_pdu, wipe_rx, write_payload};
-use super::registers::{elapsed_us, fm1_ble_col_wr, fm1_ble_link_irqs_on};
+use super::registers::elapsed_us;
 use super::rf::Step;
-use super::{Mode, fm1_ble_compiler_barrier, sync_peripherals};
+use super::state::Advertising;
+use super::{Mode, compiler_barrier, sync_peripherals};
 use crate::bluetooth::Handler;
 use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
 
+/// # Safety
+/// Keep the link stopped and grant CPU0 exclusive access to TX slot
+/// `index` (0 or 1) and its headers. Supply a legacy PDU of 8 to 39 bytes
+/// in CPU memory disjoint from the DMA slots.
 unsafe fn load_tx(index: usize, pdu: &[u8]) {
     // The adapter checks that each PDU includes the address and header.
     // The baseband stores TxAdd and RxAdd at bits 4 and 5 instead of 6 and 7.
@@ -29,7 +32,7 @@ unsafe fn load_tx(index: usize, pdu: &[u8]) {
         write_volatile(&raw mut BB.block.cb.txahdr[index], header);
         write_volatile(
             &raw mut BB.block.cb.txdhdr[index],
-            (payload.len() as u16) << 8,
+            u16::try_from(payload.len()).expect("legacy advertising payload") << 8,
         );
     }
 }
@@ -48,42 +51,39 @@ fn program(radio: &mut Radio) {
         write_volatile(&raw mut BB.block.cb.crcword[1], 0x55);
         set_window(50);
         write_volatile(&raw mut BB.block.cb.wincntl2, 50);
-        fm1_ble_col_wr(radio, 0, 1, u32::from(radio.state.adv.interval));
-        fm1_ble_col_wr(radio, 0, 15, 0x8000);
+        radio
+            .link
+            .write_column(1, u32::from(radio.state.adv.interval));
+        radio.link.write_column(15, 0x8000);
         write_volatile(&raw mut BB.block.cb.filtercntl, 0);
         write_volatile(&raw mut BB.block.cb.advidx, (3 << 14) | 1250);
-        fm1_ble_col_wr(radio, 0, 8, 0xc000);
-        fm1_ble_col_wr(radio, 0, 6, 0x41a5);
+        radio.link.write_column(8, 0xc000);
+        radio.link.write_column(6, 0x41a5);
         prepare_rx();
         radio.state.rx_next = 0;
         let config = &radio.state.adv;
-        load_tx(0, &config.adv[..usize::from(config.adv_len)]);
-        load_tx(1, &config.scan_rsp[..usize::from(config.scan_rsp_len)]);
+        load_tx(0, &config.packet);
+        load_tx(1, &config.scan_rsp);
         write_volatile(&raw mut BB.block.cb.txtog, 0);
         let options = &raw mut BB.block.cb.optcntl;
         write_volatile(options, read_volatile(options) & !0x10);
 
         // The advertiser address follows the two-byte link header.
-        let [_, _, a, b, c, d, e, f, ..] = config.adv;
-        write_address(&raw mut BB.block.cb.localadr, [a, b, c, d, e, f]);
+        let address = config.packet[2..8].try_into().expect("six address bytes");
+        write_address(&raw mut BB.block.cb.localadr, address);
         write_volatile(&raw mut BB.block.cb.format, 0xc);
         sync_peripherals();
-        fm1_ble_col_wr(radio, 0, 2, 0x2000);
-        fm1_ble_link_irqs_on(radio, 0);
-        fm1_ble_col_wr(radio, 0, 7, 0);
-        fm1_ble_col_wr(radio, 0, 0, 0);
-        fm1_ble_col_wr(radio, 0, 14, 0);
-        fm1_ble_col_wr(radio, 0, 0, 0);
-        fm1_ble_col_wr(radio, 0, 14, 0x8000);
+        radio.link.write_column(2, 0x2000);
+        radio.link.start_discovery();
         radio.state.mode = Mode::Advertising;
         radio.state.reconfigured = true;
         radio.rf.step(Step::AdvertisingStarted);
     }
 }
 
-pub(super) fn start(radio: &mut Radio, config: &Advertising) {
+pub(super) fn start(radio: &mut Radio, config: Advertising) {
     // Retain the packets to restart after a rejected connection request.
-    radio.state.adv = *config;
+    radio.state.adv = config;
     program(radio);
 }
 
@@ -123,10 +123,11 @@ enum Header {
 // by our address. Prefer the separate header when both layouts match.
 fn decode(
     bytes: &[u8; 36],
-    advertisement: &[u8; 39],
+    advertisement: &[u8],
     header: u8,
     len: u8,
 ) -> Option<(Request, Header)> {
+    let advertisement = advertisement.first_chunk::<8>()?;
     let addressed_to_us =
         |payload: &[u8]| payload[..6] != [0; 6] && payload[6..12] == advertisement[2..8];
     if addressed_to_us(bytes) {
@@ -155,15 +156,20 @@ fn decode(
     addressed_to_us(&bytes[2..]).then_some((kind, Header::Inline))
 }
 
+/// # Safety
+/// In the serialized CPU0 advertising IRQ, select an initialized RX slot
+/// (0 or 1). Even if metadata is pending, DMA must leave the 36 payload
+/// bytes stable during each copy and the two preceding bytes to CPU0.
+/// Finish using the returned pointer before slot release or reconfiguration.
 unsafe fn probe(radio: &Radio, index: usize) -> Option<(Request, *mut u8)> {
     // SAFETY: The advertising IRQ probes one of the two initialized slots.
-    // Read a bounded snapshot without borrowing memory that the radio can
-    // still update. Only CPU0 writes the two bytes before the DMA payload.
+    // The payload must be stable for the snapshot, but its metadata can
+    // arrive later. Only CPU0 writes the two bytes before the DMA payload.
     unsafe {
         let prefix = rx_pdu(index);
         let payload = prefix.add(2);
-        let advertisement = &radio.state.adv.adv;
-        let header = read_volatile(&raw const BB.block.cb.rxahdr[index]) as u8;
+        let advertisement = &radio.state.adv.packet;
+        let header = read_volatile(&raw const BB.block.cb.rxahdr[index]).to_le_bytes()[0];
         let len = (read_volatile(&raw const BB.block.cb.rxdhdr[index]) >> 8) as u8;
         let bytes = payload.cast::<[u8; 36]>().read();
         let (kind, source) = decode(&bytes, advertisement, header, len)?;
@@ -171,7 +177,9 @@ unsafe fn probe(radio: &Radio, index: usize) -> Option<(Request, *mut u8)> {
             Header::Inline => return Some((kind, payload)),
             // Sample again after checking the addresses, as the metadata
             // can change while the radio is completing the slot.
-            Header::Register => read_volatile(&raw const BB.block.cb.rxahdr[index]) as u8,
+            Header::Register => {
+                read_volatile(&raw const BB.block.cb.rxahdr[index]).to_le_bytes()[0]
+            }
             Header::Reconstructed(value) => value,
         };
         *prefix.add(1) = kind.payload_len();
@@ -192,6 +200,9 @@ impl Slot {
     }
 }
 
+/// # Safety
+/// Both slots must meet the requirements of [`probe`] for this advertising
+/// event. Discard the selection if a callback reconfigures the link.
 unsafe fn find(radio: &Radio) -> Option<Slot> {
     // SAFETY: Both indices are one bit. Probe the previous toggle first,
     // then the two completion flags in queue order, then the current toggle.
@@ -210,6 +221,11 @@ unsafe fn find(radio: &Radio) -> Option<Slot> {
     }
 }
 
+/// # Safety
+/// Pass a slot selected by [`find`] in this CPU0 advertising IRQ and the
+/// installed device with its separate packet buffer. The WL82 must allow
+/// the packet copy and defer reuse through the header clear or slot wipe
+/// that follows [`release_rx`]. A callback can invalidate both slots.
 unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usize) {
     // SAFETY: The IRQ selected this slot. Snapshot the complete CONNECT_IND
     // before release, and never lend DMA memory to the callback.
@@ -219,13 +235,13 @@ unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usiz
         let connect = match probe(radio, index) {
             Some((Request::Connect, pdu)) if status <= 1 => {
                 copy_nonoverlapping(pdu, device.packet.as_mut_ptr(), 36);
-                fm1_ble_compiler_barrier();
+                compiler_barrier();
                 true
             }
             _ => false,
         };
         release_rx(index);
-        radio.state.rx_next = (index ^ 1) as u8;
+        radio.state.rx_next = u8::from(index == 0);
         if !connect {
             wipe_rx(index);
             return;
@@ -237,6 +253,10 @@ unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usiz
     }
 }
 
+/// # Safety
+/// Start with a current [`find`] result. Keep both BLE vectors serialized
+/// and meet the copy and cleanup requirements of [`take`] for either slot
+/// of this advertising event.
 unsafe fn drain(radio: &mut Radio, device: &mut Device<impl Handler>, mut slot: Slot) {
     for _ in 0..2 {
         if radio.state.mode != Mode::Advertising || radio.state.reconfigured {
@@ -256,6 +276,10 @@ unsafe fn drain(radio: &mut Radio, device: &mut Device<impl Handler>, mut slot: 
     }
 }
 
+/// # Safety
+/// Call from the non-nesting CPU0 RX vector after acknowledging RX, with
+/// the installed radio and device advertising and both slots prepared for
+/// [`find`] and [`drain`]. Pass the TIMER4 count at IRQ entry as `t0`.
 pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler>, t0: u32) {
     // SAFETY: Only the CPU0 RX vector enters here, with advertising active.
     // Both deadlines are relative to the same IRQ entry timestamp.
@@ -287,6 +311,10 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
     }
 }
 
+/// # Safety
+/// Call from the non-nesting CPU0 event vector after acknowledging the
+/// event and any pending RX. The installed radio and device must still be
+/// advertising with both slots prepared for [`find`] and [`drain`].
 pub(super) unsafe fn receive_late(radio: &mut Radio, device: &mut Device<impl Handler>) {
     // SAFETY: The event IRQ already waited for this advertising event.
     // Refresh the prefix before draining the available slots without polling.

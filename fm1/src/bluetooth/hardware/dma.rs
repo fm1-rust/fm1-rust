@@ -4,7 +4,8 @@
 
 use super::adapter::{Device, Radio};
 use super::baseband::{BB, Baseband, RxBuffer, TxBuffer};
-use super::{Mode, advertising, fm1_ble_compiler_barrier, sync_peripherals};
+use super::state::TxSlot;
+use super::{Mode, advertising, compiler_barrier, sync_peripherals};
 use crate::bluetooth::Handler;
 use core::mem::offset_of;
 use core::ptr::{read_volatile, write_volatile};
@@ -16,6 +17,11 @@ const HEADER: usize = 2;
 
 // The control block holds 16-bit byte offsets, even on a 64-bit test host.
 // Derive both offsets from the device-visible layout at compile time.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "Both slot offsets are checked during constant evaluation"
+)]
 const fn payload_offsets(first: usize, stride: usize) -> [u16; 2] {
     let start = first + PAYLOAD;
     assert!(start + stride <= u16::MAX as usize);
@@ -42,18 +48,25 @@ fn tx_payload(index: usize) -> *mut u8 {
 pub(super) fn rx_pdu(index: usize) -> *mut u8 {
     (&raw mut BB)
         .cast::<u8>()
-        .wrapping_add(usize::from(RX[index]) - HEADER)
+        .wrapping_add(usize::from(RX[index]))
+        .wrapping_sub(HEADER)
 }
 
-// The caller owns the slot until its descriptor is published. Only the
-// DMA copy needs a raw destination. Callers construct payloads as slices.
+/// # Safety
+/// CPU0 must exclusively own TX slot `index` (0 or 1) until publication.
+/// `payload` must be disjoint from the slot. Keep the link stopped or the
+/// slot marked empty until the payload and headers are synchronized.
 pub(super) unsafe fn write_payload(index: usize, payload: &[u8]) {
-    assert!(payload.len() <= size_of::<TxBuffer>() - PAYLOAD);
+    const CAPACITY: usize = size_of::<TxBuffer>() - PAYLOAD;
+    assert!(payload.len() <= CAPACITY);
     // SAFETY: The selected slot is free, the bounds check excludes its
     // prefix, and callers supply CPU memory disjoint from both DMA slots.
     unsafe { core::ptr::copy_nonoverlapping(payload.as_ptr(), tx_payload(index), payload.len()) };
 }
 
+/// # Safety
+/// CPU0 must have confirmed that link zero is idle and must exclude
+/// other writers and link restarts while installing both TX offsets.
 pub(super) unsafe fn prepare_tx() {
     // SAFETY: Link setup has stopped the radio before reprogramming TX.
     unsafe {
@@ -63,6 +76,9 @@ pub(super) unsafe fn prepare_tx() {
     }
 }
 
+/// # Safety
+/// CPU0 must own both RX slots and their descriptors exclusively. Keep
+/// link zero stopped through the wipes, even after clearing the flags.
 pub(super) unsafe fn prepare_rx() {
     // SAFETY: Link setup owns both slots until it enables the new mode.
     // Install both addresses before clearing either ownership flag.
@@ -77,15 +93,25 @@ pub(super) unsafe fn prepare_rx() {
     }
 }
 
+/// # Safety
+/// CPU0 must be resetting a stopped link or retiring RX slot `index`
+/// (0 or 1) from the current event. Finish copying before clearing bit 0.
+/// For a slot selected by the advertising toggle, the WL82 must permit
+/// this write even if the flag is still clear. Any cleanup after release
+/// requires the radio to defer reuse until cleanup finishes.
 pub(super) unsafe fn release_rx(index: usize) {
-    // SAFETY: The caller has finished copying the completed RX packet or
-    // is resetting both ownership flags while the radio is stopped.
+    // SAFETY: The caller has finished any copy from this slot or is
+    // resetting both ownership flags while the radio is stopped.
     unsafe {
         let control = &raw mut BB.block.cb.rxbufcntl[index];
         write_volatile(control, read_volatile(control) & !1);
     }
 }
 
+/// # Safety
+/// CPU0 must have exclusive write access to RX slot `index` (0 or 1)
+/// and its headers and status. During advertising recovery the radio
+/// must leave these bytes idle through the wipe despite the cleared flag.
 pub(super) unsafe fn wipe_rx(index: usize) {
     // SAFETY: Link setup or advertising recovery is resetting this slot.
     // Only the first 40 bytes starting at byte 18 of the 284-byte slot
@@ -98,6 +124,10 @@ pub(super) unsafe fn wipe_rx(index: usize) {
     }
 }
 
+/// # Safety
+/// CPU0 must be retiring RX slot `index` (0 or 1). Its headers and
+/// status must remain exclusively accessible to CPU0 until the last
+/// write, including when advertising has already cleared the flag.
 pub(super) unsafe fn clear_rx_headers(index: usize) {
     // SAFETY: The mode handler is retiring this slot on CPU0. Read each
     // word back before clearing the next, as in the WL82 receive sequence.
@@ -110,6 +140,10 @@ pub(super) unsafe fn clear_rx_headers(index: usize) {
     }
 }
 
+/// # Safety
+/// The serialized CPU0 receive handler must select the previous RX slot
+/// `index` (0 or 1) of the live link. A pending header or status alone
+/// does not grant ownership of the payload.
 pub(super) unsafe fn has_rx_header(index: usize) -> bool {
     // SAFETY: The active receive handler samples the previous slot's
     // control words without borrowing the DMA buffer.
@@ -126,6 +160,9 @@ struct TxSnapshot {
 }
 
 impl TxSnapshot {
+    /// # Safety
+    /// CPU0 must hold the active connection's TX descriptors against
+    /// software updates. The radio can advance the toggle during the read.
     unsafe fn read() -> Self {
         // SAFETY: The connection IRQ samples the toggle followed by both
         // ownership flags. Hardware can switch slots between these reads.
@@ -161,9 +198,12 @@ fn tx_header(previous: u16, header: u8, len: u8) -> u16 {
     (previous & 4) | u16::from_le_bytes([flags, len])
 }
 
+/// # Safety
+/// The CPU0 handler must own this connection and have observed bit 0
+/// set in TX slot `index` (0 or 1). The slot must stay free until CPU0
+/// publishes it or a callback reconfigures the link.
 unsafe fn fill_tx(radio: &mut Radio, device: &mut Device<impl Handler>, index: usize) {
-    if radio.state.tx_rec[index] != 0 {
-        radio.state.tx_rec[index] = 0;
+    if radio.state.tx[index].take_ack() {
         radio.stats.acked = radio.stats.acked.wrapping_add(1);
         device.stack.tx_acked(radio);
         if radio.state.reconfigured {
@@ -186,7 +226,7 @@ unsafe fn fill_tx(radio: &mut Radio, device: &mut Device<impl Handler>, index: u
         return;
     };
 
-    let more = (header >> 4) & 1;
+    let more = header & 0x10 != 0;
     // SAFETY: The empty slot has 256 bytes after its prefix. The checked
     // payload fits and cannot overlap the private slot. Publish bytes and
     // headers before transferring ownership to hardware by clearing bit 0.
@@ -200,17 +240,23 @@ unsafe fn fill_tx(radio: &mut Radio, device: &mut Device<impl Handler>, index: u
             frame,
             (read_volatile(frame) & !0x40) | (u16::from(more) << 6),
         );
-        fm1_ble_compiler_barrier();
+        compiler_barrier();
         sync_peripherals();
         let control = &raw mut BB.block.cb.txbufcntl[index];
         write_volatile(control, read_volatile(control) & !1);
     }
-    radio.state.tx_rec[index] = 1;
-    radio.state.tx_md[index] = more;
-    radio.state.tx_at[index] = radio.state.last_evt;
+    radio.state.tx[index] = if more {
+        TxSlot::QueuedMore
+    } else {
+        TxSlot::Queued
+    };
     radio.stats.tx = radio.stats.tx.wrapping_add(1);
 }
 
+/// # Safety
+/// Call from the non-nesting CPU0 RX handler with the installed device
+/// and its unchanged connection. Both TX descriptors must be live, with
+/// bit 0 set for CPU-owned slots and the More Data bit writable while queued.
 pub(super) unsafe fn transmit(radio: &mut Radio, device: &mut Device<impl Handler>) {
     if radio.state.mode != Mode::Connected {
         return;
@@ -225,12 +271,11 @@ pub(super) unsafe fn transmit(radio: &mut Radio, device: &mut Device<impl Handle
         if slots.empty[index] {
             // SAFETY: This slot is free and belongs to the same connection.
             unsafe { fill_tx(radio, device, index) };
-        } else if radio.state.tx_rec[index] != 0
-            && radio.state.tx_md[index] == 0
+        } else if radio.state.tx[index] == TxSlot::Queued
             && device.stack.tx_pending(radio)
             && !radio.state.reconfigured
         {
-            radio.state.tx_md[index] = 1;
+            radio.state.tx[index] = TxSlot::QueuedMore;
             // SAFETY: The frame is still queued. Update only its More Data
             // flag and leave the hardware-owned payload untouched.
             unsafe {
@@ -252,9 +297,14 @@ fn rx_packet(header: u16) -> ([u8; 2], Option<usize>) {
     )
 }
 
+/// # Safety
+/// Call from a serialized CPU0 BLE handler with the installed device and
+/// both RX slots configured for the current mode. Connected slots with
+/// bit 0 set must remain CPU-owned until release or link reset. Advertising
+/// requires the late receive conditions of [`advertising::receive_late`].
 pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler>) {
     if radio.state.mode == Mode::Advertising {
-        fm1_ble_compiler_barrier();
+        compiler_barrier();
         // SAFETY: The CPU0 receive or event IRQ owns the advertising slots.
         unsafe { advertising::receive_late(radio, device) };
         return;
@@ -267,7 +317,7 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
             if read_volatile(&raw const BB.block.cb.rxbufcntl[index]) & 1 == 0 {
                 return;
             }
-            fm1_ble_compiler_barrier();
+            compiler_barrier();
             let header = read_volatile(&raw const BB.block.cb.rxdhdr[index]);
             let status = read_volatile(&raw const BB.block.cb.rxstat[index]);
             let _ = read_volatile(&raw const BB.block.cb.rxtog);
@@ -278,9 +328,6 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
         let valid = status & 0xf == 1;
         if valid {
             radio.state.rx_seen = true;
-        }
-        if radio.timing.first_rx == 0 {
-            radio.timing.first_rx = 1;
         }
         if !valid {
             radio.stats.rx_error = radio.stats.rx_error.wrapping_add(1);

@@ -4,7 +4,7 @@
 
 use super::adapter::{Device, Radio};
 use super::baseband::{self, BB, write_address};
-use super::registers::{elapsed_us, fm1_ble_col_wr};
+use super::registers::elapsed_us;
 use super::{Mode, connection, dma, scanning, sync_peripherals};
 use crate::bluetooth::{Connection, Handler};
 use crate::time::cycles;
@@ -70,7 +70,7 @@ pub(super) fn start(
         if !scanning::configure(radio, interval, window, 26) {
             return;
         }
-        fm1_ble_col_wr(radio, 0, 6, 0x2100 | 37);
+        radio.link.write_column(6, 0x2100 | 37);
         write_address(&raw mut BB.block.cb.localadr, own);
         write_volatile(&raw mut BB.block.cb.format, 8);
         let options = &raw mut BB.block.cb.optcntl;
@@ -96,7 +96,7 @@ pub(super) fn start(
         }
         write_volatile(&raw mut BB.block.cb.txtog, 0);
         sync_peripherals();
-        fm1_ble_col_wr(radio, 0, 2, 0x3000);
+        radio.link.write_column(2, 0x3000);
     }
 
     radio.state.scan_ch = 37;
@@ -106,7 +106,7 @@ pub(super) fn start(
     // keeps interrupt callbacks out until initialization is complete.
     unsafe {
         scanning::enable(radio);
-        fm1_ble_col_wr(radio, 0, 9, 1);
+        radio.link.write_column(9, 1);
     }
     radio.state.mode = Mode::Initiating;
     radio.state.reconfigured = true;
@@ -132,10 +132,18 @@ pub(super) fn stop(radio: &mut Radio) {
 // At 1 Mbit/s a byte occupies eight microseconds. Include one preamble
 // byte, four access address bytes, two header bytes, and three CRC bytes.
 // A packet that cannot have finished since start belongs to an older scan.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "At most (10 + 255) * 8 microseconds"
+)]
 fn airtime_us(len: u8) -> u32 {
     (10 + u32::from(len)) * 8
 }
 
+/// # Safety
+/// The CPU0 initiating handler must own RX slot `index` (0 or 1) for
+/// the current attempt. DMA must leave the slot untouched while software
+/// clears its status and reads the advertised addresses.
 unsafe fn take(radio: &mut Radio, index: usize) {
     // SAFETY: The initiating IRQ selected a completed slot or the previous
     // slot with a pending header. Preserve the header reads before clearing.
@@ -170,13 +178,18 @@ unsafe fn take(radio: &mut Radio, index: usize) {
     }
 }
 
+/// # Safety
+/// Call from the serialized CPU0 RX or event vector after acknowledging
+/// RX for the active attempt. Hardware must leave flagged slots to software
+/// until release. When neither flag is set, the previous slot with a
+/// pending header must also remain free of DMA through the address reads.
 pub(super) unsafe fn receive(radio: &mut Radio) {
     // SAFETY: Both radio vectors are serialized. Inspect each completed
     // slot before releasing it. The fallback only inspects the old slot.
     unsafe {
         let toggle = usize::from(read_volatile(&raw const BB.block.cb.rxtog) & 1);
         let mut took = false;
-        for index in 0..2 {
+        for index in [0, 1] {
             if read_volatile(&raw const BB.block.cb.rxbufcntl[index]) & 1 != 0 {
                 take(radio, index);
                 dma::release_rx(index);
@@ -189,6 +202,10 @@ pub(super) unsafe fn receive(radio: &mut Radio) {
     }
 }
 
+/// # Safety
+/// The CPU0 event handler must own the active initiating link and have
+/// serviced any pending RX for this event. The RX and TX slots must still
+/// be configured for this attempt so the central link can inherit them.
 pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>) {
     // SAFETY: The initiating event IRQ owns the configured link. Only a
     // matched peer can transfer its slots to the connection scheduler.

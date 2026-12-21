@@ -4,11 +4,8 @@
 
 use super::adapter::{Device, Radio};
 use super::baseband::BB;
-use super::registers::{
-    IrqMask, fm1_ble_event_ack, fm1_ble_event_tail, fm1_ble_rx_ack, fm1_ble_rx_pending,
-    install_irqs,
-};
-use super::{Mode, advertising, connection, dma, fm1_ble_compiler_barrier, initiating, scanning};
+use super::registers::{IrqMask, install_irqs};
+use super::{Mode, advertising, compiler_barrier, connection, dma, initiating, scanning};
 use crate::bluetooth::Handler;
 use crate::time::cycles;
 use core::ptr::read_volatile;
@@ -34,7 +31,6 @@ fn begin(radio: &mut Radio) -> u32 {
     radio.state.in_ble_irq = true;
     radio.state.reconfigured = false;
     let start = cycles();
-    radio.timing.isr_t0 = start;
     radio.rf.interrupt();
     start
 }
@@ -45,24 +41,29 @@ fn finish(radio: &mut Radio, start: u32) {
     radio.stats.isr_max_ticks = radio.stats.isr_max_ticks.max(duration);
 }
 
+/// # Safety
+/// Enter from the CPU0 RX vector with the installed radio and device.
+/// Exclude both BLE vectors and foreground access until return. For an
+/// active role, its DMA slots must still follow that role's ownership
+/// protocol. A late interrupt alone does not grant access to a slot.
 pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler>) {
     let start = begin(radio);
     let mode = radio.state.mode;
     // SAFETY: Dispatch holds the sole device borrow on CPU0. Acknowledge
     // before looking at the DMA descriptors for the interrupted mode.
     unsafe {
-        fm1_ble_rx_ack(radio, 0);
+        radio.link.ack_rx();
         match mode {
             Mode::Scanning => {
-                fm1_ble_compiler_barrier();
+                compiler_barrier();
                 scanning::receive(radio, device);
             }
             Mode::Initiating => {
-                fm1_ble_compiler_barrier();
+                compiler_barrier();
                 initiating::receive(radio);
             }
             Mode::Advertising => {
-                fm1_ble_compiler_barrier();
+                compiler_barrier();
                 advertising::receive(radio, device, start);
             }
             // A late vector can still require acknowledgement after stop.
@@ -84,21 +85,26 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
     finish(radio, start);
 }
 
+/// # Safety
+/// Enter once per CPU0 event interrupt with the installed radio and
+/// device. Exclude concurrent dispatch and foreground access through
+/// event retirement. Leave any pending RX for this handler to acknowledge
+/// and service against the current role's DMA descriptors.
 pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>) {
     let start = begin(radio);
     // SAFETY: Dispatch owns the radio and both IRQs are non-nesting.
     // A pending RX belongs to this event. Acknowledge and service it
     // before advancing the corresponding mode, then retire the event once.
     unsafe {
-        fm1_ble_event_ack(radio, 0);
-        let pending = fm1_ble_rx_pending(radio, 0);
+        radio.link.ack_event();
+        let pending = radio.link.rx_pending();
         if pending {
-            fm1_ble_rx_ack(radio, 0);
+            radio.link.ack_rx();
         }
         match radio.state.mode {
             Mode::Scanning => {
                 if pending {
-                    fm1_ble_compiler_barrier();
+                    compiler_barrier();
                     scanning::receive(radio, device);
                 }
                 if !radio.state.reconfigured {
@@ -107,7 +113,7 @@ pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>)
             }
             Mode::Initiating => {
                 if pending {
-                    fm1_ble_compiler_barrier();
+                    compiler_barrier();
                     initiating::receive(radio);
                 }
                 initiating::event(radio, device);
@@ -130,7 +136,7 @@ pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>)
                 connection::event(radio, device);
             }
         }
-        fm1_ble_event_tail(radio, 0);
+        radio.link.finish_event();
     }
     finish(radio, start);
 }

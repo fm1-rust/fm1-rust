@@ -3,12 +3,39 @@
 
 #![forbid(unsafe_code)]
 
-use super::baseband::Advertising;
 use super::connection::Pending;
 use super::initiating::Attempt;
 use super::registers::CYCLES_PER_US;
 use super::scanning::Backoff;
 use core::cell::Cell;
+use heapless::Vec;
+
+// Retain both packets across rejected connection attempts. These are CPU
+// copies, so only the bytes supplied by the caller need to be initialized.
+// A legacy PDU has a two-byte header, six address bytes, and up to 31 data
+// bytes. A single byte holds its length.
+type LegacyPdu = Vec<u8, 39, u8>;
+
+pub(super) struct Advertising {
+    pub(super) packet: LegacyPdu,
+    pub(super) scan_rsp: LegacyPdu,
+    pub(super) interval: u16,
+}
+
+impl Advertising {
+    pub(super) fn new(adv: &[u8], scan_rsp: &[u8], interval: u16) -> Self {
+        fn packet(bytes: &[u8]) -> LegacyPdu {
+            assert!(bytes.len() >= 8, "missing advertising header or address");
+            LegacyPdu::from_slice(bytes).expect("legacy advertising PDU fits in 39 bytes")
+        }
+
+        Self {
+            packet: packet(adv),
+            scan_rsp: packet(scan_rsp),
+            interval,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Mode {
@@ -39,10 +66,6 @@ pub(super) struct Stats {
 #[derive(Default)]
 pub(super) struct Timing {
     clock: Cell<(u32, u32)>,
-    pub(super) isr_t0: u32,
-    pub(super) conn_t0: u32,
-    pub(super) first_rx: u8,
-    pub(super) c3_seen: u8,
 }
 
 impl Timing {
@@ -68,6 +91,23 @@ fn advance_clock(base: u32, us: u32, now: u32) -> (u32, u32) {
     )
 }
 
+/// CPU bookkeeping for one connected TX slot. Only the hardware ownership
+/// flag can tell us when to refill it. These states record whether we owe
+/// the stack an acknowledgement and whether we already set More Data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TxSlot {
+    Idle,
+    Queued,
+    QueuedMore,
+}
+
+impl TxSlot {
+    /// Retire the previous submission before a callback can restart the link.
+    pub(super) fn take_ack(&mut self) -> bool {
+        core::mem::replace(self, Self::Idle) != Self::Idle
+    }
+}
+
 pub(super) struct DriverState {
     pub(super) mode: Mode,
     // A callback can stop and restart the same mode. The mode alone cannot
@@ -87,9 +127,7 @@ pub(super) struct DriverState {
     pub(super) rx_next: u8,
     pub(super) rx_sn: u8,
     pub(super) rx_seen: bool,
-    pub(super) tx_rec: [u8; 2],
-    pub(super) tx_md: [u8; 2],
-    pub(super) tx_at: [u16; 2],
+    pub(super) tx: [TxSlot; 2],
 
     pub(super) master: bool,
     pub(super) win_wide: bool,
@@ -132,16 +170,11 @@ impl DriverState {
             wide_from: 0,
             widening: 0,
             adv: Advertising {
-                adv: [0; 39],
-                adv_len: 0,
-                scan_rsp: [0; 39],
-                scan_rsp_len: 0,
+                packet: LegacyPdu::new(),
+                scan_rsp: LegacyPdu::new(),
                 interval: 0,
-                channels: 0,
             },
-            tx_rec: [0; 2],
-            tx_md: [0; 2],
-            tx_at: [0; 2],
+            tx: [TxSlot::Idle; 2],
             scan_ch: 0,
             scan_active: false,
             backoff: Backoff::new(),
@@ -150,6 +183,16 @@ impl DriverState {
             attempt: None,
             matched_at: 0,
         }
+    }
+}
+
+#[test]
+fn each_submitted_packet_is_acknowledged_once_even_with_more_data() {
+    let mut slots = [TxSlot::Queued, TxSlot::QueuedMore];
+    for slot in &mut slots {
+        assert!(slot.take_ack());
+        assert_eq!(*slot, TxSlot::Idle);
+        assert!(!slot.take_ack());
     }
 }
 

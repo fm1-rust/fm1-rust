@@ -151,6 +151,7 @@ pub trait Radio {
     /// Each slice is a complete PDU including the two-byte header and
     /// six-byte advertiser address. Bits 0, 1, and 2 of `channels`
     /// select primary advertising channels 37, 38, and 39, respectively.
+    /// The FM-1 uses a fixed configuration and only supports `0b111`.
     fn adv_start(&mut self, adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8);
 
     /// Stop advertising and responding to scan requests.

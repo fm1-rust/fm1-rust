@@ -2,7 +2,7 @@
 
 use super::{
     ChannelUpdate, ConnectionUpdate, Pending, Role, distance, first_anchor, widening_us,
-    window_offset,
+    window_offset, window_us,
 };
 
 fn pending(channels: u16, timing: u16) -> Pending {
@@ -55,11 +55,20 @@ fn widening_keeps_the_minimum_rounding_and_32_bit_wrap() {
         for interval in 0..=u16::MAX {
             let numerator = u64::from(interval) * 1_250 * ppm + 999_999;
             let drift = (numerator & 0xffff_ffff) / 1_000_000;
-            let expected = (2 + 2 * drift).max(16) as u32;
-            assert_eq!(widening_us(interval, sca as u8), expected);
+            let expected = (2 + 2 * drift).max(16);
+            let class = u8::try_from(sca).expect("eight SCA classes");
+            assert_eq!(u64::from(widening_us(interval, class)), expected);
         }
     }
     assert_eq!(widening_us(3200, 0xff), 1762);
+}
+
+#[test]
+fn first_and_updated_receive_windows_use_different_margins() {
+    assert_eq!(window_us(1, 2, 0), 2500);
+    assert_eq!(window_us(1, 1, 0), 1875);
+    assert_eq!(window_us(1, 1, 16), 1891);
+    assert_eq!(window_us(255, 1, 8590), 327_965);
 }
 
 #[test]
