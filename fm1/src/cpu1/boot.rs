@@ -32,8 +32,10 @@ static INITIAL_CAUSES: AtomicU32 = AtomicU32::new(0);
 unsafe extern "C" {
     fn __fm1_cpu1_boot_entry();
     fn __fm1_cpu1_boot_exception();
-    static __fm1_cpu1_boot_usp: u8;
-    static fm1_cpu1_sstack_top: u8;
+    // These labels mark the exclusive ends of the stacks. The next byte
+    // can belong to the painted supervisor stack or the writable fault record.
+    static __fm1_cpu1_boot_usp: [u8; 0];
+    static fm1_cpu1_sstack_top: [u8; 0];
     static mut fm1_cpu1_response: [u32; 8];
     fn fm1_cpu1_seed(challenge: u32);
     // The assembly reader issues CSYNC and reads one permanently reserved word.

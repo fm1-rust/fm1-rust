@@ -4,10 +4,11 @@ use super::{PAGE, partition};
 
 #[cfg(fm1)]
 unsafe extern "C" {
-    // Absolute linker symbols. Only their addresses have meaning.
-    static __fm1_storage_start: u8;
-    static __fm1_storage_slots: u8;
-    static __fm1_storage_copy_sectors: u8;
+    // fm1-storage.x encodes a flash offset and two counts as absolute
+    // symbol values. It reserves no bytes at those addresses.
+    static __fm1_storage_start: [u8; 0];
+    static __fm1_storage_slots: [u8; 0];
+    static __fm1_storage_copy_sectors: [u8; 0];
 
     // The native entry checks the calling core, owns its SRAM handshake
     // words and restores the caller's interrupt mask before returning.
