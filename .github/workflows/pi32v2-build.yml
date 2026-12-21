@@ -28,10 +28,10 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     env:
-      RUST_TAG: pi32v2-1.100.1-1
-      RUST_TOOLS_SHA256: 1145344220bcac252a201610f1179e64f4dd6457ae2abb9c0da7ac9e1b7b5cf7
-      LLVM_TAG: pi32v2-23.1.8-1
-      LLVM_TOOLS_SHA256: 8d013f7bd8491f7328cb08789554fac22fdd7e6a43b58513aa7281c6c7c9e198
+      RUST_TAG: pi32v2-1.100.1-2
+      RUST_TOOLS_SHA256: 47f5ca30e782e077edfa2c35177d3cbc8082d69b23755cd092b22050c9df9af1
+      LLVM_TAG: pi32v2-23.1.8-3
+      LLVM_TOOLS_SHA256: 8d4a54492e2bff33bc9418750c7beba26faa4363df3eb2faab69240d8273488a
       PI32V2_ISA: ${{ github.workspace }}/.ci/pi32v2-isa
       RUSTUP_TOOLCHAIN: 1.100.1
     steps:
