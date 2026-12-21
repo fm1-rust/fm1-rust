@@ -29,24 +29,25 @@ fn local_header_and_address_are_required_for_a_match() {
 }
 
 #[test]
-fn separate_header_takes_precedence_over_length_and_payload() {
+fn separate_header_requires_a_complete_request_of_the_matching_length() {
     let adv = advertisement();
     let bytes = payload();
     for header in 0..=u8::MAX {
-        for len in [0, 12, 34, 255] {
-            let expected = match header & 0xf {
-                3 => (Request::Scan, Header::Register),
-                5 => (Request::Connect, Header::Register),
-                _ if len == 34 => (Request::Connect, Header::Reconstructed(0x45)),
-                _ => (Request::Scan, Header::Reconstructed(0x43)),
+        for len in [0, 11, 12, 13, 33, 34, 35, 255] {
+            let expected = match len {
+                12 if header & 0xf == 3 => Some((Request::Scan, Header::Register)),
+                34 if header & 0xf == 5 => Some((Request::Connect, Header::Register)),
+                12 if header & 0xf != 5 => Some((Request::Scan, Header::Reconstructed(0x43))),
+                34 if header & 0xf != 3 => Some((Request::Connect, Header::Reconstructed(0x45))),
+                _ => None,
             };
-            assert_eq!(decode(&bytes, &adv, header, len), Some(expected));
+            assert_eq!(decode(&bytes, &adv, header, len), expected);
         }
     }
 }
 
 #[test]
-fn fallback_uses_only_the_connection_fields_after_both_addresses() {
+fn fallback_never_infers_length_from_stale_connection_fields() {
     let mut adv = advertisement();
     adv[0] = 0x40;
     for i in 12..36 {
@@ -56,10 +57,9 @@ fn fallback_uses_only_the_connection_fields_after_both_addresses() {
         let connect = (Request::Connect, Header::Reconstructed(0xc5));
         assert_eq!(decode(&bytes, &adv, 0, 12), Some(scan));
         assert_eq!(decode(&bytes, &adv, 0, 34), Some(connect));
-        assert_eq!(
-            decode(&bytes, &adv, 0, 0),
-            Some(if i < 34 { connect } else { scan })
-        );
+        assert_eq!(decode(&bytes, &adv, 0, 0), None);
+        assert_eq!(decode(&bytes, &adv, 5, 12), None);
+        assert_eq!(decode(&bytes, &adv, 5, 33), None);
     }
 }
 
@@ -75,6 +75,20 @@ fn inline_header_requires_matching_type_and_length() {
         );
         bytes[1] = len + 1;
         assert_eq!(decode(&bytes, &advertisement(), 0, 0), None);
+    }
+}
+
+#[test]
+fn inline_header_cannot_override_a_conflicting_request_report() {
+    let mut bytes = [0; 36];
+    bytes[..2].copy_from_slice(&[0x85, 34]);
+    bytes[2..14].copy_from_slice(&payload()[..12]);
+    let adv = advertisement();
+    let inline = Some((Request::Connect, Header::Inline));
+    assert_eq!(decode(&bytes, &adv, 0, 0), inline);
+    assert_eq!(decode(&bytes, &adv, 0x85, 34), inline);
+    for (header, len) in [(0x83, 12), (0x83, 0), (0, 12), (0x85, 33)] {
+        assert_eq!(decode(&bytes, &adv, header, len), None);
     }
 }
 

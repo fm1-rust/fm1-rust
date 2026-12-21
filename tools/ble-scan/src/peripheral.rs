@@ -7,6 +7,7 @@
 mod clock;
 #[cfg(target_os = "none")]
 mod runtime;
+mod start_error;
 
 use core::{
     cell::Cell,
@@ -307,10 +308,13 @@ fn run(mut board: Board) -> ! {
     let mut controls = board.panel.into_controls();
     let mut keyboard = Keyboard::default();
     let meter = Monitor::default();
-    let Ok(controller) = Controller::start(board.bluetooth) else {
-        line(&mut lcd, 62, "RADIO ERROR", Rgb565::RED);
-        loop {
-            keyboard.poll(&mut controls, &meter);
+    let controller = match Controller::start(board.bluetooth) {
+        Ok(controller) => controller,
+        Err(error) => {
+            line(&mut lcd, 62, start_error::message(error), Rgb565::RED);
+            loop {
+                keyboard.poll(&mut controls, &meter);
+            }
         }
     };
     let address = Address::random(controller.address());

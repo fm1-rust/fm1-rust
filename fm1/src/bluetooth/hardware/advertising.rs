@@ -126,17 +126,18 @@ fn decode(
     let addressed_to_us =
         |payload: &[u8]| payload[..6] != [0; 6] && payload[6..12] == advertisement[2..8];
     if addressed_to_us(bytes) {
-        // The metadata can lag the data. Keep the observed fallback for a
-        // missing type. Only CONNECT_IND carries 22 bytes after the addresses.
-        let kind = match header & 0x0f {
-            3 => return Some((Request::Scan, Header::Register)),
-            5 => return Some((Request::Connect, Header::Register)),
-            _ => match len {
-                12 => Request::Scan,
-                34 => Request::Connect,
-                _ if bytes[12..34] != [0; 22] => Request::Connect,
-                _ => Request::Scan,
-            },
+        // A filled bit grants ownership. Only the reported length tells us
+        // whether the 22 bytes after the addresses belong to this transfer.
+        // They can survive from an earlier unflagged CONNECT_IND.
+        let kind = match (header & 0x0f, len) {
+            (3, 12) => return Some((Request::Scan, Header::Register)),
+            (5, 34) => return Some((Request::Connect, Header::Register)),
+            (3 | 5, _) => return None,
+            // The type can lag the length on the WL82. Reconstruct a
+            // missing type only for a complete request of a known size.
+            (_, 12) => Request::Scan,
+            (_, 34) => Request::Connect,
+            _ => return None,
         };
         // Assume a random sender address and copy our advertised TxAdd to RxAdd.
         let header = kind as u8 | 0x40 | ((advertisement[0] & 0x40) << 1);
@@ -148,6 +149,14 @@ fn decode(
         (5, 34) => Request::Connect,
         _ => return None,
     };
+    // The first bytes of a sender address can look like an inline header.
+    // Do not let them override a known request type or a shorter transfer.
+    // In particular, a SCAN_REQ can leave two old bytes in the apparent
+    // inline destination. Keep the inline fallback for absent metadata.
+    let reported = header & 0x0f;
+    if (matches!(reported, 3 | 5) && reported != kind as u8) || (len != 0 && len < bytes[1]) {
+        return None;
+    }
     addressed_to_us(&bytes[2..]).then_some((kind, Header::Inline))
 }
 
@@ -209,7 +218,7 @@ unsafe fn copy_flagged(radio: &Radio, index: usize, packet: &mut [u8; 257]) -> b
             Header::Reconstructed(header) => header,
             _ => report.kind(),
         };
-        packet[1] = 34;
+        packet[1] = report.len();
         packet[2..36].copy_from_slice(&bytes[..34]);
     }
     true

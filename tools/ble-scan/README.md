@@ -164,7 +164,8 @@ If all three supply setup attempts fail, the scanner stops before
 means the bridge was already selected or busy. `P33 TIMEOUT` means
 a byte transfer did not finish within the poll limit. Hold PLAY for
 two seconds to exit. A successful setup only confirms that the bridge
-transactions completed.
+transactions completed. The peripheral and waveform images display
+the same P33 errors if the BSP refuses to start the radio.
 
 For each start, release PLAY and check for `SCANNING`, then `PAUSED`,
 then `SCANNING` again. Check reception with a known advertiser as in

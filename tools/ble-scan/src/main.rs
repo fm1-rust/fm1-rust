@@ -17,6 +17,7 @@ mod midi_display;
 mod reports;
 #[cfg(target_os = "none")]
 mod runtime;
+mod start_error;
 
 use central::{Status, scan_config};
 use core::{
@@ -87,24 +88,14 @@ fn run(mut board: Board) -> ! {
     }
     let mut exit = Exit::default();
     if let fm1::power::SupplySetup::Failed(error) = board.supply_setup {
-        let message = match error {
-            fm1::power::Error::Busy => "P33 BUSY",
-            fm1::power::Error::Timeout => "P33 TIMEOUT",
-        };
+        let message = start_error::message(StartError::SupplySetup(error));
         exit.error(&mut board.panel, &mut lcd, message);
     }
     line(&mut lcd, 62, "02 START WL82", Rgb565::CYAN);
     let controller = match Controller::start(board.bluetooth) {
         Ok(controller) => controller,
         Err(error) => {
-            let message = match error {
-                StartError::Calibration => "CALIBRATION FAILED",
-                StartError::InterruptInUse => "IRQ IN USE",
-                StartError::Address => "ADDRESS ERROR",
-                StartError::Cpu1Active => "CPU1 BUSY",
-                _ => "RADIO UNAVAILABLE",
-            };
-            exit.error(&mut board.panel, &mut lcd, message);
+            exit.error(&mut board.panel, &mut lcd, start_error::message(error));
         }
     };
 

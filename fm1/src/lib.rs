@@ -195,6 +195,7 @@ impl Board {
             #[cfg(feature = "bluetooth")]
             bluetooth: bluetooth::BluetoothPort {
                 core: Token::new(),
+                supply_setup,
                 #[cfg(fm1)]
                 baseband: peripherals.baseband,
                 #[cfg(fm1)]

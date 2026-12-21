@@ -14,16 +14,16 @@ mod connect;
 mod midi;
 mod reports;
 mod scope;
+mod start_error;
 mod startup;
 
 use central::{Status, scan_config};
 use core::{cell::Cell, future::poll_fn, pin::pin, task::Poll};
 use embassy_time::Timer;
-#[cfg(target_os = "none")]
-use fm1_bluetooth::StartError;
 use fm1_bluetooth::hci::{Controller, SetupReport};
 use fm1_graphics::{Rgb565, palette};
 use reports::Reports;
+use start_error::STOP_FAILED;
 use startup::{Phase, Stage};
 use static_cell::StaticCell;
 use trouble_host::prelude::Scanner;
@@ -83,20 +83,6 @@ impl Link {
             hci: setup.map_or(0, |s| s.status),
             att: r.input.att_error,
         }
-    }
-}
-
-const STOP_FAILED: &str = "WL82 BUSY / RESET";
-
-#[cfg(target_os = "none")]
-fn failure(err: StartError) -> &'static str {
-    match err {
-        StartError::StopFailed => STOP_FAILED,
-        StartError::Calibration => "CALIBRATION FAILED",
-        StartError::InterruptInUse => "IRQ IN USE",
-        StartError::Address => "ADDRESS ERROR",
-        StartError::Cpu1Active => "CPU1 BUSY",
-        _ => "RADIO UNAVAILABLE",
     }
 }
 
@@ -202,8 +188,9 @@ async fn run<P: FnMut(Link), R: Fn() -> bool>(
 #[fm1_rticx::app(dispatchers = [SOFT0, SOFT1])]
 mod app {
     use crate::{
-        Link, clock, failure, run,
+        Link, clock, run,
         scope::{self, Frame, PanelState, Tone},
+        start_error,
         startup::{self, Stage},
     };
     use core::sync::atomic::Ordering;
@@ -245,7 +232,7 @@ mod app {
         grid.paint(&mut lcd).expect("boot status");
         let (port, link) = match Controller::prepare(board.bluetooth) {
             Ok(port) => (Some(port), Link::initial("STARTING HOST", palette::CYAN)),
-            Err(err) => (None, Link::initial(failure(err), palette::RED)),
+            Err(err) => (None, Link::initial(start_error::message(err), palette::RED)),
         };
         // Only the blocking path is available before RTICX enables SPI1.
         // Preserve a real calibration failure even if no task runs.

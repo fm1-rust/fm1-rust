@@ -158,6 +158,14 @@ fn wait_idle(
 }
 
 impl Link {
+    /// Host replays model SRAM transitions without issuing MMIO commands.
+    ///
+    /// # Safety
+    /// Serialize link access under the replay lock and pass a valid column
+    /// and value, as required by the hardware implementation.
+    #[cfg(all(test, not(fm1)))]
+    pub(super) unsafe fn write_column(&mut self, _: u8, _: u32) {}
+
     #[cfg(any(fm1, test))]
     pub(super) fn new(bb: wl82_pac::Baseband) -> Self {
         Self(bb)
@@ -173,6 +181,7 @@ impl Link {
         clippy::cast_possible_truncation,
         reason = "Each column holds the low 16 bits"
     )]
+    #[cfg(any(fm1, not(test)))]
     pub(super) unsafe fn write_column(&mut self, column: u8, data: u32) {
         // SAFETY: The caller owns the selected entry. The PAC writes a
         // 32-bit word with only DATA populated. Order it before COLCMD
