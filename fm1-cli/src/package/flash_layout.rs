@@ -219,6 +219,21 @@ impl Linker {
         self.check_stack_paint(main, &original)?;
         self.check_wrapped_start(main)?;
 
+        // The flash-off code must stay self-contained even without
+        // --emit-relocs or a separate post-link verification step.
+        let storage = format!("{main}.section .fm1_storage_ram,\"ax\"\n");
+        fs::write(&source, format!("{storage}call main\nrts\n"))?;
+        self.assemble(&source, "test.o")?;
+        self.link_objects(&plain, Some("prohibited cross reference"))?;
+        // A halfword of SRAM code followed by over-aligned data must
+        // still form a contiguous, word-aligned CRT copy.
+        fs::write(
+            &source,
+            format!("{storage}rts\n.data\n.balign 32\n.long 1\n"),
+        )?;
+        self.assemble(&source, "test.o")?;
+        self.link_objects(&plain, None)?;
+
         // Both kinds of legacy input precede the radio in the object file.
         // The linker must still put the radio first in SRAM.
         let ram = format!(

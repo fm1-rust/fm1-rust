@@ -32,12 +32,19 @@ use Event::*;
 
 struct Flash {
     mem: Memory,
+    ram: core::ops::Range<u32>,
     events: VecDeque<Event>,
     spi: u32,
 }
 
 impl Bus for Flash {
     fn fetch32(&mut self, addr: u32) -> u32 {
+        // fm1-core scans up to eight instructions past a call when checking
+        // flag use, even when reset never returns. Pad decoder lookahead
+        // only. The step loop checks every executed PC against the real end.
+        if (self.ram.end..self.ram.end + 64).contains(&addr) {
+            return 0;
+        }
         self.mem.code_word(addr)
     }
     fn read8(&mut self, addr: u32) -> u8 {
@@ -47,7 +54,7 @@ impl Bus for Flash {
         self.mem.read16(addr)
     }
     fn read32(&mut self, addr: u32) -> u32 {
-        if (STACK - 1024..STACK).contains(&addr) {
+        if (STACK - 1024..STACK).contains(&addr) || self.ram.contains(&addr) {
             return self.mem.read32(addr);
         }
         match self.events.pop_front() {
@@ -161,8 +168,17 @@ fn run(elf: &Elf<'_>, case: Case, op: u32, address: u32, result: u32) -> Result<
             writable: op == 1,
         });
     }
+    // LLVM can lower the peer dispatch to a table of branch offsets or
+    // destinations. Only allow data reads from the copied SRAM code.
+    let ram = symbol(elf, "__fm1_storage_ram_start")?..symbol(elf, "__fm1_storage_ram_end")?;
+    mem.data.push(Region {
+        start: ram.start,
+        data: ram.clone().map(|addr| mem.code_word(addr) as u8).collect(),
+        writable: false,
+    });
     let mut bus = Flash {
         mem,
+        ram,
         events: VecDeque::new(),
         spi: 0x1029,
     };
@@ -204,7 +220,6 @@ fn run(elf: &Elf<'_>, case: Case, op: u32, address: u32, result: u32) -> Result<
     if !reset {
         bus.events.push_back(Csync);
     }
-    let ram = symbol(elf, "__fm1_storage_ram_start")?..symbol(elf, "__fm1_storage_ram_end")?;
     let mut cpu = Cpu::new(symbol(elf, "fm1_storage_ram_transfer")?);
     cpu.sp = STACK;
     cpu.rets = RETURN;
@@ -216,7 +231,7 @@ fn run(elf: &Elf<'_>, case: Case, op: u32, address: u32, result: u32) -> Result<
     let budget = if case == StuckSpi { 1_000_000 } else { 20_000 };
     for _ in 0..budget {
         let pc = cpu.pc;
-        assert!(ram.contains(&pc), "{case:?} escaped SRAM at {pc:#x}");
+        assert!(bus.ram.contains(&pc), "{case:?} escaped SRAM at {pc:#x}");
         let remaining = bus.events.len();
         match bus.mem.code_word(pc) as u16 {
             0x0020 => assert_eq!(bus.events.pop_front(), Some(Csync)),
