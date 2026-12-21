@@ -23,26 +23,27 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
     let bss = symbol(elf, "__bss_start")?..symbol(elf, "__bss_end")?;
     // The CRT uses these same symbols. Check them against the sections
     // before trusting the ranges, including blink's empty .data.
-    let data = elf
-        .section_header_by_name(".data")?
-        .ok_or("missing .data")?;
     let zero = elf.section_header_by_name(".bss")?.ok_or("missing .bss")?;
-    for (name, section, range) in [
-        (".data", &data, data_start..data_end),
-        (".bss", &zero, bss.clone()),
-    ] {
-        assert_eq!(
-            u64::from(range.start),
-            section.sh_addr,
-            "wrong {name} start"
-        );
-        assert_eq!(
-            u64::from(range.end),
-            section.sh_addr + section.sh_size,
-            "wrong {name} end"
-        );
-    }
-    if data.sh_size != 0 {
+    assert_eq!(u64::from(bss.start), zero.sh_addr, "wrong .bss start");
+    assert_eq!(
+        u64::from(bss.end),
+        zero.sh_addr + zero.sh_size,
+        "wrong .bss end"
+    );
+    // The flash-off code and .data can occupy distinct PT_LOAD segments.
+    // Check that the CRT's single copy covers both without any gaps.
+    let mut cursor = u64::from(data_start);
+    for name in [".fm1_storage_ram", ".data"] {
+        let Some(data) = elf.section_header_by_name(name)? else {
+            if name == ".data" {
+                return Err("missing .data".into());
+            }
+            continue;
+        };
+        assert_eq!(cursor, data.sh_addr, "wrong {name} start");
+        if data.sh_size == 0 {
+            continue;
+        }
         // fm1-cli places file bytes in flash at the PT_LOAD physical
         // address. The section can begin partway through the segment.
         let segment = elf
@@ -55,9 +56,11 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
                     && data.sh_offset + data.sh_size <= p.p_offset + p.p_filesz
                     && p.p_vaddr + (data.sh_offset - p.p_offset) == data.sh_addr
             })
-            .ok_or("missing load segment for .data")?;
+            .ok_or_else(|| format!("missing load segment for {name}"))?;
         let flash = segment.p_paddr + (data.sh_offset - segment.p_offset);
-        assert_eq!(u64::from(load), flash, "wrong .data load address");
+        let expected = u64::from(load) + (cursor - u64::from(data_start));
+        assert_eq!(expected, flash, "wrong {name} load address");
+        cursor += data.sh_size;
         let (bytes, _) = elf.section_data(&data)?;
         mem.data.push(Region {
             start: flash.try_into()?,
@@ -65,6 +68,7 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
             writable: false,
         });
     }
+    assert_eq!(cursor, u64::from(data_end), "wrong CRT copy end");
     // Poison application RAM so the first claim depends on the CRT clear.
     // Keep the retained vector separate from the stacks and statics.
     for (start, len, fill) in [

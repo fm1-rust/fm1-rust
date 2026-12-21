@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT-0 */
 /* Start-up of an FM-1 application built with the open toolchain. m-bootloader calls the entry (0x02000120) with
    interrupts disabled, on its own stacks (m-bootloader docs/SPEC.md section 6.5); this sets up the application's
-   stacks, saves the optional loader identity, copies .data, clears .bss and calls main. */
+   stacks, saves the optional loader identity, copies SRAM code and .data, clears .bss and calls main. */
 
 	/* All three addresses are word aligned. An empty range reads nothing. */
 	.macro copy_words source, begin, end

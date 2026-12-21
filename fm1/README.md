@@ -624,6 +624,11 @@ both slots are initialized, a normal boot performs no erase or program.
 The defaults live in the application image, so provisioning needs no padding
 or writes to the flash between the application and its records.
 
+The linker rejects direct references from `.fm1_storage_ram` into the BSP's
+flash sections. Even a slice iterator can become an out-of-line call into
+flash. If this fails in an unoptimized build, use the `firmware` profile.
+Indirect transfers and CPU1 stack usage still need linked-image checks.
+
 The flash and firmware update builds check relocations from the SRAM section and
 execute the linked CPU0 routine with no flash instructions mapped. The
 scripted SPI0 bus checks command bytes, chip select, polling, and register
@@ -1028,7 +1033,8 @@ leaving up to 480 KiB for the following sections in address order.
 | `.fm1_stage`, `.fm1_plugins`, `.fm1_app` | Uninitialized application storage with separate output names for existing linker scripts |
 | `.fm1_uninit` | Storage the startup code neither copies nor clears |
 | `.bss` | Zeroed statics |
-| `.data` | Initialized statics and the code that runs from SRAM, at `0x01c40000` or above |
+| `.fm1_storage_ram` | Flash transaction and CPU1 park code, when linked, at `0x01c40000` or above |
+| `.data` | Initialized statics and other SRAM code, copied together with `.fm1_storage_ram` |
 | `.cpu1_scratch` | CPU1 mailbox and probe stacks when linked |
 | `.fm1_loader_id` | 48 bytes when the application links `identity::bootloader()` |
 

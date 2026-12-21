@@ -193,6 +193,7 @@ fn acquire() -> Peer {
     Peer::acquire(
         LIVE_REPLY.load(SeqCst),
         || read(C1_CON) & (RUN | HOLD) == RUN,
+        #[inline(always)]
         |requested| {
             if !requested {
                 start = read(TICKS);
@@ -200,13 +201,15 @@ fn acquire() -> Peer {
             let expected = if requested { ACK } else { 0 };
             // Share one 5 ms deadline between draining and acknowledging.
             // The poll count also bounds refusal if TIMER4 has stopped.
-            for _ in 0..100_000 {
+            let mut remaining = 100_000u32;
+            while remaining != 0 {
                 if read(TICKS).wrapping_sub(start) >= PEER_TIMEOUT {
                     break;
                 }
                 if ACK_WORD.0.load(SeqCst) == expected {
                     return true;
                 }
+                remaining = remaining.wrapping_sub(1);
             }
             false
         },
@@ -222,7 +225,7 @@ fn acquire() -> Peer {
 #[unsafe(link_section = ".fm1_storage_ram")]
 #[inline(never)]
 unsafe extern "C" fn transfer(op: Op, address: usize, page: &mut [u8; PAGE], len: usize) -> u32 {
-    let Some(data) = page.get_mut(..len) else {
+    let Some((data, _)) = page.split_at_mut_checked(len) else {
         return RANGE;
     };
     if len != 0 && !matches!(op, Op::Read | Op::Program) {
@@ -288,10 +291,9 @@ fn reset() -> ! {
     // resetting into ROM, even when the last byte timed out.
     select(false);
     let start = read(TICKS);
-    for _ in 0..100_000_000 {
-        if read(TICKS).wrapping_sub(start) >= NOR_TIMEOUT {
-            break;
-        }
+    let mut remaining = 100_000_000u32;
+    while remaining != 0 && read(TICKS).wrapping_sub(start) < NOR_TIMEOUT {
+        remaining = remaining.wrapping_sub(1);
     }
     write(RESET, read(RESET) | 16);
     sync();
@@ -345,7 +347,7 @@ fn status() -> u8 {
 }
 
 #[inline(always)]
-fn nor(op: Op, address: usize, data: &mut [u8]) -> u32 {
+fn nor(op: Op, address: usize, mut data: &mut [u8]) -> u32 {
     if op == Op::Probe {
         command(0x9f);
         let id = [receive(), receive(), receive()];
@@ -379,7 +381,9 @@ fn nor(op: Op, address: usize, data: &mut [u8]) -> u32 {
         byte(hi, false);
         byte(mid, false);
         byte(lo, false);
-        for b in data {
+        // At opt-level "z" a for loop can call IntoIterator in flash.
+        while let [b, tail @ ..] = data {
+            data = tail;
             if reading {
                 *b = receive();
             } else {

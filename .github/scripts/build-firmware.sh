@@ -31,6 +31,7 @@ if [[ $package == fm1 ]]; then
     ./fm1/scripts/host-tool.sh checks cpu1-hold "${FM1_OUT:-target/firmware}/cpu1-probe.elf"
     ./fm1/scripts/host-tool.sh checks cpu1-stack "${FM1_OUT:-target/firmware}/stack-test.elf"
     ./fm1/scripts/host-tool.sh checks board-claim "${FM1_OUT:-target/firmware}/blink.elf"
+    ./fm1/scripts/host-tool.sh checks board-claim "${FM1_OUT:-target/firmware}/flash-store.elf"
     ./.github/scripts/test-hub-install.sh "$FM1_FELUCCA_BSP" "${FM1_OUT:-target/firmware}/firmware-update"
     # Cargo features unify. Enabling the probe dependency must leave an
     # ordinary image's reset path and SRAM layout intact.

@@ -36,20 +36,25 @@ SECTIONS {
   .fm1_app (NOLOAD) : { *(.fm1_app .fm1_app.*) } > ram
   .fm1_uninit (NOLOAD) : { *(.fm1_uninit .fm1_uninit.*) } > ram
   .bss (NOLOAD) : ALIGN(4) { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > ram
-  /* .data holds the code that runs from SRAM. A direct call reaches 4 MiB, so from 0x01C00000 it could not be
-     called from flash, nor call back. Round the destination up to the strictest
-     input alignment. The CRT also copies whole words from the flash load address. */
-  .data ALIGN(MAX(__bss_end, 0x01C40000), ALIGNOF(.data)) : ALIGN(4) {
-    __data_start = .;
-    *(.cpu1.text*)
+  /* Keep SRAM code within direct call range (4 MiB) of flash. Isolate
+     the flash driver so LLD can reject references back into XIP. Keep
+     one contiguous CRT copy with the same alignment in flash and SRAM,
+     even with over-aligned data or an empty driver. */
+  .fm1_storage_ram ALIGN(MAX(__bss_end, 0x01C40000), ALIGNOF(.fm1_storage_ram)) : ALIGN(MAX(4, ALIGNOF(.data))) {
     __fm1_storage_ram_start = .;
     *(.fm1_storage_ram)
     __fm1_storage_ram_end = .;
+    . = ALIGN(ALIGNOF(.data));
+  } > ram AT> flash
+  .data : ALIGN(4) {
+    *(.cpu1.text*)
     *(.data*)
     . = ALIGN(4);
     __data_end = .;
   } > ram AT> flash
-  __data_load = LOADADDR(.data);
+  __data_start = ADDR(.fm1_storage_ram);
+  /* Empty output sections can lack a separate flash load address. */
+  __data_load = LOADADDR(.data) - SIZEOF(.fm1_storage_ram);
   .cpu1_scratch (NOLOAD) : { *(.cpu1.scratch) } > ram
   /* Above the .data floor, clear of the original record at 0x01c02040.
      Empty unless the application links the bootloader identity reader. */
@@ -70,6 +75,17 @@ ASSERT(SIZEOF(.fm1_loader_id) == 0 ||
 ASSERT((__data_load & 3) == 0 && (__data_start & 3) == 0 && (__data_end & 3) == 0 &&
        (__bss_start & 3) == 0 && (__bss_end & 3) == 0, "unaligned CRT word range")
 ASSERT(__fm1_image_entry == ORIGIN(flash), "FM-1 reset entry must be first in flash")
+ASSERT(ADDR(.data) == __data_start + SIZEOF(.fm1_storage_ram) &&
+       (SIZEOF(.fm1_storage_ram) == 0 || __data_load == LOADADDR(.fm1_storage_ram)),
+       "noncontiguous SRAM load image")
+
+/* Direct references to the BSP's XIP output sections are forbidden
+   even when downstream builds omit the linked firmware checks. */
+NOCROSSREFS_TO(.text .fm1_storage_ram)
+NOCROSSREFS_TO(.entry .fm1_storage_ram)
+NOCROSSREFS_TO(.fm1_product_id .fm1_storage_ram)
+NOCROSSREFS_TO(.fm1_assets .fm1_storage_ram)
+NOCROSSREFS_TO(.fm1_high_assets .fm1_storage_ram)
 
 /* fm1-stack-watermark.x can insert stack painting before stack setup. */
 PROVIDE(__fm1_after_entry = fm1_crt_start);
