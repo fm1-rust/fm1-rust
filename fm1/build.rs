@@ -16,20 +16,18 @@ fn archive(bin: &Path, out: &Path, name: &str, files: &[&str]) -> std::io::Resul
     let archive = out.join(name);
     let mut ar = Command::new(bin.join("llvm-ar"));
     ar.arg("crs").arg(&archive);
-    let optimize_for_size = matches!(env::var("OPT_LEVEL").as_deref(), Ok("s" | "z"));
     for file in files {
         let object = out
             .join(Path::new(file).file_name().expect("runtime file"))
             .with_extension("o");
-        let mut cc = Command::new(bin.join("clang"));
-        if optimize_for_size && file.ends_with(".c") {
-            // Let the firmware linker discard unused C functions and statics.
-            cc.args(["-Os", "-ffunction-sections", "-fdata-sections"]);
-        } else {
-            cc.arg("-O2");
-        }
-        run(cc
-            .args(["--target=pi32v2", "-mcpu=ac791n", "-ffreestanding", "-c"])
+        run(Command::new(bin.join("clang"))
+            .args([
+                "--target=pi32v2",
+                "-mcpu=ac791n",
+                "-ffreestanding",
+                "-O2",
+                "-c",
+            ])
             .arg(PathBuf::from("runtime").join(file))
             .arg("-o")
             .arg(&object))?;
@@ -92,12 +90,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
         fs::copy("runtime/fm1-storage.x", out.join("fm1-storage.x"))?;
     }
     if env::var_os("CARGO_FEATURE_USB_WINDOW_PROBE").is_some() {
-        archive(
-            &bin,
-            &out,
-            "libfm1_window.a",
-            &["usb_window.c", "usb_window_entry.S"],
-        )?;
+        archive(&bin, &out, "libfm1_window.a", &["usb_window_entry.S"])?;
     }
     if env::var_os("CARGO_FEATURE_CPU1_PROBE").is_some() {
         // Only references to the CPU1 bootstrap pull in the reset prefix.
@@ -109,12 +102,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
         )?;
     }
     if env::var_os("CARGO_FEATURE_CPU1_STACK_TEST").is_some() {
-        archive(
-            &bin,
-            &out,
-            "libfm1_stack_test.a",
-            &["stack-test/trial.S", "stack-test/survey.c"],
-        )?;
+        archive(&bin, &out, "libfm1_stack_test.a", &["stack-test/trial.S"])?;
         fs::copy("runtime/stack-test/stack-test.x", out.join("stack-test.x"))?;
     }
     for script in ["fm1-cpu1-stack.x", "fm1-stack-watermark.x", "fm1-xip-ram.x"] {

@@ -6,7 +6,12 @@
 fn main() {}
 
 #[cfg(target_os = "none")]
+#[path = "stack-test/survey.rs"]
+mod survey;
+
+#[cfg(target_os = "none")]
 mod target {
+    use super::survey::{N, Survey, TOTAL};
     use core::fmt::Write;
     use fm1::{
         Board,
@@ -25,15 +30,7 @@ mod target {
     };
     use heapless::String;
 
-    #[link(name = "fm1_stack_test", kind = "static")]
-    #[link(name = "fm1_cpu1_probe", kind = "static")]
-    unsafe extern "C" {
-        fn fm1_stack_survey_next() -> u32;
-        fn fm1_stack_survey_begin();
-        fn fm1_stack_survey_run(seq: u32) -> !;
-        fn fm1_stack_survey_read(seq: u32, field: u32) -> u32;
-    }
-    const CASES: [&str; 13] = [
+    const CASES: [&str; N as usize] = [
         "off large",
         "floor word",
         "move low",
@@ -49,13 +46,6 @@ mod target {
         "top pop",
     ];
     const BANKS: [&str; 4] = ["C0 USP", "C0 SSP", "C1 USP", "C1 SSP"];
-    const N: u32 = CASES.len() as u32;
-    const TOTAL: u32 = N * 4;
-
-    fn word(seq: u32, field: u32) -> u32 {
-        // SAFETY: CPU0 reads by bounded indices. The peer is held on every results screen.
-        unsafe { fm1_stack_survey_read(seq, field) }
-    }
     // SAFETY: the strong reference to the probe archive selects its early
     // hold before CRT. This image is the only owner of these vectors and RAM.
     #[unsafe(export_name = "main")]
@@ -64,14 +54,18 @@ mod target {
         let mut board = unsafe { Board::from_reset() };
         let mut power = board.take_power().expect("power controller");
         let disarmed = power.disarm_watchdog().is_ok();
-        // SAFETY: CPU1 is held. Validate retained state before indexing it.
-        let next = unsafe { fm1_stack_survey_next() };
+        // SAFETY: The probe prefix holds CPU1 before the CRT and stack-test.x
+        // excludes the retained SRAM from both cores' stacks and statics.
+        // This is the only claim and only this survey can release CPU1.
+        let mut survey = unsafe { Survey::claim() };
+        let next = survey.next();
         let mut stalled = !disarmed;
         if next < TOTAL && disarmed {
             if power.arm_watchdog(WatchdogTimeout::Sec2).is_ok() {
-                // SAFETY: this terminal bench owns CPU0 timers, the two vectors,
-                // the permanently reserved stacks, journal and test SRAM.
-                unsafe { fm1_stack_survey_run(next) }
+                // SAFETY: The watchdog is armed. This terminal bench owns
+                // both timers, vectors, debug state, mailbox, and stacks
+                // through reset. The board cannot be used again.
+                unsafe { survey.run(next) }
             }
             stalled = true;
         }
@@ -81,10 +75,10 @@ mod target {
             .init_mipidsi(SpiClock::Div1, &mut board.timers)
             .expect("LCD");
         let mut controls = board.panel.into_controls();
-        let mut page = 0;
+        let mut page = 0u32;
         loop {
             lcd.clear(Rgb565::BLACK).expect("LCD");
-            let mut y = 4;
+            let mut y = 4i32;
             let mut line = |s: &str| {
                 Text::with_baseline(
                     s,
@@ -94,7 +88,7 @@ mod target {
                 )
                 .draw(&mut lcd)
                 .expect("LCD");
-                y += 16;
+                y = y.wrapping_add(16);
             };
             let mut buf = String::<42>::new();
             line("FM-1 stack-limit survey");
@@ -105,19 +99,19 @@ mod target {
                 line("One automatic reboot per trial");
             } else if page == 0 {
                 line("        Write  Fault  Missing");
-                for (group, bank) in BANKS.iter().enumerate() {
+                for (base, bank) in (0..TOTAL).step_by(N as usize).zip(BANKS) {
                     let (mut writes, mut faults, mut missing) = (0u32, 0u32, 0u32);
                     for i in 0..N {
-                        let seq = (group as u32) * N + i;
+                        let seq = base.wrapping_add(i);
                         let bit = 1 << i;
-                        let status = word(seq, 0);
+                        let [status, end, msg, outside, ..] = survey.read(seq);
                         if status != 0 {
                             missing |= bit;
                         }
-                        if status < 2 && word(seq, 3) != 0 {
+                        if status < 2 && outside != 0 {
                             writes |= bit;
                         }
-                        if status == 0 && word(seq, 1) == 2 && word(seq, 2) == 8 {
+                        if status == 0 && end == 2 && msg == 8 {
                             faults |= bit;
                         }
                     }
@@ -129,7 +123,8 @@ mod target {
                 line("Bit 0 = disabled control");
                 line("OCT+/-  Inspect trials");
             } else {
-                let seq = page - 1;
+                let seq = page.wrapping_sub(1);
+                let row = survey.read(seq);
                 write!(
                     buf,
                     "{}  {}  #{:02}",
@@ -153,8 +148,7 @@ mod target {
                     ("markers/R4", 10, 19),
                 ] {
                     buf.clear();
-                    write!(buf, "{label:<13}{:08X} {:08X}", word(seq, a), word(seq, b))
-                        .expect("line");
+                    write!(buf, "{label:<13}{:08X} {:08X}", row[a], row[b]).expect("line");
                     line(&buf);
                 }
             }
@@ -168,17 +162,16 @@ mod target {
                     fm1::enter_download_mode()
                 }
                 if !stalled && next > TOTAL && scan.released(Button::Rec) {
-                    // SAFETY: explicit survey start, CPU0 owns the journal.
-                    unsafe { fm1_stack_survey_begin() };
+                    survey.begin();
                     power.reboot();
                 }
                 if next == TOTAL {
                     if scan.released(Button::OctaveUp) {
-                        page = (page + 1) % (TOTAL + 1);
+                        page = page.wrapping_add(1) % (TOTAL + 1);
                         break;
                     }
                     if scan.released(Button::OctaveDown) {
-                        page = (page + TOTAL) % (TOTAL + 1);
+                        page = page.wrapping_add(TOTAL) % (TOTAL + 1);
                         break;
                     }
                     if scan.released(Button::Home) {
@@ -186,8 +179,7 @@ mod target {
                         break;
                     }
                     if scan.released(Button::Rec) {
-                        // SAFETY: re-running the finished diagnostic replaces only its journal.
-                        unsafe { fm1_stack_survey_begin() };
+                        survey.begin();
                         power.reboot();
                     }
                 }

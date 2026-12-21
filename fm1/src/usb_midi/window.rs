@@ -1,5 +1,5 @@
 //! One-shot WL82 comparator experiment. Only the vendor bench personality
-//! recognizes these requests. The application never lends Rust memory to USB0.
+//! recognizes these requests. A private DMA arena stays reserved through reset.
 use super::{
     Identity, MidiDevice, ProbeProfile, UsbPort,
     control::{Control, Interface, Reply},
@@ -10,12 +10,10 @@ use super::{
 const PAGES: u16 = 130;
 const HELLO: &[u8; 12] = b"WND3\x03\x02\x80\x00\x40\x00\x00\x20";
 
+#[cfg(any(fm1, test))]
+mod capture;
 #[cfg(fm1)]
-#[link(name = "fm1_window", kind = "static")]
-unsafe extern "C" {
-    fn fm1_window_run(case: u32, token: u32) -> !;
-    fn fm1_window_page(page: u32, output: *mut u8);
-}
+mod hardware;
 
 impl UsbPort {
     /// Start the WND3 vendor-bulk bench firmware. One GO takes over USB0 and
@@ -56,16 +54,12 @@ fn page(index: u16) -> Option<[u8; 64]> {
     if index >= PAGES {
         return None;
     }
-    let mut bytes = [0; 64];
     #[cfg(fm1)]
-    // SAFETY: only a window probe handle calls this. The fixed retained record belongs
-    // to this firmware. Capture never returns into this boot, so no writer is
-    // live. C copies exactly 64 initialized byte values into this local array.
-    unsafe {
-        fm1_window_page(u32::from(index), bytes.as_mut_ptr());
-    }
+    // SAFETY: Only the window probe owns the retained record. The index
+    // is in range and GO never returns, so no writer is live in this boot.
+    let bytes = unsafe { hardware::page(index) };
     #[cfg(not(fm1))]
-    bytes.fill(0);
+    let bytes = [0; 64];
     Some(bytes)
 }
 
@@ -121,9 +115,9 @@ pub(super) fn run(case: u8, token: u16) -> controller::Result<()> {
     // USB owner has copied a validated, eight-byte GO SETUP, still selected
     // EP0, and has not acknowledged it. No other task selects its registers.
     // The unsafe constructor supplies exclusive bench resources and the DMA
-    // bounds independently of slot 7. C never resumes this service frame.
+    // bounds independently of slot 7. The shot ends in a soft reset.
     unsafe {
-        fm1_window_run(u32::from(case), u32::from(token))
+        hardware::run(case, token)
     }
     #[cfg(not(fm1))]
     {

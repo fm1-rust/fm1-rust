@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Port the USB window capture and stack survey to Rust. All BSP features
+  now build from Rust and assembly.
 - Port the SRAM flash driver and CPU1 checkpoint to Rust. Execute the
   linked CPU0 code against a scripted SPI NOR and peer, including timeouts,
   while keeping the existing store and firmware update formats.
