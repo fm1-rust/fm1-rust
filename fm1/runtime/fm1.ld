@@ -13,9 +13,10 @@ MEMORY {
   ram (rwx) : ORIGIN = 0x01C00000, LENGTH = 0x7C000
 }
 SECTIONS {
-  /* Only the CPU1 probe images pull the early hold routine from the archive. */
+  /* A live call to fm1_cpu1_seed retains the early hold in the same input
+     section. Cargo feature unification can extract an otherwise dead copy. */
   .entry : {
-    KEEP(*(.entry.cpu1_probe))
+    *(.entry.cpu1_probe)
     KEEP(*(.entry))
     /* EXTERN in fm1-stack-watermark.x retains the optional prefix. A dead
        call to a stack reader can also extract watermark.o from a Rust rlib. */
@@ -73,10 +74,5 @@ ASSERT(__fm1_image_entry == ORIGIN(flash), "FM-1 reset entry must be first in fl
 /* fm1-stack-watermark.x can insert stack painting before stack setup. */
 PROVIDE(__fm1_after_entry = fm1_crt_start);
 
-/* A worker image can select a BSP-managed user stack with fm1-cpu1-stack.x. */
-PROVIDE(__fm1_cpu1_boot_entry = fm1_cpu1_entry);
-PROVIDE(__fm1_cpu1_boot_exception = fm1_cpu1_probe_exception);
-PROVIDE(__fm1_cpu1_boot_usp = fm1_cpu1_ustack_top);
-PROVIDE(__fm1_cpu1_limits_save = fm1_cpu1_no_limits);
-PROVIDE(__fm1_cpu1_limits_restore = fm1_cpu1_no_limits);
-PROVIDE(__fm1_cpu1_stack_cause = fm1_cpu1_no_stack_cause);
+/* fm1-cpu1-stack.x overrides this and the weak entry symbols in cpu1_entry.S. */
+PROVIDE(__fm1_cpu1_stack_record = 0);

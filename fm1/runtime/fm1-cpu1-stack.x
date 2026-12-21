@@ -1,11 +1,10 @@
 /* Opt in at final link, after allocating an exclusive NOLOAD worker stack.
    An older BSP must fail the link rather than running Rust on its 1 KiB USP. */
-EXTERN(fm1_cpu1_monitored_entry fm1_cpu1_stack_exception fm1_cpu1_limits_save fm1_cpu1_limits_restore)
+EXTERN(fm1_cpu1_monitored_entry fm1_cpu1_stack_exception)
+ASSERT(DEFINED(fm1_cpu1_stack_record), "CPU1 stack monitor requires matching BSP")
 __fm1_cpu1_boot_entry = fm1_cpu1_monitored_entry;
 __fm1_cpu1_boot_exception = fm1_cpu1_stack_exception;
-__fm1_cpu1_limits_save = fm1_cpu1_limits_save;
-__fm1_cpu1_stack_cause = fm1_cpu1_stack_cause;
-__fm1_cpu1_limits_restore = fm1_cpu1_limits_restore;
+__fm1_cpu1_stack_record = fm1_cpu1_stack_fault;
 __fm1_cpu1_boot_usp = __fm1_cpu1_stack_top;
 __fm1_paint_usp1 = __fm1_cpu1_stack_bottom;
 __fm1_paint_end1 = __fm1_cpu1_stack_top;

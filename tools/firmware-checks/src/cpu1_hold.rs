@@ -1,4 +1,6 @@
-//! Run the probe's CPU0 reset prefix before the CRT can reuse SRAM.
+//! Exercise the linked CPU0 hold before the CRT and during worker startup.
+mod boot;
+
 use crate::{
     Elf, Result,
     machine::{Memory, Region, STACK},
@@ -14,13 +16,24 @@ const BUS_CAUSES: u32 = 0x003f_0030;
 const HOLD: u32 = 1 << 1;
 const RUN: u32 = 1 << 3;
 
-pub fn check(elf: &Elf<'_>) -> Result<()> {
+pub fn check(elf: &Elf<'_>, monitored: bool) -> Result<()> {
     for access in [0, 1] {
         for stuck in [0, RUN, HOLD] {
             run(elf, access, stuck)?;
         }
     }
     println!("CPU1 hold: reset, stuck RUN, and stuck HOLD passed");
+    boot::check(elf, monitored)
+}
+
+fn step(cpu: &mut Cpu, mem: &mut Memory) -> Result<()> {
+    let enabled = mem.read32(DBG_WR_EN);
+    cpu.step(mem)
+        .map_err(|e| format!("PC {:#x}: {e:?}", cpu.pc))?;
+    // The hardware key toggles access instead of storing the key.
+    if mem.read32(DBG_WR_EN) == 0xe7 {
+        mem.write32(DBG_WR_EN, enabled ^ 1);
+    }
     Ok(())
 }
 
@@ -54,13 +67,7 @@ fn run(elf: &Elf<'_>, access: u32, stuck: u32) -> Result<()> {
             break;
         }
         let previous = mem.read32(C1_CON);
-        let enabled = mem.read32(DBG_WR_EN);
-        cpu.step(&mut mem)
-            .map_err(|e| format!("PC {:#x}: {e:?}", cpu.pc))?;
-        // The hardware key toggles access instead of storing the key.
-        if mem.read32(DBG_WR_EN) == 0xe7 {
-            mem.write32(DBG_WR_EN, enabled ^ 1);
-        }
+        step(&mut cpu, &mut mem)?;
         let control = mem.read32(C1_CON);
         if control != previous {
             assert!(!cpu.ie);
