@@ -158,7 +158,7 @@ fn wait_idle(
 }
 
 impl Link {
-    #[cfg(fm1)]
+    #[cfg(any(fm1, test))]
     pub(super) fn new(bb: wl82_pac::Baseband) -> Self {
         Self(bb)
     }

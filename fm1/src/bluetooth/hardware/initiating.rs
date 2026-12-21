@@ -145,8 +145,8 @@ fn airtime_us(len: u8) -> u32 {
 /// the current attempt. DMA must leave the slot untouched while software
 /// clears its status and reads the advertised addresses.
 unsafe fn take(radio: &mut Radio, index: usize) {
-    // SAFETY: The initiating IRQ selected a completed slot or the previous
-    // slot with a pending header. Preserve the header reads before clearing.
+    // SAFETY: The initiating IRQ selected a flagged slot. Preserve the
+    // header reads before clearing the status and copying the addresses.
     let (header, len, status) = unsafe {
         let header = read_volatile(&raw const BB.block.cb.rxahdr[index]);
         let data = read_volatile(&raw const BB.block.cb.rxdhdr[index]);
@@ -179,25 +179,18 @@ unsafe fn take(radio: &mut Radio, index: usize) {
 }
 
 /// # Safety
-/// Call from the serialized CPU0 RX or event vector after acknowledging
-/// RX for the active attempt. Hardware must leave flagged slots to software
-/// until release. When neither flag is set, the previous slot with a
-/// pending header must also remain free of DMA through the address reads.
+/// Call from the serialized CPU0 RX or event vector for the active attempt
+/// after acknowledging any pending RX. Hardware must leave flagged slots
+/// to software until release.
 pub(super) unsafe fn receive(radio: &mut Radio) {
     // SAFETY: Both radio vectors are serialized. Inspect each completed
-    // slot before releasing it. The fallback only inspects the old slot.
+    // slot before releasing it. A header alone can precede completion.
     unsafe {
-        let toggle = usize::from(read_volatile(&raw const BB.block.cb.rxtog) & 1);
-        let mut took = false;
         for index in [0, 1] {
-            if read_volatile(&raw const BB.block.cb.rxbufcntl[index]) & 1 != 0 {
+            if dma::rx_ready(index) {
                 take(radio, index);
                 dma::release_rx(index);
-                took = true;
             }
-        }
-        if !took && dma::has_rx_header(toggle ^ 1) {
-            take(radio, toggle ^ 1);
         }
     }
 }

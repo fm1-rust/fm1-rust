@@ -18,6 +18,9 @@ use crate::bluetooth::{Connection, ConnectionUpdate, Handler, Scan};
 use crate::registers::with_interrupts_masked;
 use core::{cell::RefCell, fmt};
 
+#[cfg(all(test, not(fm1)))]
+mod replay;
+
 /// The CPU0 radio. Startup, interrupt callbacks, and [`Foreground::with`]
 /// borrow the same peripheral handles for the life of the driver.
 ///
