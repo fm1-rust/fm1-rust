@@ -146,7 +146,7 @@ fn status(reply: u32, expected: u32, context_rejected: bool) -> BootStatus {
 /// masked, and exclusive access to TIMER4, the vectors, and debug registers.
 /// The terminal stack survey takes over these resources after board startup.
 // SAFETY: The stack survey calls this same entry with a zero argument.
-// Its C caller and the linked firmware check both use the u32 status ABI.
+// The survey and linked firmware check both use the u32 status ABI.
 #[unsafe(export_name = "fm1_cpu1_probe_run")]
 #[inline(never)]
 pub(super) unsafe extern "C" fn run(persistent: u32) -> BootStatus {

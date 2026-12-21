@@ -867,10 +867,11 @@ Host tests use stable Rust.
 | [Patched Rust compiler][rust-fork] with Rust library sources | `pi32v2-1.100.1-2` |
 | [pi32v2 LLVM tools][llvm-tools], including compiler-rt | `pi32v2-23.1.8-3` |
 
-The default BSP builds Rust and assembly. Clang assembles the startup code
-and [assembly shim](runtime/shim.S), and compiles the optional USB window
-and stack survey diagnostics. The flash driver uses pi32v2 inline assembly
-for interrupt state, barriers, and the stackless CPU1 checkpoint.
+All BSP features and examples use Rust and assembly. Clang assembles the
+startup code, the [assembly shim](runtime/shim.S), and the diagnostic
+entry points. The flash driver uses pi32v2 inline assembly for interrupt
+state, barriers, and the stackless CPU1 checkpoint. Firmware Hub packaging
+separately builds the pinned Felucca loader from its upstream C sources.
 
 Extract the two releases and set these paths for your installation.
 

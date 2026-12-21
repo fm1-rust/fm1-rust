@@ -1,4 +1,31 @@
-#include "layout.h"
+/* Sample layout shared with examples/stack-test/survey.rs. Offsets are bytes. */
+    .equ SAMPLE,      0x01c7d600
+    .equ FLOOR,       0x01c7f200
+    .equ TOP,         0x01c7f300
+    .equ WRITTEN,     0x13579bdf
+    .equ NCASES,      13
+    .equ CASE,        0
+    .equ BANK,        4
+    .equ PHASE,       8
+    .equ END_KIND,    12
+    .equ CORE,        16
+    .equ MSG,         20
+    .equ RETI_PC,     24
+    .equ USER_SP,     28
+    .equ SUP_SP,      32
+    .equ ACTIVE_SP,   36
+    .equ MARKS,       40
+    .equ CON,         44
+    .equ SSP_H,       48
+    .equ SSP_L,       52
+    .equ USP_H,       56
+    .equ USP_L,       60
+    .equ EXPECT_PC,   64
+    .equ VALUE,       68
+    .equ RETURNED,    1
+    .equ VECTOR,      2
+    .equ REJECTED,    3
+
     .section .cpu1.text.stack_trial,"ax",@progbits
     .globl fm1_stack_test_boot
 fm1_stack_test_boot:
@@ -81,7 +108,7 @@ fm1_stack_test_irq:
     r2 = r2 & 1
     if (r2 != r12) goto .Lreject
     if (r2 != 0) goto 2f
-    /* USP can be a saved register while user SP advances in a C frame. */
+    /* USP can be a saved register while user SP advances in a Rust frame. */
     r0 = __sstack_top
     r6 = __stack_top
     r7 = cnum
