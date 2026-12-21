@@ -581,9 +581,12 @@ rechecks the request in SRAM before restoring interrupts or returning to
 its caller. This closes the race between a late acknowledgment and an
 immediate retry. Entry requires an exact request word. Release requires an
 exact zero, several bit changes away from that request. Both cores use atomic
-SRAM word accesses and the pi32v2 synchronization instructions. An idle poll returns
-through the link register so a [CPU1 SRAM misread](https://github.com/charlesvestal/fm1-x0x/issues/10)
-cannot change its return address. Felucca's [CPU1 idle protocol](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/docs/FLASH.md#cpu1-and-ram-only-execution)
+SRAM word accesses and the pi32v2 synchronization instructions. Both the
+idle poll and the SRAM park routine return through the link register and
+leave the stack untouched. This avoids restoring a worker pointer or return
+address from a [bad CPU1 SRAM read](https://github.com/charlesvestal/fm1-x0x/issues/10).
+The `flash-store-cpu1` build checks the linked instructions through release
+and immediate retry. Felucca's [CPU1 idle protocol](https://github.com/hugelton/felucca-bsp/blob/fc4284018dc845895081c8f8e740cc207cf4b584/docs/FLASH.md#cpu1-and-ram-only-execution)
 keeps its worker in SRAM between jobs and checks an idle flag at flash entry.
 The FM-1 Rust worker can run its idle loop from XIP, so it acknowledges each
 park request from SRAM.

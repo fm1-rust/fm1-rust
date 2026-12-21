@@ -24,8 +24,8 @@ pub struct Memory {
 
 impl Memory {
     pub fn new(elf: &Elf<'_>) -> Result<Self> {
-        // The checkpoint stops on entry to SRAM. Until then it may only
-        // fetch from XIP, even if the ELF also contains executable RAM.
+        // The checkpoint can only fetch from XIP until the tail jump.
+        // The park check then switches to a separate SRAM-only bus.
         Self::with_code(elf, 0x0200_0000..0x020d_4000)
     }
 
