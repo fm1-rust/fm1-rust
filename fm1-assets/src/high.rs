@@ -1,5 +1,7 @@
 //! Byte assets installed separately from the application.
 
+use crc::{CRC_32_ISO_HDLC, Crc, NoTable};
+
 /// A high flash asset and the CRC-32 expected by this firmware.
 ///
 /// Construct with [`high_flash_asset!`](crate::high_flash_asset). Only bytes
@@ -16,15 +18,11 @@ impl HighAsset {
     #[doc(hidden)]
     #[must_use]
     pub const fn __new(bytes: &'static [u8]) -> Self {
-        let mut crc = !0;
-        let mut rest = bytes;
-        while let Some((&byte, tail)) = rest.split_first() {
-            crc = update(crc, byte);
-            rest = tail;
-        }
+        // A byte table keeps const evaluation practical for a full 60 KiB bank.
+        const CRC: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
         Self {
             bytes,
-            expected: !crc,
+            expected: CRC.checksum(bytes),
         }
     }
 
@@ -34,39 +32,18 @@ impl HighAsset {
     /// and keep the result. Each call reads every byte of the asset.
     #[must_use]
     pub fn get(self) -> Option<&'static [u8]> {
-        let mut crc = !0;
+        // Verify once at startup without linking the 1 KiB build-time table.
+        const CRC: Crc<u32, NoTable> = Crc::<u32, NoTable>::new(&CRC_32_ISO_HDLC);
+        let mut digest = CRC.digest();
         for byte in self.bytes {
             // SAFETY: Each pointer is a valid, aligned byte of immutable
             // storage. Force a load from the installed resource even when
             // the optimizer knows the array's build-time initializer.
-            crc = update(crc, unsafe { core::ptr::read_volatile(byte) });
+            let installed = unsafe { core::ptr::read_volatile(byte) };
+            digest.update(&[installed]);
         }
-        (!crc == self.expected).then_some(self.bytes)
+        (digest.finalize() == self.expected).then_some(self.bytes)
     }
-}
-
-// CRC-32/ISO-HDLC, reflected polynomial 0xEDB88320. Advancing four
-// bits depends only on the low nibble and the unconsumed bits shifted
-// right by four. Two such steps consume one byte with a 64-byte table.
-const fn update(crc: u32, byte: u8) -> u32 {
-    const TABLE: [u32; 16] = {
-        let mut table = [0; 16];
-        let mut i = 0u8;
-        while i < 16 {
-            let mut r = i as u32;
-            let mut n = 4u8;
-            while n != 0 {
-                r = (r >> 1) ^ if r & 1 == 0 { 0 } else { 0xedb8_8320 };
-                n = n.wrapping_sub(1);
-            }
-            table[i as usize] = r;
-            i = i.wrapping_add(1);
-        }
-        table
-    };
-    let crc = crc ^ byte as u32;
-    let crc = (crc >> 4) ^ TABLE[(crc & 15) as usize];
-    (crc >> 4) ^ TABLE[(crc & 15) as usize]
 }
 
 macro_rules! define_high_flash_asset {
@@ -103,6 +80,12 @@ define_high_flash_asset!();
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn full_bank_matches_its_compile_time_checksum() {
+        const BANK: super::HighAsset = high_flash_asset!(&[0xa5; 60 * 1024]);
+        assert_eq!(BANK.get(), Some(BANK.bytes));
+    }
+
     #[test]
     fn verifies_installed_bytes() {
         let asset = high_flash_asset!(b"123456789");

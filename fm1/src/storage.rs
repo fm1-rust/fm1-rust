@@ -8,15 +8,25 @@
 //!
 //! Choose a stable four-byte application identifier. Version and validate
 //! the application's byte encoding separately from this storage format.
-use crate::{Board, Token};
+use crate::{Board, Token, checksum::RECORD};
 use core::sync::atomic::{AtomicBool, Ordering};
+use crc::{Digest, NoTable};
 
 mod chip;
+#[cfg(all(fm1, feature = "firmware-update"))]
+pub(crate) use chip::Staging;
+#[cfg(any(fm1, test, kani))]
+mod partition;
 #[cfg(test)]
 mod tests;
 
 const PAGE: usize = 256;
 const SECTOR: usize = 4096;
+
+/// Physical sectors reserved for the bootloader's update image and record.
+#[cfg(all(any(fm1, test, kani), feature = "firmware-update"))]
+pub(crate) const STAGING: core::ops::Range<u32> = 0xe0000..0xe5000;
+
 /// Number of independent records with the default linker layout.
 pub const SLOT_COUNT: u8 = 2;
 /// Largest record with the default one-sector copy. Two pages hold metadata.
@@ -167,15 +177,12 @@ fn newest(banks: [Bank; 2]) -> Option<(usize, Record)> {
     }
 }
 
-// Reflected CRC-32/ISO-HDLC, streamed across metadata and payload.
-fn crc32(mut state: u32, bytes: &[u8]) -> u32 {
-    for &byte in bytes {
-        state ^= u32::from(byte);
-        for _ in 0..8 {
-            state = (state >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(state & 1));
-        }
-    }
-    state
+// F1S2 covers payload, ownership tag, then DONE, generation, and length.
+// The checksum itself occupies the last word and is excluded.
+fn record_crc(mut digest: Digest<'_, u32, NoTable>, tag: &[u8; 12], header: &[[u8; 4]; 4]) -> u32 {
+    digest.update(tag);
+    digest.update(header[..3].as_flattened());
+    digest.finalize()
 }
 
 #[allow(
@@ -239,19 +246,20 @@ impl Store<'_> {
         if &magic != b"DONE" || len > self.max_len() {
             return Ok(Bank::Incomplete);
         }
-        let mut payload_crc = u32::MAX;
+        let mut digest = RECORD.digest();
         let mut page = [0; PAGE];
         for offset in (0..len).step_by(PAGE) {
             let part = &mut page[..PAGE.min(len - offset)];
             self.flash.read(base + PAGE + offset, part)?;
-            payload_crc = crc32(payload_crc, part);
+            digest.update(part);
         }
-        let checksum = !crc32(crc32(payload_crc, tag), header[..3].as_flattened());
+        // Keep the payload-only checksum to validate the second read in load().
+        let checksum = record_crc(digest.clone(), tag, &header);
         Ok(if checksum == u32::from_le_bytes(expected) {
             Bank::Valid(Record {
                 generation: u32::from_le_bytes(generation),
                 len,
-                payload_crc,
+                payload_crc: digest.finalize(),
             })
         } else {
             Bank::Incomplete
@@ -286,7 +294,7 @@ impl Store<'_> {
         for (page, part) in out[..record.len].chunks_mut(PAGE).enumerate() {
             self.flash.read(bases[index] + (1 + page) * PAGE, part)?;
         }
-        if crc32(u32::MAX, &out[..record.len]) != record.payload_crc {
+        if RECORD.checksum(&out[..record.len]) != record.payload_crc {
             return Err(Error::Io);
         }
         Ok(Some(record.len))
@@ -363,9 +371,9 @@ impl Store<'_> {
             len.to_le_bytes(),
             [0; 4],
         ];
-        let payload_crc = crc32(u32::MAX, bytes);
-        let checksum = !crc32(crc32(payload_crc, &tag), header[..3].as_flattened());
-        header[3] = checksum.to_le_bytes();
+        let mut digest = RECORD.digest();
+        digest.update(bytes);
+        header[3] = record_crc(digest, &tag, &header).to_le_bytes();
         self.write_verified(
             base + self.layout.copy_bytes() - PAGE,
             header.as_flattened(),

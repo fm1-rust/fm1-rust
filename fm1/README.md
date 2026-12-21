@@ -367,14 +367,14 @@ Run `cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth`
 on the host. Use the [Hercules monitor][ble-monitor] to check MIDI input,
 encryption, and reconnection on the FM-1.
 
-#### Checking startup with Kani
+#### Checking startup and drivers with Kani
 
 Run the same bounded checks as CI from the workspace root on Linux.
 
 ```sh
 cargo +stable install --locked kani-verifier --version 0.68.0
 cargo kani setup
-cargo kani -p fm1 --lib --features audio,bluetooth -Z stubbing --output-format terse -j 2
+cargo kani -p fm1 --lib --features audio,bluetooth,firmware-update -Z stubbing --output-format terse -j 2
 ```
 
 The startup harnesses run sequentially with modeled register accesses.
@@ -404,6 +404,12 @@ tables and model register accesses. The baseband responds on the first
 poll. The harnesses run on the host and cover only those routines.
 Check pi32v2 code generation separately and test power stability, timing
 and RF behavior on the board.
+
+The storage harnesses check the Rust partition arithmetic for panics,
+overlap with the installed image, out-of-range access, and misaligned
+erases. They check every start and length for the 20 KiB staging area,
+including rejection before the first page and coverage without page wrap.
+The native SPI commands and CPU1 handshake need separate tests.
 
 ### Battery and charging
 
@@ -543,9 +549,12 @@ A power cut during erase or the ownership tag can also require reclamation
 before the next save. With a previously committed record, loading it needs
 no cleanup.
 
-The native driver supports the P25Q80 and UC25HQ80 on the stock 1 MiB FM-1.
-It does all data reads through raw SPI0 and stages each program page in SRAM,
-so the source slice may live in flash. It masks both CPU0 interrupt enables,
+The driver supports the P25Q80 and UC25HQ80 on the stock 1 MiB FM-1.
+Rust checks the linker layout and installed image before opening a store.
+The updater uses its own 20 KiB staging area. It checks each complete request
+before splitting it at physical page boundaries. Both paths use raw SPI0
+and stage each program page in SRAM, so the source slice may live in flash.
+The native routine masks both CPU0 interrupt enables,
 checks the peer's RUN/HOLD state for each transaction, and runs the command
 and flash BUSY polling from SRAM. If it loses SPI completion or cannot establish
 that a write finished, it resets from SRAM. The board integration owns the
@@ -590,6 +599,14 @@ resumed** means that job completed. The diagnostic accepts an empty slot or
 an existing demo patch and never calls `reclaim`. All results appear on the LCD.
 `B`, `N` and `P` are hexadecimal boot, refusal and cooperative results.
 Expect `B=01 N=13 P=11`. A skipped phase shows `--`.
+
+For a read-only test, build with
+`FM1_FLASH_READ_ONLY=1 fm1/scripts/build-example.sh flash-store-cpu1`.
+The **CPU1 flash READ ONLY** screen reports the probe and both default
+slots. Blank, foreign, and corrupt records are left alone. **CPU1 resumed**
+with `JOB=52454144 REPLY=52454144` means the worker answered a new job
+after the reads. SAVE is inactive. Hold PLAY at boot to skip the probe,
+or press it at the results screen to enter download mode.
 
 Build `fm1/scripts/build-example.sh flash-store` for an on-device check.
 On first boot after installation the example erases unrecognized sectors in

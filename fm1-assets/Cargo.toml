@@ -13,6 +13,7 @@ encode = [] # Encoding runs in the application's host build script.
 flac = ["dep:nanoaudio-core", "dep:nanoaudio-flac"]
 
 [dependencies]
+crc.workspace = true
 nanoaudio-core = { version = "0.1.1", optional = true, default-features = false }
 nanoaudio-flac = { version = "0.1.2", optional = true, default-features = false }
 

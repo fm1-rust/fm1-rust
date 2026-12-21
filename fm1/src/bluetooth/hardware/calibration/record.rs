@@ -7,10 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use crc::{CRC_16_XMODEM, Crc, NoTable};
-
-// This checksum runs once at startup. Avoid a lookup table in firmware.
-const CRC: Crc<u16, NoTable> = Crc::<u16, NoTable>::new(&CRC_16_XMODEM);
+use crate::checksum::XMODEM as CRC;
 
 #[repr(transparent)]
 pub struct TrimRecord([u8; 68]);

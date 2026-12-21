@@ -33,6 +33,7 @@ default-members = [
 rust-version = "1.95"
 
 [workspace.dependencies]
+crc = { version = "3.4", default-features = false }
 fm1 = { version = "0.3.0-pre", path = "fm1" }
 fm1-audio = { version = "0.3.0-pre", path = "fm1-audio", default-features = false }
 fm1-controls = { version = "0.3.0-pre", path = "fm1-controls" }

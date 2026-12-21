@@ -13,6 +13,12 @@ pub mod audio;
 #[cfg(feature = "bluetooth")]
 pub mod bluetooth;
 pub mod cache_ram;
+#[cfg(any(
+    feature = "bluetooth",
+    feature = "flash-storage",
+    feature = "usb-midi-copy"
+))]
+mod checksum;
 mod cpu0;
 #[cfg(feature = "cpu1-probe")]
 pub mod cpu1;

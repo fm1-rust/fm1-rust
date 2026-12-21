@@ -1,14 +1,18 @@
 use super::{Error, Layout, Nor, StoragePort};
+#[cfg(fm1)]
+use super::{PAGE, partition};
 
 #[cfg(fm1)]
 unsafe extern "C" {
+    // Absolute linker symbols. Only their addresses have meaning.
+    static __fm1_storage_start: u8;
+    static __fm1_storage_slots: u8;
+    static __fm1_storage_copy_sectors: u8;
+
     // The native entry checks the calling core, owns its SRAM handshake
     // words and restores the caller's interrupt mask before returning.
     safe fn fm1_storage_cpu1_checkpoint();
-    fn fm1_storage_probe(geometry: *mut u8) -> i32;
-    fn fm1_storage_read(off: usize, dst: *mut u8, len: usize) -> i32;
-    fn fm1_storage_program(off: usize, src: *const u8, len: usize) -> i32;
-    fn fm1_storage_erase(off: usize) -> i32;
+    fn fm1_storage_transfer(op: Op, address: usize, page: *mut u8, len: usize) -> u32;
 }
 
 #[inline(always)]
@@ -17,8 +21,20 @@ pub(super) fn cpu1_checkpoint() {
     fm1_storage_cpu1_checkpoint();
 }
 
+// Match the command numbers in runtime/storage.c.
 #[cfg(fm1)]
-fn status(value: i32) -> Result<(), Error> {
+#[repr(u32)]
+enum Op {
+    Probe = 0,
+    Read = 1,
+    Program = 2,
+    Erase = 3,
+    #[cfg(feature = "cpu1-probe")]
+    CheckPeer = 4,
+}
+
+#[cfg(fm1)]
+fn status(value: u32) -> Result<(), Error> {
     match value {
         0 => Ok(()),
         1 => Err(Error::Busy),
@@ -29,46 +45,120 @@ fn status(value: i32) -> Result<(), Error> {
 }
 
 #[cfg(fm1)]
+fn reservation() -> Result<(partition::Partition, Layout), Error> {
+    partition::store(
+        (&raw const __fm1_storage_start).addr(),
+        (&raw const __fm1_storage_slots).addr(),
+        (&raw const __fm1_storage_copy_sectors).addr(),
+    )
+}
+
+#[cfg(fm1)]
 impl StoragePort {
+    fn transfer(&mut self, op: Op, address: usize, page: &mut [u8; PAGE], len: usize) -> u32 {
+        // SAFETY: Only a borrowed CPU0 port can issue a command. The store
+        // and staging constructors require the bus and XIP exclusions for
+        // all uses. CheckPeer leaves XIP and the flash pins untouched.
+        // The shim checks len and the full SRAM page before parking CPU1.
+        // It retains no pointers and restores XIP before returning.
+        unsafe { fm1_storage_transfer(op, address, page.as_mut_ptr(), len) }
+    }
+
+    fn read_page(&mut self, address: usize, dst: &mut [u8]) -> Result<(), Error> {
+        if dst.len() > PAGE {
+            return Err(Error::OutOfRange);
+        }
+        let mut page = [0; PAGE];
+        status(self.transfer(Op::Read, address, &mut page, dst.len()))?;
+        dst.copy_from_slice(&page[..dst.len()]);
+        Ok(())
+    }
+
+    fn program_page(&mut self, address: usize, src: &[u8]) -> Result<(), Error> {
+        if src.len() > partition::page_room(address) {
+            return Err(Error::OutOfRange);
+        }
+        // The source may itself reside in XIP. Finish the copy before the call.
+        let mut page = [0; PAGE];
+        page[..src.len()].copy_from_slice(src);
+        status(self.transfer(Op::Program, address, &mut page, src.len()))
+    }
+
+    fn erase_sector(&mut self, address: usize) -> Result<(), Error> {
+        status(self.transfer(Op::Erase, address, &mut [0; PAGE], 0))
+    }
+
+    /// Exercise the live CPU1 gate without issuing a NOR command.
+    #[cfg(feature = "cpu1-probe")]
+    #[doc(hidden)]
+    pub fn check_peer(&mut self) -> u32 {
+        if reservation().is_err() {
+            return 4;
+        }
+        self.transfer(Op::CheckPeer, 0, &mut [0; PAGE], 0)
+    }
+
     /// # Safety
     /// Requires the system-wide exclusion and linker contract of StoragePort::open.
     pub(super) unsafe fn probe(&mut self) -> Result<Layout, Error> {
-        let mut geometry = [0; 2];
-        // SAFETY: the caller establishes the image layout and excludes external XIP
-        // and bus users. Board::take_storage claims one core-affine token. The routine
-        // checks CPU0, the peer and the XIP mapping with CPU0 IRQs masked. Its
-        // SPI command and stack execute entirely from startup-initialized SRAM.
-        // On success the shim writes exactly two validated geometry bytes.
-        status(unsafe { fm1_storage_probe(geometry.as_mut_ptr()) })?;
-        let [slots, copy_sectors] = geometry;
-        Ok(Layout {
-            slots,
-            copy_sectors,
-        })
+        let (area, layout) = reservation()?;
+        status(self.transfer(Op::Probe, 0, &mut [0; PAGE], 0))?;
+        // The probe confirmed the stock SFC mapping and restored XIP.
+        // Read the seven aligned header words without borrowing flash.
+        const XIP: usize = 0x0200_0000;
+        let header =
+            [4, 8, 12, 16, 20, 24, 28].map(|off| crate::registers::read(XIP.wrapping_add(off)));
+        partition::check_header(area.start, header)?;
+        Ok(layout)
     }
 }
 
 #[cfg(fm1)]
 impl Nor for StoragePort {
     fn read(&mut self, off: usize, dst: &mut [u8]) -> Result<(), Error> {
-        // SAFETY: dst exclusively borrows len initialized bytes for this call.
-        // The shim checks the reservation and page length, then copies exactly
-        // len bytes back after XIP resumes. It retains no pointer or DMA job.
-        status(unsafe { fm1_storage_read(off, dst.as_mut_ptr(), dst.len()) })
+        self.read_page(reservation()?.0.address(off, dst.len())?, dst)
     }
 
     fn program(&mut self, off: usize, src: &[u8]) -> Result<(), Error> {
-        // SAFETY: src is readable for len bytes until return. The shim copies
-        // them to its own stack before suspending XIP. It independently checks
-        // page and partition bounds and never mutates or retains src.
-        status(unsafe { fm1_storage_program(off, src.as_ptr(), src.len()) })
+        self.program_page(reservation()?.0.address(off, src.len())?, src)
     }
 
     fn erase(&mut self, off: usize) -> Result<(), Error> {
-        // SAFETY: the exclusive port serializes operations. The linked reservation
-        // contains whole data sectors. The shim checks range and alignment
-        // before issuing a single 4 KiB erase with the same CPU/XIP gate as read.
-        status(unsafe { fm1_storage_erase(off) })
+        self.erase_sector(reservation()?.0.erase(off)?)
+    }
+}
+
+/// The updater owns the same port but can only address the staging sectors.
+#[cfg(all(fm1, feature = "firmware-update"))]
+pub(crate) struct Staging<'a>(&'a mut StoragePort);
+
+#[cfg(all(fm1, feature = "firmware-update"))]
+impl StoragePort {
+    /// # Safety
+    /// Maintain the exclusions and reservations of FirmwareUpdate::install
+    /// for this entire borrow, including exclusive USB0 use at handoff.
+    pub(crate) unsafe fn staging(&mut self) -> Result<Staging<'_>, Error> {
+        status(self.transfer(Op::Probe, 0, &mut [0; PAGE], 0))?;
+        Ok(Staging(self))
+    }
+}
+
+#[cfg(all(fm1, feature = "firmware-update"))]
+impl Staging<'_> {
+    pub(crate) fn erase_sector(&mut self, address: usize) -> Result<(), Error> {
+        self.0.erase_sector(partition::UPDATE.sector(address)?)
+    }
+
+    pub(crate) fn program_pages(&mut self, address: usize, src: &[u8]) -> Result<(), Error> {
+        partition::staging_pages(address, src.len(), |addr, range| {
+            self.0.program_page(addr, &src[range])
+        })
+    }
+
+    pub(crate) fn read_pages(&mut self, address: usize, dst: &mut [u8]) -> Result<(), Error> {
+        partition::staging_pages(address, dst.len(), |addr, range| {
+            self.0.read_page(addr, &mut dst[range])
+        })
     }
 }
 

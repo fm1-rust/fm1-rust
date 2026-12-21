@@ -374,18 +374,10 @@ impl Engine {
     }
 }
 fn valid_crc(data: &[u8; BLOCK], count: usize) -> bool {
-    let mut crc = u16::MAX;
-    for &byte in &data[..count] {
-        crc ^= u16::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 0 {
-                crc >> 1
-            } else {
-                (crc >> 1) ^ 0xa001
-            };
-        }
-    }
-    data[count..].starts_with(&(!crc).to_le_bytes())
+    data.split_at_checked(count)
+        .is_some_and(|(payload, trailer)| {
+            trailer.starts_with(&crate::checksum::USB.checksum(payload).to_le_bytes())
+        })
 }
 #[cold]
 #[allow(
@@ -467,5 +459,9 @@ mod tests {
         assert!(!valid_crc(&packet, 8));
         // A legal empty USB data packet has a zero wire CRC.
         assert!(valid_crc(&[0; BLOCK], 0));
+        // A short or missing trailer must fail without indexing past the block.
+        for count in [BLOCK - 1, BLOCK, usize::MAX] {
+            assert!(!valid_crc(&packet, count));
+        }
     }
 }
