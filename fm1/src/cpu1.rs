@@ -5,12 +5,14 @@
 //! See the CPU1 boot probe example for a one-shot entry and the watchdog
 //! example for a worker that stays live. No borrowed data crosses this API.
 
+#[cfg(any(fm1, kani))]
+mod boot;
+#[cfg(any(fm1, kani))]
+mod limits;
+
 #[cfg(fm1)]
 #[link(name = "fm1_cpu1_probe", kind = "static")]
 unsafe extern "C" {
-    fn fm1_cpu1_probe_run(persistent: u32) -> u32;
-    fn fm1_cpu1_probe_healthy() -> u32;
-    fn fm1_cpu1_probe_stop();
     fn fm1_cpu1_audio_ready(reply: u32);
     fn fm1_cpu1_publish_and_park(reply: u32) -> !;
 }
@@ -30,20 +32,8 @@ pub enum BootStatus {
     WrongReply = 3,
     /// A hardware exception, stack fault, or worker failure was observed.
     Fault = 4,
-    /// Host build or unknown native status.
+    /// Host build without CPU1.
     Unavailable = 5,
-}
-
-#[cfg(any(fm1, test))]
-fn status(code: u32) -> BootStatus {
-    match code {
-        0 => BootStatus::Timeout,
-        1 => BootStatus::Passed,
-        2 => BootStatus::WrongContext,
-        3 => BootStatus::WrongReply,
-        4 => BootStatus::Fault,
-        _ => BootStatus::Unavailable,
-    }
 }
 
 /// Compute the ROM worker's response to the BSP challenge.
@@ -65,7 +55,7 @@ pub const fn response(challenge: u32) -> u32 {
 pub unsafe fn probe() -> BootStatus {
     #[cfg(fm1)]
     // SAFETY: the caller establishes the exclusive one-shot boot context.
-    return status(unsafe { fm1_cpu1_probe_run(0) });
+    return unsafe { boot::run(0) };
     #[cfg(not(fm1))]
     BootStatus::Unavailable
 }
@@ -83,7 +73,7 @@ pub unsafe fn probe() -> BootStatus {
 pub unsafe fn start() -> BootStatus {
     #[cfg(fm1)]
     // SAFETY: the caller supplies the persistent worker and early boot contract.
-    return status(unsafe { fm1_cpu1_probe_run(1) });
+    return unsafe { boot::run(1) };
     #[cfg(not(fm1))]
     BootStatus::Unavailable
 }
@@ -132,8 +122,7 @@ pub unsafe fn fault_and_park() -> ! {
 #[must_use]
 pub fn healthy() -> bool {
     #[cfg(fm1)]
-    // SAFETY: CPU0 only reads the BSP-owned status through the native probe.
-    return crate::cpu0::on_cpu0() && unsafe { fm1_cpu1_probe_healthy() != 0 };
+    return crate::cpu0::on_cpu0() && boot::healthy();
     #[cfg(not(fm1))]
     false
 }
@@ -148,7 +137,7 @@ pub unsafe fn stop() {
     #[cfg(fm1)]
     // SAFETY: caller owns terminal shutdown and retains the worker's storage.
     unsafe {
-        fm1_cpu1_probe_stop()
+        boot::stop()
     };
 }
 
@@ -157,12 +146,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_status_and_challenge_words() {
+    fn challenge_and_host_status() {
         assert_eq!(response(0x0123_4567), 0x91a8_7411);
-        for code in 0..=4 {
-            assert_eq!(status(code) as u32, code);
+        // SAFETY: The host has no worker, register accesses, or boot state.
+        unsafe {
+            assert_eq!(probe(), BootStatus::Unavailable);
+            assert_eq!(start(), BootStatus::Unavailable);
+            stop();
         }
-        assert_eq!(status(u32::MAX), BootStatus::Unavailable);
         assert!(!healthy());
     }
 }

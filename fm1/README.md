@@ -374,7 +374,7 @@ Run the same bounded checks as CI from the workspace root on Linux.
 ```sh
 cargo +stable install --locked kani-verifier --version 0.68.0
 cargo kani setup
-cargo kani -p fm1 --lib --features audio,bluetooth,firmware-update -Z stubbing --output-format terse -j 2
+cargo kani -p fm1 --lib --features audio,bluetooth,firmware-update,cpu1-probe -Z stubbing --output-format terse -j 2
 ```
 
 The startup harnesses run sequentially with modeled register accesses.
@@ -980,9 +980,12 @@ backend on both cores. Masking CPU0 interrupts only excludes CPU0 handlers.
 The pi32v2 compiler runtime already takes the hardware `lockset` lock inside
 atomic read-modify-write helpers. A future critical-section backend using
 that lock must account for an atomic operation inside a critical section.
-During the exchange both cores access the mailbox in assembly. CPU0 inspects
-the frozen register samples after hold. This relies on aligned SRAM word
-transfers, the chip's synchronization instruction and the hardware hold.
+Assembly seeds and publishes the mailbox words. CPU0's Rust code checks
+the register samples after hold for a one-shot probe. For a persistent
+worker it checks the samples after the reply barrier and again before
+returning success. A failed check forces a hold even if a later sample
+looks correct. This relies on aligned SRAM word transfers, the chip's
+synchronization instruction, and the hardware hold.
 A passing boot tests those operations on that unit for this exchange.
 
 The [FM-1 hardware traces][cpu1-traces] record nine successful starts across

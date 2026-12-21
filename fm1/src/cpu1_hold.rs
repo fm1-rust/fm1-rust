@@ -14,12 +14,12 @@ use crate::registers::{csync, read, write};
 use core::{ffi::c_int, sync::atomic::AtomicU32};
 
 // AC79 SDK wl82/csfr.h. See also pi32v2-isa docs/CPU1.md.
-const C1_CON: usize = 0x01ee_e004;
-const DBG_WR_EN: usize = 0x01ee_e240;
-const DBG_MSG_CLR: usize = 0x01ee_e248;
+pub(crate) const C1_CON: usize = 0x01ee_e004;
+pub(crate) const DBG_WR_EN: usize = 0x01ee_e240;
+pub(crate) const DBG_MSG_CLR: usize = 0x01ee_e248;
 const DBG_EN: usize = 0x01ee_e340;
-const HOLD: u32 = 1 << 1;
-const RUN: u32 = 1 << 3;
+pub(crate) const HOLD: u32 = 1 << 1;
+pub(crate) const RUN: u32 = 1 << 3;
 const BUS_CAUSES: u32 = 0x003f_0030;
 
 // SAFETY: This is the sole definition of the atomic word in cpu1_state.h.

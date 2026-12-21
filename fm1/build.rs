@@ -107,12 +107,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
             &bin,
             &out,
             "libfm1_cpu1_probe.a",
-            &[
-                "cpu1_entry.S",
-                "cpu1_probe.c",
-                "cpu1_stack.S",
-                "cpu1_limits.c",
-            ],
+            &["cpu1_entry.S", "cpu1_stack.S"],
         )?;
     }
     if env::var_os("CARGO_FEATURE_CPU1_STACK_TEST").is_some() {

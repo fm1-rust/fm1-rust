@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Port CPU0's CPU1 startup, stack limit handling, and shutdown to Rust.
+  A persistent start that rejects a stack sample now stays failed even
+  if a later read looks correct after CPU1 has been held.
 - Stop BLE link setup if the WL82 stays busy. Keep the DMA slots
   reserved until reset and notify the handler through `stop_failed`.
   Foreground operations restore each radio interrupt's prior enable bit.

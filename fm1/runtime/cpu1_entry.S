@@ -16,9 +16,8 @@ fm1_cpu1_probe_reset:
 	call fm1_cpu1_hold
 	goto _start
 
-/* CPU0 uses these shims to seed and poll the assembly-owned mailbox.
-   During the exchange only CPU1 writes the reply. Both lines last until reset. */
-	.section .text.fm1_cpu1_mail,"ax",@progbits
+/* Keep seed in the reset section. A live CPU0 launch always calls it,
+   so the linker retains the early hold exactly when the probe is used. */
 	.globl fm1_cpu1_seed
 fm1_cpu1_seed:
 	r1 = fm1_cpu1_request
@@ -31,6 +30,17 @@ fm1_cpu1_seed:
 	[r1+48] = r2
 	csync
 	rts
+
+/* Pass the optional record address as data. An extern Rust static itself
+   cannot have a null address. Only the monitored image links the record. */
+	.section .rodata.fm1_cpu1_stack_record,"a",@progbits
+	.p2align 2
+	.globl fm1_cpu1_stack_record
+fm1_cpu1_stack_record:
+	.long __fm1_cpu1_stack_record
+
+/* During the exchange only CPU1 writes the reply. */
+	.section .text.fm1_cpu1_mail,"ax",@progbits
 	.globl fm1_cpu1_reply
 fm1_cpu1_reply:
 	csync
@@ -41,6 +51,10 @@ fm1_cpu1_reply:
 /* The complete peer path is copied into SRAM by crt0. The bootstrap passes
    only the challenge by value. A persistent worker may use shared atomics. */
 	.section .cpu1.text.entry,"ax",@progbits
+	/* Weak defaults allow dead Rust callers to be discarded without
+	   rooting the worker. fm1-cpu1-stack.x selects the monitored entry. */
+	.weak __fm1_cpu1_boot_entry
+__fm1_cpu1_boot_entry:
 	.globl fm1_cpu1_entry
 fm1_cpu1_entry:
 	cli
@@ -101,6 +115,8 @@ fm1_cpu1_audio_ready:
 
 /* Vector 1 is shared. A CPU1 exception can arrive before its stack is
    usable. A CPU0 exception during bring-up must never resume through CPU1. */
+	.weak __fm1_cpu1_boot_exception
+__fm1_cpu1_boot_exception:
 	.globl fm1_cpu1_probe_exception
 fm1_cpu1_probe_exception:
 	cli
@@ -124,6 +140,8 @@ __fm1_paint_usp1:
 	.space 1024
 	.weak __fm1_paint_end1
 __fm1_paint_end1:
+	.weak __fm1_cpu1_boot_usp
+__fm1_cpu1_boot_usp:
 	.globl fm1_cpu1_ustack_top
 fm1_cpu1_ustack_top:
 	.globl fm1_cpu1_sstack_bottom
