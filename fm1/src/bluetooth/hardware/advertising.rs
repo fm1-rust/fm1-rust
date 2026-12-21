@@ -7,13 +7,14 @@
 
 use super::adapter::{Device, Radio};
 use super::baseband::{BB, Stop, open, set_priority, set_window, stop as stop_link, write_address};
-use super::dma::{clear_rx_headers, prepare_rx, release_rx, rx_pdu, wipe_rx, write_payload};
+use super::dma::{prepare_rx, release_rx, rx_pdu, rx_ready, wipe_rx, write_payload};
 use super::registers::elapsed_us;
 use super::rf::Step;
-use super::state::Advertising;
-use super::{Mode, compiler_barrier, sync_peripherals};
+use super::state::{Advertising, AdvertisingRx};
+use super::{Mode, sync_peripherals};
 use crate::bluetooth::Handler;
-use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
+use crate::registers::ssync;
+use core::ptr::{read_volatile, write_volatile};
 
 /// # Safety
 /// Keep the link stopped and grant CPU0 exclusive access to TX slot
@@ -60,7 +61,10 @@ fn program(radio: &mut Radio) {
         radio.link.write_column(8, 0xc000);
         radio.link.write_column(6, 0x41a5);
         prepare_rx();
+        // open() reset RXTOG to zero. Until the first transition there
+        // is no previous advertising slot to inspect.
         radio.state.rx_next = 0;
+        radio.state.adv_rx = [AdvertisingRx::Idle; 2];
         let config = &radio.state.adv;
         load_tx(0, &config.packet);
         load_tx(1, &config.scan_rsp);
@@ -101,15 +105,6 @@ pub(super) fn stop(radio: &mut Radio) {
 enum Request {
     Scan = 3,
     Connect = 5,
-}
-
-impl Request {
-    fn payload_len(self) -> u8 {
-        match self {
-            Self::Scan => 12,
-            Self::Connect => 34,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,172 +151,215 @@ fn decode(
     addressed_to_us(&bytes[2..]).then_some((kind, Header::Inline))
 }
 
-/// # Safety
-/// In the serialized CPU0 advertising IRQ, select an initialized RX slot
-/// (0 or 1). Even if metadata is pending, DMA must leave the 36 payload
-/// bytes stable during each copy and the two preceding bytes to CPU0.
-/// Finish using the returned pointer before slot release or reconfiguration.
-unsafe fn probe(radio: &Radio, index: usize) -> Option<(Request, *mut u8)> {
-    // SAFETY: The advertising IRQ probes one of the two initialized slots.
-    // The payload must be stable for the snapshot, but its metadata can
-    // arrive later. Only CPU0 writes the two bytes before the DMA payload.
-    unsafe {
-        let prefix = rx_pdu(index);
-        let payload = prefix.add(2);
-        let advertisement = &radio.state.adv.packet;
-        let header = read_volatile(&raw const BB.block.cb.rxahdr[index]).to_le_bytes()[0];
-        let len = (read_volatile(&raw const BB.block.cb.rxdhdr[index]) >> 8) as u8;
-        let bytes = payload.cast::<[u8; 36]>().read();
-        let (kind, source) = decode(&bytes, advertisement, header, len)?;
-        *prefix = match source {
-            Header::Inline => return Some((kind, payload)),
-            // Sample again after checking the addresses, as the metadata
-            // can change while the radio is completing the slot.
-            Header::Register => {
-                read_volatile(&raw const BB.block.cb.rxahdr[index]).to_le_bytes()[0]
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Report {
+    header: u16,
+    data: u16,
+    status: u16,
+}
+
+impl Report {
+    /// # Safety
+    /// The CPU0 advertising handler must select a live descriptor (0 or 1).
+    /// A sample alone does not grant access to payload memory.
+    unsafe fn read(index: usize) -> Self {
+        // SAFETY: The link has two aligned descriptors in permanent SRAM.
+        // Only copy the words. The radio can publish them separately.
+        unsafe {
+            Self {
+                header: read_volatile(&raw const BB.block.cb.rxahdr[index]),
+                data: read_volatile(&raw const BB.block.cb.rxdhdr[index]),
+                status: read_volatile(&raw const BB.block.cb.rxstat[index]),
             }
-            Header::Reconstructed(value) => value,
+        }
+    }
+
+    fn kind(self) -> u8 {
+        self.header.to_le_bytes()[0]
+    }
+
+    fn len(self) -> u8 {
+        self.data.to_le_bytes()[1]
+    }
+}
+
+/// # Safety
+/// CPU0 must hold a flagged advertising slot until this copy finishes.
+/// The packet scratch must belong to the installed device, outside DMA.
+unsafe fn copy_flagged(radio: &Radio, index: usize, packet: &mut [u8; 257]) -> bool {
+    // SAFETY: The filled bit protects the initialized 36-byte snapshot
+    // starting at offset 20 of the 284-byte slot. No raw address escapes.
+    let (report, bytes) = unsafe {
+        let payload = rx_pdu(index).add(2);
+        (Report::read(index), payload.cast::<[u8; 36]>().read())
+    };
+    if report.status & 0xf > 1 {
+        return false;
+    }
+    let adv = &radio.state.adv.packet;
+    let Some((Request::Connect, source)) = decode(&bytes, adv, report.kind(), report.len()) else {
+        return false;
+    };
+    // Only the flagged path accepts the alternate layout or reconstructs
+    // a missing header. Assemble the PDU in CPU memory in all three cases.
+    if source == Header::Inline {
+        packet[..36].copy_from_slice(&bytes);
+    } else {
+        packet[0] = match source {
+            Header::Reconstructed(header) => header,
+            _ => report.kind(),
         };
-        *prefix.add(1) = kind.payload_len();
-        Some((kind, prefix))
+        packet[1] = 34;
+        packet[2..36].copy_from_slice(&bytes[..34]);
     }
-}
-
-enum Slot {
-    Toggled(usize),
-    Ready(usize),
-}
-
-impl Slot {
-    fn index(&self) -> usize {
-        match *self {
-            Self::Toggled(index) | Self::Ready(index) => index,
-        }
-    }
+    true
 }
 
 /// # Safety
-/// Both slots must meet the requirements of [`probe`] for this advertising
-/// event. Discard the selection if a callback reconfigures the link.
-unsafe fn find(radio: &Radio) -> Option<Slot> {
-    // SAFETY: Both indices are one bit. Probe the previous toggle first,
-    // then the two completion flags in queue order, then the current toggle.
-    unsafe {
-        let next = usize::from(radio.state.rx_next & 1);
-        let current = usize::from(read_volatile(&raw const BB.block.cb.rxtog) & 1);
-        if probe(radio, current ^ 1).is_some() {
-            return Some(Slot::Toggled(current ^ 1));
-        }
-        for index in [next, next ^ 1] {
-            if read_volatile(&raw const BB.block.cb.rxbufcntl[index]) & 1 != 0 {
-                return Some(Slot::Ready(index));
-            }
-        }
-        probe(radio, current).map(|_| Slot::Toggled(current))
+/// Call from the serialized CPU0 advertising handler. RXTOG must have
+/// advanced past `index` (0 or 1) on a pending transition. This assumes
+/// the WL82 invalidates the old report before advancing the toggle on
+/// reuse and leaves the payload stable through the copy once it publishes
+/// a good report. The consistency checks cannot prove either assumption.
+///
+/// Return `None` to retry incomplete metadata. A completed scan or bad
+/// packet advances the software cursor without a connection callback.
+unsafe fn previous(radio: &Radio, index: usize, packet: &mut [u8; 257]) -> Option<bool> {
+    ssync();
+    // SAFETY: The caller observed RXTOG move away from this descriptor.
+    // Check the reported type and size before touching any payload bytes.
+    let report = unsafe { Report::read(index) };
+    match (report.status & 0xf, report.kind() & 0xf, report.len()) {
+        (1, 5, 34) => {}
+        (1, 3, 12) | (2.., _, _) => return Some(false),
+        _ => return None,
     }
+
+    ssync();
+    // SAFETY: The previous-slot rule is specific to advertising on FM-1.
+    // Read exactly 34 payload bytes from the measured separate-header
+    // layout. Never write the prefix, clear a descriptor, or rearm this
+    // unflagged slot. The only destination is the device's private scratch.
+    unsafe {
+        if usize::from(read_volatile(&raw const BB.block.cb.rxtog) & 1) == index {
+            return None;
+        }
+        let payload = rx_pdu(index).add(2);
+        for (offset, byte) in packet[2..36].iter_mut().enumerate() {
+            *byte = read_volatile(payload.add(offset));
+        }
+        ssync();
+        // Discard the snapshot if the report changed, a completion flag
+        // appeared, or the radio moved on while the copy was in progress.
+        if Report::read(index) != report
+            || rx_ready(index)
+            || usize::from(read_volatile(&raw const BB.block.cb.rxtog) & 1) == index
+        {
+            return None;
+        }
+    }
+    packet[0] = report.kind();
+    packet[1] = report.len();
+    let adv = &radio.state.adv.packet;
+    Some(packet[2..8] != [0; 6] && adv.get(2..8) == Some(&packet[8..14]))
 }
 
 /// # Safety
-/// Pass a slot selected by [`find`] in this CPU0 advertising IRQ and the
-/// installed device with its separate packet buffer. The WL82 must allow
-/// the packet copy and defer reuse through the header clear or slot wipe
-/// that follows [`release_rx`]. A callback can invalidate both slots.
-unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usize) {
-    // SAFETY: The IRQ selected this slot. Snapshot the complete CONNECT_IND
-    // before release, and never lend DMA memory to the callback.
-    unsafe {
-        let _ = read_volatile(&raw const BB.block.cb.rxahdr[index]);
-        let status = read_volatile(&raw const BB.block.cb.rxstat[index]) & 0xf;
-        let connect = match probe(radio, index) {
-            Some((Request::Connect, pdu)) if status <= 1 => {
-                copy_nonoverlapping(pdu, device.packet.as_mut_ptr(), 36);
-                compiler_barrier();
-                true
-            }
-            _ => false,
-        };
-        release_rx(index);
-        radio.state.rx_next = u8::from(index == 0);
-        if !connect {
+/// CPU0 must serialize this advertising event with all other link changes.
+/// The radio must hold flagged slots until release and satisfy [`previous`]
+/// for unflagged advertising reports. Discard all state after a restart.
+unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, settled: bool) -> bool {
+    let next = usize::from(radio.state.rx_next);
+    // SAFETY: The two flags protect individual slots. RXTOG identifies
+    // the next slot, so only a change can identify a fresh previous one.
+    let (toggle, flagged) = unsafe {
+        let toggle = (read_volatile(&raw const BB.block.cb.rxtog) & 1) as u8;
+        let flagged = [next, next ^ 1].into_iter().find(|&i| rx_ready(i));
+        (toggle, flagged)
+    };
+
+    // Record movement even if the report is incomplete. If RXTOG moves
+    // again before the metadata arrives, only the newer slot is eligible.
+    let prev = usize::from(toggle ^ 1);
+    if radio.state.rx_next != toggle {
+        radio.state.rx_next = toggle;
+        radio.state.adv_rx[prev] = AdvertisingRx::Pending;
+    }
+    let connect = if let Some(index) = flagged {
+        // A late bit for an already consumed toggle returns ownership for
+        // cleanup only. A new request may have exactly the same bytes.
+        let duplicate = radio.state.adv_rx[index] == AdvertisingRx::Consumed;
+        // SAFETY: No callback can intervene between acquiring this slot
+        // and its final store. Wipe even a CONNECT_IND so a later short
+        // packet cannot inherit nonzero connection data in its tail.
+        let deliver = unsafe {
+            let deliver = !duplicate && copy_flagged(radio, index, &mut device.packet);
             wipe_rx(index);
-            return;
+            release_rx(index);
+            deliver
+        };
+        radio.state.adv_rx[index] = AdvertisingRx::Idle;
+        deliver
+    } else {
+        if !settled || radio.state.adv_rx[prev] != AdvertisingRx::Pending {
+            return false;
         }
-        clear_rx_headers(index);
-    }
-    if !device.stack.connection_request(radio, &device.packet[..36]) && !radio.state.reconfigured {
+        // SAFETY: A change of the one-bit toggle selects the previous
+        // slot, never the current one. Leave incomplete reports pending.
+        let Some(deliver) = (unsafe { previous(radio, prev, &mut device.packet) }) else {
+            return false;
+        };
+        radio.state.adv_rx[prev] = AdvertisingRx::Consumed;
+        deliver
+    };
+
+    // Both paths have consumed the request before any callback can restart.
+    if connect
+        && !device.stack.connection_request(radio, &device.packet[..36])
+        && !radio.state.reconfigured
+    {
         program(radio);
     }
+    true
 }
 
 /// # Safety
-/// Start with a current [`find`] result. Keep both BLE vectors serialized
-/// and meet the copy and cleanup requirements of [`take`] for either slot
-/// of this advertising event.
-unsafe fn drain(radio: &mut Radio, device: &mut Device<impl Handler>, mut slot: Slot) {
-    for _ in 0..2 {
-        if radio.state.mode != Mode::Advertising || radio.state.reconfigured {
-            return;
-        }
-        // SAFETY: Both IRQs are non-nesting and the slot still belongs
-        // to this advertising event.
-        unsafe { take(radio, device, slot.index()) };
-        if radio.state.reconfigured || radio.state.mode != Mode::Advertising {
-            return;
-        }
-        // SAFETY: The callback did not restart the radio.
-        let Some(next) = (unsafe { find(radio) }) else {
-            return;
-        };
-        slot = next;
-    }
-}
-
-/// # Safety
-/// Call from the non-nesting CPU0 RX vector after acknowledging RX, with
-/// the installed radio and device advertising and both slots prepared for
-/// [`find`] and [`drain`]. Pass the TIMER4 count at IRQ entry as `t0`.
+/// Call from the non-nesting CPU0 RX vector after acknowledging RX. Pass
+/// the entry timestamp and an advertising link satisfying [`take`].
 pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler>, t0: u32) {
-    // SAFETY: Only the CPU0 RX vector enters here, with advertising active.
-    // Both deadlines are relative to the same IRQ entry timestamp.
-    unsafe {
-        let mut slot = find(radio);
-        let _ =
-            read_volatile(&raw const BB.block.cb.rxbufcntl[usize::from(radio.state.rx_next & 1)]);
-        let mut waited_us = 0;
-        let slot = loop {
-            if let Some(slot) = slot {
-                break slot;
-            }
-            waited_us = elapsed_us(t0);
-            if waited_us >= 600 {
+    // An early interrupt can precede the end of a 352 us CONNECT_IND.
+    // Keep the original 400 us settling time for unflagged reports and
+    // 600 us deadline. Bound polling independently if TIMER4 stalls.
+    for _ in 0..=600 * 64 {
+        let elapsed = elapsed_us(t0);
+        // SAFETY: CPU0 dispatch holds this advertising link. A callback
+        // can invalidate both slots even if the new mode is advertising.
+        unsafe {
+            if take(radio, device, elapsed >= 400) {
+                if !radio.state.reconfigured && radio.state.mode == Mode::Advertising {
+                    take(radio, device, elapsed >= 400);
+                }
                 return;
             }
-            slot = find(radio);
-        };
-        if let Slot::Toggled(index) = slot {
-            while read_volatile(&raw const BB.block.cb.rxbufcntl[index]) & 1 == 0
-                && elapsed_us(t0) < 400
-            {}
         }
-        if waited_us != 0 {
-            // Refresh the prefix after waiting for the metadata.
-            let _ = probe(radio, slot.index());
+        if elapsed >= 600 {
+            return;
         }
-        drain(radio, device, slot);
     }
 }
 
 /// # Safety
 /// Call from the non-nesting CPU0 event vector after acknowledging the
-/// event and any pending RX. The installed radio and device must still be
-/// advertising with both slots prepared for [`find`] and [`drain`].
+/// event and any pending RX, with the advertising link required by [`take`].
 pub(super) unsafe fn receive_late(radio: &mut Radio, device: &mut Device<impl Handler>) {
-    // SAFETY: The event IRQ already waited for this advertising event.
-    // Refresh the prefix before draining the available slots without polling.
-    unsafe {
-        if let Some(slot) = find(radio) {
-            let _ = probe(radio, slot.index());
-            drain(radio, device, slot);
+    // Catch late publication without polling or trusting an IRQ as a handoff.
+    for _ in 0..2 {
+        if radio.state.reconfigured || radio.state.mode != Mode::Advertising {
+            return;
+        }
+        // SAFETY: The event handler still holds the original link.
+        if !unsafe { take(radio, device, true) } {
+            return;
         }
     }
 }

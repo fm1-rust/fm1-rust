@@ -178,7 +178,8 @@ jobs:
       - name: Check peripheral affinity, GPIO, audio refill, display DMA, TRS MIDI, Bluetooth vectors, and USB-MIDI
         run: >-
           cargo miri test --locked --all-features -p fm1 --lib --
-          cpu0:: audio:: dma:: trs_midi:: usb:: usb_host:: usb_midi:: bluetooth::hardware::registers:: test_board::async_display::
+          cpu0:: audio:: dma:: trs_midi:: usb:: usb_host:: usb_midi::
+          bluetooth::hardware::registers:: bluetooth::hardware::adapter::replay:: test_board::async_display::
           test_board::completion_before_resuming_after_preemption_wins
           test_board::selector_ test_board::display_pins_leave test_board::blink_and_display_use_the_board_api
 

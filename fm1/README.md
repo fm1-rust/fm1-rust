@@ -338,6 +338,22 @@ Each slice includes the two-byte header and six-byte address. Pass
 both packets in CPU-owned `heapless` vectors so it can restart advertising
 after a rejected connection. The WL82 sees only the fixed DMA slots.
 
+Scanning, initiating, and connected RX wait for bit 0 of the slot's
+`RXBUFnCNTL` byte. The event handler checks again for a completion that
+arrived after the RX interrupt. CPU0 completes all copies and cleanup
+before clearing the bit, since the radio may reuse the slot immediately.
+
+Advertising is different. In [FM-1 measurements][ble-rx], both flags
+stayed clear and `RXTOG` advanced past the received request. The driver
+tracks each observed transition and waits for a good status, type, and
+length before copying an unflagged `CONNECT_IND`. It checks the report
+and toggle again and never writes to the unflagged slot. This path assumes
+that the radio invalidates stale metadata before advancing the toggle
+and leaves the reported payload stable through the copy. A one-bit
+toggle can miss two transitions between samples. Host tests exercise
+delayed reports and duplicate interrupts but cannot establish the
+hardware timing.
+
 Return `Some(&scratch[..len])` from `Handler::transmit` for a complete data packet
 or `None` if the queue is empty. The driver checks the header length before
 copying the payload into DMA storage. When hardware releases the slot,
@@ -1264,6 +1280,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [fm1-rticx]: https://docs.rs/fm1-rticx/
 [ble-stack]: ../fm1-bluetooth/README.md
 [ble-monitor]: ../tools/ble-hercules/README.md
+[ble-rx]: https://github.com/w0ts/optimist/blob/0c8769e946f89d3a463155b0a17982fe69774558/docs/BLE-HW-FACTS.md#L268-L272
 [usb-log-reader]: https://github.com/fm1-rust/fm1-rust/tree/main/fm1-cli
 [waveform-example]: https://github.com/fm1-rust/fm1-rust/blob/862c16498a68b92a2d174140edf0e73e021aaf22/fm1-rticx/examples/rticx-waveform.rs
 [mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/LICENSE

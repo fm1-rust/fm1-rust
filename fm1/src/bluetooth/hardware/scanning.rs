@@ -251,10 +251,9 @@ unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usiz
 }
 
 /// # Safety
-/// Call from the serialized CPU0 RX or event vector after acknowledging
-/// RX for the active scan. Hardware must leave flagged slots to software
-/// until release. When neither flag is set, the previous slot with a
-/// pending header must also remain free of DMA through the packet copy.
+/// Call from the serialized CPU0 RX or event vector for this scan after
+/// acknowledging any pending RX. The radio must leave flagged slots to
+/// software until release or a confirmed link stop.
 pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler>) {
     // The hardware can switch slots while we read both ownership bits. Retry
     // up to four snapshots and use the last observed toggle on a busy link.
@@ -278,6 +277,11 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
     };
 
     let other = first ^ 1;
+    if (slots[0] | slots[1]) & 1 == 0 {
+        return;
+    }
+    crate::registers::ssync();
+    compiler_barrier();
     // SAFETY: Only consume slots flagged for software. A callback can
     // replace the link, invalidating both the slot and the saved snapshot.
     unsafe {
@@ -289,12 +293,6 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
                 }
                 dma::release_rx(index);
             }
-        }
-
-        // If neither flag was set, the previous slot may still have a
-        // pending header or status. It has no ownership bit to release.
-        if (slots[0] | slots[1]) & 1 == 0 && dma::has_rx_header(other) {
-            take(radio, device, other);
         }
     }
 }

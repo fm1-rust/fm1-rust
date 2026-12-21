@@ -37,6 +37,16 @@ impl Advertising {
     }
 }
 
+// Advertising can advance RXTOG without setting a filled bit. Track the
+// latest transition for each slot independently of when its flag arrives.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum AdvertisingRx {
+    Idle,
+    Pending,
+    // A delayed filled bit for this transition only requires cleanup.
+    Consumed,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Mode {
     Off,
@@ -116,6 +126,7 @@ pub(super) struct DriverState {
     pub(super) in_ble_irq: bool,
 
     pub(super) adv: Advertising,
+    pub(super) adv_rx: [AdvertisingRx; 2],
     pub(super) scan_ch: u8,
     pub(super) scan_active: bool,
     pub(super) backoff: Backoff,
@@ -174,6 +185,7 @@ impl DriverState {
                 scan_rsp: LegacyPdu::new(),
                 interval: 0,
             },
+            adv_rx: [AdvertisingRx::Idle; 2],
             tx: [TxSlot::Idle; 2],
             scan_ch: 0,
             scan_active: false,

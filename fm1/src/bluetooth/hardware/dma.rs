@@ -7,6 +7,7 @@ use super::baseband::{BB, Baseband, RxBuffer, TxBuffer};
 use super::state::TxSlot;
 use super::{Mode, advertising, compiler_barrier, sync_peripherals};
 use crate::bluetooth::Handler;
+use crate::registers::ssync;
 use core::mem::offset_of;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -78,7 +79,7 @@ pub(super) unsafe fn prepare_tx() {
 
 /// # Safety
 /// CPU0 must own both RX slots and their descriptors exclusively. Keep
-/// link zero stopped through the wipes, even after clearing the flags.
+/// link zero stopped until both slots are initialized and armed.
 pub(super) unsafe fn prepare_rx() {
     // SAFETY: Link setup owns both slots until it enables the new mode.
     // Install both addresses before clearing either ownership flag.
@@ -86,22 +87,25 @@ pub(super) unsafe fn prepare_rx() {
         for (index, offset) in RX.into_iter().enumerate() {
             write_volatile(&raw mut BB.block.cb.rxptr[index], offset);
         }
-        release_rx(0);
-        release_rx(1);
         wipe_rx(0);
         wipe_rx(1);
+        release_rx(0);
+        release_rx(1);
     }
 }
 
 /// # Safety
-/// CPU0 must be resetting a stopped link or retiring RX slot `index`
-/// (0 or 1) from the current event. Finish copying before clearing bit 0.
-/// For a slot selected by the advertising toggle, the WL82 must permit
-/// this write even if the flag is still clear. Any cleanup after release
-/// requires the radio to defer reuse until cleanup finishes.
+/// CPU0 must be resetting a stopped link or have observed bit 0 set for
+/// RX slot `index` (0 or 1) on this link. Finish all copies and cleanup
+/// first. The radio may reuse the slot as soon as bit 0 clears.
 pub(super) unsafe fn release_rx(index: usize) {
-    // SAFETY: The caller has finished any copy from this slot or is
-    // resetting both ownership flags while the radio is stopped.
+    // Complete CPU reads and publish any header and payload writes before
+    // returning the slot. The flag itself is the last store to the slot.
+    compiler_barrier();
+    ssync();
+    sync_peripherals();
+    // SAFETY: The stopped link or the set flag excludes DMA reuse through
+    // this update. The caller has finished using the slot.
     unsafe {
         let control = &raw mut BB.block.cb.rxbufcntl[index];
         write_volatile(control, read_volatile(control) & !1);
@@ -109,9 +113,8 @@ pub(super) unsafe fn release_rx(index: usize) {
 }
 
 /// # Safety
-/// CPU0 must have exclusive write access to RX slot `index` (0 or 1)
-/// and its headers and status. During advertising recovery the radio
-/// must leave these bytes idle through the wipe despite the cleared flag.
+/// CPU0 must own RX slot `index` (0 or 1) and its descriptors through
+/// the wipe, either on a stopped link or before releasing a flagged slot.
 pub(super) unsafe fn wipe_rx(index: usize) {
     // SAFETY: Link setup or advertising recovery is resetting this slot.
     // Only the first 40 bytes starting at byte 18 of the 284-byte slot
@@ -126,8 +129,7 @@ pub(super) unsafe fn wipe_rx(index: usize) {
 
 /// # Safety
 /// CPU0 must be retiring RX slot `index` (0 or 1). Its headers and
-/// status must remain exclusively accessible to CPU0 until the last
-/// write, including when advertising has already cleared the flag.
+/// status must remain exclusively accessible to CPU0 until the last write.
 pub(super) unsafe fn clear_rx_headers(index: usize) {
     // SAFETY: The mode handler is retiring this slot on CPU0. Read each
     // word back before clearing the next, as in the WL82 receive sequence.
@@ -141,16 +143,18 @@ pub(super) unsafe fn clear_rx_headers(index: usize) {
 }
 
 /// # Safety
-/// The serialized CPU0 receive handler must select the previous RX slot
-/// `index` (0 or 1) of the live link. A pending header or status alone
-/// does not grant ownership of the payload.
-pub(super) unsafe fn has_rx_header(index: usize) -> bool {
-    // SAFETY: The active receive handler samples the previous slot's
-    // control words without borrowing the DMA buffer.
-    unsafe {
-        read_volatile(&raw const BB.block.cb.rxdhdr[index]) != 0
-            || read_volatile(&raw const BB.block.cb.rxstat[index]) != 0
+/// The CPU0 handler must own the active link and select slot 0 or 1.
+/// A positive result expires at release or any link reconfiguration.
+pub(super) unsafe fn rx_ready(index: usize) -> bool {
+    // SAFETY: Each slot has one byte of control state. The radio can
+    // update it independently of CPU0. Only bit 0 marks a filled slot.
+    if unsafe { read_volatile(&raw const BB.block.cb.rxbufcntl[index]) } & 1 == 0 {
+        return false;
     }
+    // Order subsequent descriptor and payload reads after the handoff.
+    ssync();
+    compiler_barrier();
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -314,10 +318,9 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
         // SAFETY: CPU0 serializes both vectors. Check slot ownership before
         // reading its descriptor and preserve the final toggle sample.
         let (header, status) = unsafe {
-            if read_volatile(&raw const BB.block.cb.rxbufcntl[index]) & 1 == 0 {
+            if !rx_ready(index) {
                 return;
             }
-            compiler_barrier();
             let header = read_volatile(&raw const BB.block.cb.rxdhdr[index]);
             let status = read_volatile(&raw const BB.block.cb.rxstat[index]);
             let _ = read_volatile(&raw const BB.block.cb.rxtog);

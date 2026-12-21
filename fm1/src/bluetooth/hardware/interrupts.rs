@@ -103,19 +103,18 @@ pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>)
         }
         match radio.state.mode {
             Mode::Scanning => {
-                if pending {
-                    compiler_barrier();
-                    scanning::receive(radio, device);
-                }
+                // An earlier RX interrupt may have acknowledged the source
+                // before the buffer flag appeared. Check again at event end.
+                compiler_barrier();
+                scanning::receive(radio, device);
                 if !radio.state.reconfigured {
                     scanning::event(radio);
                 }
             }
             Mode::Initiating => {
-                if pending {
-                    compiler_barrier();
-                    initiating::receive(radio);
-                }
+                // Catch late publication before deciding whether we matched.
+                compiler_barrier();
+                initiating::receive(radio);
                 initiating::event(radio, device);
             }
             Mode::Off | Mode::StopFailed => {}
