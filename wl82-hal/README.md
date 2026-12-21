@@ -42,7 +42,7 @@ one masked update. Restore the previous mask after the update. The
 [FM-1 implementation][gpio] masks local interrupts
 because only CPU0 writes these banks. Other cores and DMA continue to run.
 
-## SPI1 transmit
+## SPI1 transfers
 
 Configure the clock and pins and deselect the device before starting
 SPI1. Keep both handles on the same core. Serialize control register
@@ -56,17 +56,26 @@ fn start(port: wl82_pac::Spi1) -> (Tx, Interrupt) {
 }
 ```
 
-The transmitter clears stale DONE with `prepare` before each byte or
+The transfer owner clears stale DONE with `prepare` before each byte or
 DMA transfer. Pass `true` to request an interrupt. The interrupt handler
 calls `Interrupt::mask_if_done` and wakes the waiter if it returns true.
-The owner still checks `Tx::is_done` and calls `Tx::acknowledge` before
-reusing the source.
+The owner checks `Tx::is_done` and calls `Tx::acknowledge`, which restores
+the transmit direction. `Tx::unmask_interrupt` resumes notifications
+without losing a completion that arrived while masked.
+
+For separate data lines, call `Tx::set_full_duplex(true)` with SPI1 idle
+and the target deselected. Set the peripheral clock divisor with
+`Tx::set_clock_divisor`. After a byte sent with `Tx::send_byte` completes,
+`Tx::received_byte` reads the response. During receive DMA, SPI1 repeats
+the last byte sent by the CPU. Send the device's idle byte first.
 
 Only the board knows which memory is available to DMA and how to
-publish it. Calling `Tx::start_dma` requires an unsafe block. The
-[FM-1 display][display] uses a dedicated SRAM strip and
-relies on a fresh DONE to indicate the last read has finished. It keeps
-the strip reserved after a timeout, even if a late interrupt arrives.
+publish it. Both `Tx::start_dma` and `Tx::start_receive_dma` are unsafe.
+Keep a transmit source immutable and a receive destination exclusively
+reserved for DMA until a fresh DONE establishes completion. Synchronize
+device writes before reading a received buffer. The [FM-1 display][display]
+keeps a dedicated SRAM strip reserved after a timeout, even if a late
+interrupt arrives.
 
 ## UART1 receive DMA
 
