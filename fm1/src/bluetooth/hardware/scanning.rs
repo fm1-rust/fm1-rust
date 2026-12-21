@@ -5,8 +5,8 @@
 use super::adapter::{Device, Radio};
 use super::baseband::{self, BB};
 use super::dma;
-use super::registers::{fm1_ble_col_wr, fm1_ble_link_irqs_on, fm1_ble_rng32};
-use super::{Mode, fm1_ble_compiler_barrier, sync_peripherals};
+use super::registers::random_word;
+use super::{Mode, compiler_barrier, sync_peripherals};
 use crate::bluetooth::{Handler, Scan};
 use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
 
@@ -86,7 +86,7 @@ impl Backoff {
             let delay = random() & self.mask;
             self.skip = if delay == u8::MAX { 0 } else { delay };
         } else {
-            self.skip -= 1;
+            self.skip = self.skip.saturating_sub(1);
         }
         Some(if self.skip == 0 { 0 } else { SUPPRESS_REQUEST })
     }
@@ -100,12 +100,16 @@ fn timing(interval: u16, window: u16) -> (u32, u32) {
     if window + 4 <= interval {
         (interval, window)
     } else if interval > 4 {
-        (interval, interval - 4)
+        (interval, interval.saturating_sub(4))
     } else {
         (5, 1)
     }
 }
 
+/// # Safety
+/// CPU0 must serialize link zero with both BLE vectors and finish any
+/// access to the old DMA slots before switching roles. On failure, leave
+/// the control block and slots reserved until reset.
 #[must_use]
 pub(super) unsafe fn configure(
     radio: &mut Radio,
@@ -121,26 +125,31 @@ pub(super) unsafe fn configure(
             return false;
         }
         baseband::set_priority(priority);
-        fm1_ble_col_wr(radio, 0, 8, 0);
-        baseband::set_window(window * 625);
+        radio.link.write_column(8, 0);
+        #[allow(
+            clippy::arithmetic_side_effects,
+            reason = "The window is bounded by u16::MAX slots"
+        )]
+        let window_us = window * 625;
+        baseband::set_window(window_us);
         write_volatile(&raw mut BB.block.cb.wincntl2, 50);
-        fm1_ble_col_wr(radio, 0, 1, interval & 0xffff);
-        fm1_ble_col_wr(radio, 0, 15, interval >> 16);
+        radio.link.write_column(1, interval & 0xffff);
+        radio.link.write_column(15, interval >> 16);
     }
     true
 }
 
+/// # Safety
+/// CPU0 must have configured the stopped link for scanning or initiation
+/// and prepared both RX slots and both TX slots. Hardware can access them as
+/// soon as the link starts. Exclude both vectors until the new role and
+/// its state are installed.
 pub(super) unsafe fn enable(radio: &mut Radio) {
     // SAFETY: Both callers have programmed both DMA slots. Publish them
     // before enabling the link, preserving the WL82 column write sequence.
     unsafe {
         sync_peripherals();
-        fm1_ble_link_irqs_on(radio, 0);
-        fm1_ble_col_wr(radio, 0, 7, 0);
-        fm1_ble_col_wr(radio, 0, 0, 0);
-        fm1_ble_col_wr(radio, 0, 14, 0);
-        fm1_ble_col_wr(radio, 0, 0, 0);
-        fm1_ble_col_wr(radio, 0, 14, 0x8000);
+        radio.link.start_discovery();
     }
 }
 
@@ -156,7 +165,7 @@ pub(super) fn start(radio: &mut Radio, scan: Scan) {
         radio.state.scan_active = scan.active;
         let format = if scan.active { 0 } else { SUPPRESS_REQUEST };
         write_volatile(&raw mut BB.block.cb.format, format);
-        fm1_ble_col_wr(radio, 0, 6, 0x2100 | 37);
+        radio.link.write_column(6, 0x2100 | 37);
         dma::prepare_rx();
 
         // SCAN_REQ carries the scanner address followed by six bytes
@@ -171,7 +180,7 @@ pub(super) fn start(radio: &mut Radio, scan: Scan) {
         }
         write_volatile(&raw mut BB.block.cb.txtog, 0);
         sync_peripherals();
-        fm1_ble_col_wr(radio, 0, 2, 0x1000);
+        radio.link.write_column(2, 0x1000);
         let options = &raw mut BB.block.cb.optcntl;
         write_volatile(options, read_volatile(options) & !0x200);
         write_volatile(options, read_volatile(options) | 0xc00);
@@ -188,6 +197,11 @@ pub(super) fn stop(radio: &mut Radio) {
     baseband::stop(radio, baseband::Stop::Scanning);
 }
 
+/// # Safety
+/// The CPU0 scan handler must own RX slot `index` (0 or 1) through the
+/// header writes and payload copy. The slot must be disjoint from
+/// `device.packet`. Discard the slot snapshot if the callback reconfigures
+/// the link, even if it starts another scan.
 unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usize) {
     // SAFETY: The receive loop selected one of the two completed slots.
     // Snapshot its status before the ordered readbacks that clear it.
@@ -216,7 +230,7 @@ unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usiz
     };
     if radio.state.scan_active {
         let mut backoff = radio.state.backoff;
-        let bits = backoff.observe(kind, || fm1_ble_rng32(radio).to_le_bytes()[0]);
+        let bits = backoff.observe(kind, || random_word(radio).to_le_bytes()[0]);
         radio.state.backoff = backoff;
         if let Some(bits) = bits {
             // SAFETY: The scan vector exclusively updates the request bit.
@@ -230,16 +244,21 @@ unsafe fn take(radio: &mut Radio, device: &mut Device<impl Handler>, index: usiz
     // Copy at most 39 bytes into the separate CPU buffer before the
     // handler can restart the radio.
     unsafe { copy_nonoverlapping(pdu, device.packet.as_mut_ptr(), packet_len) };
-    fm1_ble_compiler_barrier();
+    compiler_barrier();
     device
         .stack
         .advertisement(radio, &device.packet[..packet_len], rssi);
 }
 
+/// # Safety
+/// Call from the serialized CPU0 RX or event vector after acknowledging
+/// RX for the active scan. Hardware must leave flagged slots to software
+/// until release. When neither flag is set, the previous slot with a
+/// pending header must also remain free of DMA through the packet copy.
 pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler>) {
     // The hardware can switch slots while we read both ownership bits. Retry
     // up to four snapshots and use the last observed toggle on a busy link.
-    let mut attempts = 0;
+    let mut attempts = 0u8;
     let (first, slots) = loop {
         // SAFETY: The non-nesting RX or event vector holds the radio.
         // The control block contains exactly two RX ownership fields.
@@ -252,7 +271,7 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
             ];
             (before, slots, read_volatile(toggle) & 1)
         };
-        attempts += 1;
+        attempts = attempts.saturating_add(1);
         if before == after || attempts == 4 {
             break (usize::from(after), slots);
         }
@@ -280,13 +299,21 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
     }
 }
 
+/// # Safety
+/// The CPU0 event handler must still own the interrupted scan or
+/// initiation link. Its next channel must be in `37..=39` and both
+/// priorities must be valid for that role.
 pub(super) unsafe fn advance_channel(radio: &mut Radio, normal: u16, boosted: u16) {
     // SAFETY: The event vector still owns the active scan or initiating
     // link. Cycle channels 37 through 39 and boost every sixth event.
     unsafe {
         let channel = radio.state.scan_ch;
-        fm1_ble_col_wr(radio, 0, 6, 0x2100 | u32::from(channel));
-        radio.state.scan_ch = if channel >= 39 { 37 } else { channel + 1 };
+        radio.link.write_column(6, 0x2100 | u32::from(channel));
+        radio.state.scan_ch = if channel >= 39 {
+            37
+        } else {
+            channel.saturating_add(1)
+        };
         radio.state.scan_evts = radio.state.scan_evts.wrapping_add(1);
         baseband::set_priority(if radio.state.scan_evts.is_multiple_of(6) {
             boosted
@@ -296,6 +323,9 @@ pub(super) unsafe fn advance_channel(radio: &mut Radio, normal: u16, boosted: u1
     }
 }
 
+/// # Safety
+/// Call from the CPU0 scan event handler after servicing pending RX
+/// and checking that no callback stopped or replaced the interrupted scan.
 pub(super) unsafe fn event(radio: &mut Radio) {
     // SAFETY: The event vector checked that scanning still owns the link.
     unsafe { advance_channel(radio, 17, 26) }

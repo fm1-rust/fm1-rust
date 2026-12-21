@@ -326,14 +326,24 @@ The FM-1's PLAY button returns to download mode.
 The `bluetooth` feature exposes the WL82 radio through `fm1::bluetooth`.
 The BSP handles calibration, DMA, and CPU0 interrupts 29 and 45. Protocol
 implementations supply a `Handler` and use `Storage` for its state.
-The BSP has no dependency on a Bluetooth protocol stack.
+To use TrouBLE, enable `trouble` or `trouble-peripheral` in
+[`fm1-bluetooth`][ble-stack]. Its [in-process HCI controller](../fm1-bluetooth/README.md#using-another-host-over-hci)
+connects the radio to `trouble-host` through `bt-hci`. The BSP itself
+has no dependency on a Bluetooth protocol stack.
 
 For a custom handler, pass a `Scan` configuration to `Radio::scan_start`.
 Pass complete advertising and scan response packets to `Radio::adv_start`.
-Each slice includes the two-byte header and six-byte address. Return
-`Some(&scratch[..len])` from `Handler::transmit` for a complete data packet
+Each slice includes the two-byte header and six-byte address. Pass
+`0b111` for the fixed set of advertising channels. The driver retains
+both packets in CPU-owned `heapless` vectors so it can restart advertising
+after a rejected connection. The WL82 sees only the fixed DMA slots.
+
+Return `Some(&scratch[..len])` from `Handler::transmit` for a complete data packet
 or `None` if the queue is empty. The driver checks the header length before
-copying the payload into DMA storage.
+copying the payload into DMA storage. When hardware releases the slot,
+the driver consumes its pending acknowledgement before calling
+`Handler::tx_acked`. The callback can change roles and invalidate both
+slots, so the driver checks for a restart before it requests another packet.
 
 Changing roles stops link zero before rewriting the control block or
 reusing either DMA slot. The driver waits for `STAT.BUSY` to clear,

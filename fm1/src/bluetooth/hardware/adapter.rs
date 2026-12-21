@@ -7,10 +7,9 @@
 
 #[cfg(fm1)]
 use super::baseband;
-use super::baseband::Advertising;
-use super::fm1_ble_compiler_barrier;
+use super::compiler_barrier;
 use super::registers::IrqMask;
-use super::state::{DriverState, Stats, Timing};
+use super::state::{Advertising, DriverState, Stats, Timing};
 use super::{advertising, connection, initiating, interrupts, scanning};
 use crate::Token;
 #[cfg(fm1)]
@@ -34,7 +33,7 @@ pub struct Radio {
     pub(super) stats: Stats,
     pub(super) rf: super::rf::Rf,
     pub(super) clock: crate::bluetooth::RfClock,
-    pub(super) baseband: wl82_pac::Baseband,
+    pub(super) link: super::registers::Link,
     pub(super) rng: wl82_pac::Rng,
 }
 
@@ -44,53 +43,27 @@ impl fmt::Debug for Radio {
     }
 }
 
-impl Advertising {
-    fn new(adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8) -> Self {
-        // Both PDUs include the two-byte header and six-byte address.
-        // Derive the lengths from the slices copied into driver storage.
-        let mut config = Self {
-            adv: [0; 39],
-            adv_len: legacy_len(adv),
-            scan_rsp: [0; 39],
-            scan_rsp_len: legacy_len(scan_rsp),
-            interval,
-            channels,
-        };
-        config.adv[..adv.len()].copy_from_slice(adv);
-        config.scan_rsp[..scan_rsp.len()].copy_from_slice(scan_rsp);
-        config
-    }
-}
-
-fn legacy_len(pdu: &[u8]) -> u8 {
-    assert!((8..=39).contains(&pdu.len()));
-    u8::try_from(pdu.len()).expect("legacy advertising PDU fits in 39 bytes")
-}
-
 #[test]
 fn advertising_copies_only_the_supplied_bytes_of_each_pdu() {
     let mut adv = [0x55; 39];
     adv[..2].copy_from_slice(&[0x40, 37]);
     let response = [0x44, 6, 1, 2, 3, 4, 5, 0xc0];
     adv[2..8].copy_from_slice(&response[2..]);
-    let config = Advertising::new(&adv, &response, 160, 7);
-    assert_eq!(config.adv_len, 39);
-    assert_eq!(config.adv, adv);
-    assert_eq!(config.scan_rsp_len, 8);
-    assert_eq!(config.scan_rsp[..8], response);
-    assert_eq!(config.scan_rsp[8..], [0; 31]);
+    let config = Advertising::new(&adv, &response, 160);
+    assert_eq!(config.packet.as_slice(), adv);
+    assert_eq!(config.scan_rsp.as_slice(), response);
 }
 
 #[test]
 #[should_panic]
 fn advertising_rejects_a_truncated_address() {
-    Advertising::new(&[0; 7], &[0; 8], 160, 7);
+    Advertising::new(&[0; 7], &[0; 8], 160);
 }
 
 #[test]
 #[should_panic]
 fn advertising_rejects_an_oversized_scan_response() {
-    Advertising::new(&[0; 8], &[0; 40], 160, 7);
+    Advertising::new(&[0; 8], &[0; 40], 160);
 }
 
 impl Radio {
@@ -111,7 +84,7 @@ impl Radio {
     /// Fill all of `out` with fresh random bytes suitable for pairing.
     pub fn rand(&self, out: &mut [u8]) {
         for chunk in out.chunks_mut(4) {
-            let word = super::registers::fm1_ble_rng32(self).to_le_bytes();
+            let word = super::registers::random_word(self).to_le_bytes();
             chunk.copy_from_slice(&word[..chunk.len()]);
         }
     }
@@ -119,14 +92,13 @@ impl Radio {
     /// Start or refresh legacy advertising at an interval in units of 625 us.
     ///
     /// Each slice is a complete PDU including the two-byte header and
-    /// six-byte advertiser address. Bits 0, 1, and 2 of `channels`
-    /// select primary advertising channels 37, 38, and 39, respectively.
+    /// six-byte advertiser address. Pass `0b111` for channels 37, 38, and 39.
+    /// The WL82 driver uses a fixed configuration and ignores other masks.
     ///
     /// # Panics
     /// Panics if either length is outside 8 through 39 bytes.
-    pub fn adv_start(&mut self, adv: &[u8], scan_rsp: &[u8], interval: u16, channels: u8) {
-        let config = Advertising::new(adv, scan_rsp, interval, channels);
-        advertising::start(self, &config)
+    pub fn adv_start(&mut self, adv: &[u8], scan_rsp: &[u8], interval: u16, _channels: u8) {
+        advertising::start(self, Advertising::new(adv, scan_rsp, interval))
     }
 
     /// Stop advertising and responding to scan requests.
@@ -201,6 +173,10 @@ struct Slot<C> {
 // None as an invalid boolean (2) in the link state. That one nonzero byte
 // puts the entire zero-initialized handler and its buffers in flash.
 #[repr(u8)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "The radio lives inline in static storage, without a heap"
+)]
 enum Installation {
     Empty,
     Active(Radio),
@@ -258,6 +234,10 @@ impl<C> fmt::Debug for Storage<C> {
 // Erase the handler type only at the two interrupt vectors. The IRQ body
 // and its calls into the handler remain monomorphized.
 trait Dispatch: Sync {
+    /// # Safety
+    /// Call on the storage published for this radio, from its CPU0 RX
+    /// vector if `rx` is true or its event vector otherwise. Neither BLE
+    /// vector may nest, and all foreground borrows must have ended.
     unsafe fn interrupt(&self, rx: bool);
 }
 
@@ -289,6 +269,10 @@ impl<C: Handler> Dispatch for Storage<C> {
 
 static mut ACTIVE: Option<&'static dyn Dispatch> = None;
 
+/// # Safety
+/// Enter only from the non-nesting CPU0 BLE vectors, with `rx` true
+/// exactly for the RX vector. Startup and shutdown must mask both vectors
+/// while changing `ACTIVE`, and foreground access must exclude dispatch.
 pub(super) unsafe fn dispatch(rx: bool) {
     // SAFETY: Only the two CPU0 vectors read this slot. Startup and shutdown
     // change it while both vectors are masked. The storage lives until reset.
@@ -338,7 +322,7 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
         stats: Stats::default(),
         rf: super::rf::Rf::new(),
         clock: port.clock,
-        baseband: port.baseband,
+        link: super::registers::Link::new(port.baseband),
         rng: port.rng,
     });
     let (device, radio) = slot.parts();
@@ -369,7 +353,7 @@ pub(in crate::bluetooth) unsafe fn start<C: Handler>(
         // Publish the permanent storage before enabling either interrupt.
         unsafe {
             ACTIVE = Some(storage);
-            fm1_ble_compiler_barrier();
+            compiler_barrier();
             IrqMask::ENABLED.replace();
         }
         return Ok(Foreground {
@@ -401,7 +385,7 @@ impl<C: Handler> Drop for Foreground<C> {
         // Stop dispatch before lending the handler to the shutdown callback.
         unsafe {
             IrqMask::MASKED.replace();
-            fm1_ble_compiler_barrier();
+            compiler_barrier();
             ACTIVE = None;
         }
         let mut slot = self.storage.0.borrow_mut();
@@ -417,13 +401,13 @@ impl<C: Handler> Foreground<C> {
         // transitions. End the cell borrow before allowing IRQ dispatch.
         #[cfg(fm1)]
         let saved = unsafe { IrqMask::MASKED.replace() };
-        fm1_ble_compiler_barrier();
+        compiler_barrier();
         let mut slot = self.storage.0.borrow_mut();
         let result = slot.run(|device, radio| f(&mut device.stack, radio));
         #[cfg(fm1)]
         let resume = !slot.parts().1.stop_failed();
         drop(slot);
-        fm1_ble_compiler_barrier();
+        compiler_barrier();
         #[cfg(fm1)]
         if resume {
             // SAFETY: The callback and its temporary borrows have ended.

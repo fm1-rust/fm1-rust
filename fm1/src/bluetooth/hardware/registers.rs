@@ -8,6 +8,10 @@ use crate::registers::{read, write};
 use crate::time::{Timers, cycles, wait_cycles};
 use wl82_pac::Interrupt::{self, BLE_EVENT, BLE_RX};
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "All interrupt numbers fit the CPU0 vector table"
+)]
 fn vector_slot(irq: Interrupt) -> usize {
     // One aligned word per source in the reserved CPU0 vector table.
     0x01c7_fe00 + 4 * irq as usize
@@ -15,6 +19,10 @@ fn vector_slot(irq: Interrupt) -> usize {
 
 // Each CPU0 configuration word packs eight sources. Each four-bit field
 // starts with the enable bit, followed by the three priority bits.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "All interrupt numbers fit the CPU0 configuration bank"
+)]
 fn irq_field(irq: Interrupt) -> (usize, usize) {
     let source = irq as usize;
     (0x01ee_f100 + 4 * (source / 8), 4 * (source % 8))
@@ -86,55 +94,34 @@ pub(super) fn delay_us(us: u32) {
     wait_cycles(us.wrapping_mul(CYCLES_PER_US));
 }
 
-// COLCMD addresses a 16-bit cell of the baseband link table. The operation
-// occupies the low nibble, the link starts at bit 4, and the column at bit 10.
+// One CPU0 radio owns one hardware link. The command word places the
+// operation in bits 0..3, link zero in bits 4..9, and the column at bit 10.
+pub(super) struct Link(wl82_pac::Baseband);
+
+const fn column_command(column: u8, operation: u32) -> u32 {
+    ((column as u32) << 10) | operation
+}
+
 const COL_WRITE: u32 = 5;
-const COL_READ: u32 = 2;
+const NEXT_EVENT: u32 = column_command(3, 2);
 
-const fn column_command(link: u32, col: u32, operation: u32) -> u32 {
-    (col << 10) | (link << 4) | operation
-}
-
+// Advertising, scanning, and initiating use the same anchor sequence.
+// Keep both writes of column zero. Only the second pair starts the link.
+// Spelling out the writes avoids a table copy on the pi32v2 IRQ stack.
 #[inline(always)]
-pub(super) unsafe fn fm1_ble_col_wr(radio: &mut Radio, link: u32, col: u32, data: u32) {
-    // SAFETY: The caller owns this link and selects a valid column.
-    unsafe { write_column(&mut radio.baseband, link, col, data) }
+fn start_anchor(mut write: impl FnMut(u8, u32)) {
+    write(7, 0);
+    write(0, 0);
+    write(14, 0);
+    write(0, 0);
+    write(14, 0x8000);
 }
 
-unsafe fn write_column(bb: &mut wl82_pac::Baseband, link: u32, col: u32, data: u32) {
-    // SAFETY: The driver selects a valid link and column. Write only the
-    // low halfword and make it visible before issuing the write command.
-    unsafe {
-        bb.coldata().write_with_zero(|w| w.bits(data & 0xffff));
-        sync_peripherals();
-        bb.colcmd()
-            .write_with_zero(|w| w.bits(column_command(link, col, COL_WRITE)));
-    }
-}
-
-#[inline(always)]
-pub(super) unsafe fn fm1_ble_col_rd(radio: &mut Radio, link: u32, col: u32) -> u32 {
-    let bb = &radio.baseband;
-    // SAFETY: The driver selects a valid cell. Complete the command before
-    // sampling COLRES so we cannot read the result of the previous command.
-    unsafe {
-        bb.colcmd()
-            .write_with_zero(|w| w.bits(column_command(link, col, COL_READ)));
-    }
-    sync_peripherals();
-    u32::from(bb.colres().read().data().bits())
-}
-
-// The primary interrupt group uses one bit per link for events and
-// another eight bits higher for received packets. The second group
-// pairs each enable with an acknowledge bit at the same spacing.
-const fn event_irq(link: u32) -> u32 {
-    1 << link
-}
-
-const fn rx_irq(link: u32) -> u32 {
-    0x100 << link
-}
+// IEN pairs event and receive bits eight positions apart. G2EN pairs
+// the corresponding enable and acknowledgement bits at the same spacing.
+const EVENT: u32 = 1;
+const RX: u32 = 1 << 8;
+const BOTH: u32 = EVENT | RX;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct StopTimeout {
@@ -144,6 +131,10 @@ pub(super) struct StopTimeout {
 // Only a clear BUSY sample confirms idle. Bound both TIMER4 time and
 // polling work, even if the crystal counter stalls. The inherited limit
 // of 64 polls per microsecond is a fallback, not a timing calibration.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The u16 budget fits in u32 ticks and the poll count stops at zero"
+)]
 fn wait_idle(
     max_us: u16,
     mut busy: impl FnMut() -> bool,
@@ -166,89 +157,136 @@ fn wait_idle(
     Ok(now().wrapping_sub(start) / CYCLES_PER_US)
 }
 
-/// # Safety
-/// The caller must own link zero and leave its DMA memory untouched on error.
-pub(super) unsafe fn stop_link(
-    bb: &mut wl82_pac::Baseband,
-    max_us: u16,
-) -> Result<u32, StopTimeout> {
-    let mask = event_irq(0) | rx_irq(0);
-    // SAFETY: Column 14 stops the selected link. Mask only its two sources
-    // in each group and acknowledge them with a direct write to IACK.
-    unsafe { write_column(bb, 0, 14, 0) };
-    // SAFETY: This driver owns both enable registers and the link.
-    unsafe {
-        bb.ien().modify(|r, w| w.bits(r.bits() & !mask));
-        bb.g2en().modify(|r, w| w.bits(r.bits() & !mask));
-        bb.iack().write_with_zero(|w| w.bits(mask));
+impl Link {
+    #[cfg(fm1)]
+    pub(super) fn new(bb: wl82_pac::Baseband) -> Self {
+        Self(bb)
     }
 
-    // Publish the stop and masks before trusting the status register.
-    sync_peripherals();
-    let result = wait_idle(max_us, || bb.stat().read().busy().bit_is_set(), cycles);
-    // SAFETY: Clear any late interrupts with just the same two W1C bits.
-    unsafe { bb.iack().write_with_zero(|w| w.bits(mask)) };
-    sync_peripherals();
-    result
-}
+    /// Write the low halfword of a link table entry.
+    ///
+    /// # Safety
+    /// CPU0 must serialize the command with both handlers and choose a
+    /// column and value valid for the current role and DMA state.
+    #[inline(always)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Each column holds the low 16 bits"
+    )]
+    pub(super) unsafe fn write_column(&mut self, column: u8, data: u32) {
+        // SAFETY: The caller owns the selected entry. The PAC writes a
+        // 32-bit word with only DATA populated. Order it before COLCMD
+        // so the command cannot pick up the preceding entry's data.
+        unsafe {
+            self.0
+                .coldata()
+                .write_with_zero(|w| w.data().bits(data as u16));
+            sync_peripherals();
+            self.0
+                .colcmd()
+                .write_with_zero(|w| w.bits(column_command(column, COL_WRITE)));
+        }
+    }
 
-pub(super) unsafe fn fm1_ble_link_irqs_on(radio: &mut Radio, link: u32) {
-    let bb = &radio.baseband;
-    let event = event_irq(link);
-    let rx = rx_irq(link);
-    let both = event | rx;
-    // SAFETY: The driver uses one active link. Preserve the staged enable
-    // sequence and the two distinct write-one-to-clear acknowledgements.
-    unsafe {
-        bb.iack().write_with_zero(|w| w.bits(event));
-        bb.iack().write_with_zero(|w| w.bits(both));
-        bb.g2en().write_with_zero(|w| w.bits(rx));
-        bb.ien().modify(|r, w| w.bits(r.bits() | event));
-        bb.ien().modify(|r, w| w.bits(r.bits() | both));
-        bb.g2en().write_with_zero(|w| w.bits(both));
+    /// # Safety
+    /// Only the active connection's event handler may issue this command.
+    pub(super) unsafe fn next_event(&mut self) -> u16 {
+        // SAFETY: The handler owns the command port. Column three is
+        // the next event number. Complete the read before sampling COLRES.
+        unsafe { self.0.colcmd().write_with_zero(|w| w.bits(NEXT_EVENT)) };
+        sync_peripherals();
+        self.0.colres().read().data().bits()
+    }
+
+    /// # Safety
+    /// The caller must serialize both vectors and leave the DMA arena
+    /// reserved on error. Only an idle baseband permits reuse.
+    pub(super) unsafe fn stop(&mut self, max_us: u16) -> Result<u32, StopTimeout> {
+        // SAFETY: Zero in column 14 requests a stop for the sole link.
+        unsafe { self.write_column(14, 0) };
+        let bb = &self.0;
+        // SAFETY: Both interrupt sources belong to this link. Mask them
+        // in each group and acknowledge just those bits with a direct write.
+        unsafe {
+            bb.ien().modify(|r, w| w.bits(r.bits() & !BOTH));
+            bb.g2en().modify(|r, w| w.bits(r.bits() & !BOTH));
+            bb.iack().write_with_zero(|w| w.bits(BOTH));
+        }
+
+        // Publish the stop and masks before trusting the status register.
+        sync_peripherals();
+        let result = wait_idle(max_us, || bb.stat().read().busy().bit_is_set(), cycles);
+        // SAFETY: The masks are still in effect. Clear any late interrupts
+        // with the same two write-one-to-clear bits, even on timeout.
+        unsafe { bb.iack().write_with_zero(|w| w.bits(BOTH)) };
+        sync_peripherals();
+        result
+    }
+
+    /// Arm advertising, scanning, or initiation at the initial anchor.
+    ///
+    /// # Safety
+    /// CPU0 must exclude both handlers, program the role and both DMA
+    /// slots on the stopped link, and publish them in role-specific order.
+    /// After this call hardware can access the slots.
+    pub(super) unsafe fn start_discovery(&mut self) {
+        let bb = &self.0;
+        // SAFETY: Both vectors belong to this link and cannot dispatch
+        // during setup. Preserve the two distinct acknowledgements and
+        // the staged enables before starting the schedule.
+        unsafe {
+            bb.iack().write_with_zero(|w| w.bits(EVENT));
+            bb.iack().write_with_zero(|w| w.bits(BOTH));
+            bb.g2en().write_with_zero(|w| w.bits(RX));
+            bb.ien().modify(|r, w| w.bits(r.bits() | EVENT));
+            bb.ien().modify(|r, w| w.bits(r.bits() | BOTH));
+            bb.g2en().write_with_zero(|w| w.bits(BOTH));
+        }
+
+        start_anchor(|column, data| {
+            // SAFETY: Both slots have been published. Only the final
+            // column 14 command lets hardware start using them.
+            unsafe { self.write_column(column, data) };
+        });
+    }
+
+    pub(super) fn rx_pending(&self) -> bool {
+        let enabled = self.0.ien().read().bits();
+        let pending = self.0.ipnd().read().bits();
+        enabled & pending & RX != 0
+    }
+
+    pub(super) fn ack_rx(&mut self) {
+        // SAFETY: This handle owns link zero. IACK clears only the RX
+        // source selected by the written one bit.
+        unsafe { self.0.iack().write_with_zero(|w| w.bits(RX)) };
+    }
+
+    pub(super) fn ack_event(&mut self) {
+        // SAFETY: This handle owns link zero. Acknowledge only the
+        // event so the handler can still sample a pending RX.
+        unsafe { self.0.iack().write_with_zero(|w| w.bits(EVENT)) };
+    }
+
+    pub(super) fn finish_event(&mut self) {
+        let bb = &self.0;
+        let enabled = bb.g2en().read().bits();
+        let pending = bb.g2pnd().read().bits();
+        if enabled & pending & EVENT != 0 {
+            // SAFETY: This link owns the event. Preserve the enables
+            // while acknowledging it in the upper bank of group two.
+            unsafe { bb.g2en().modify(|r, w| w.bits(r.bits() | RX)) };
+        }
+        if bb.stat().read().flag().bit_is_set() {
+            // SAFETY: STAT mixes status and command bits. Write only
+            // the command at bit 6 after observing the flag.
+            unsafe { bb.stat().write_with_zero(|w| w.bits(0x40)) };
+        }
     }
 }
 
 #[inline(always)]
-pub(super) fn fm1_ble_rx_pending(radio: &Radio, link: u32) -> bool {
-    let bb = &radio.baseband;
-    let enabled = bb.ien().read().bits();
-    let pending = bb.ipnd().read().bits();
-    enabled & pending & rx_irq(link) != 0
-}
-
-#[inline(always)]
-pub(super) unsafe fn fm1_ble_rx_ack(radio: &mut Radio, link: u32) {
-    let bb = &radio.baseband;
-    // SAFETY: IACK clears only the source selected by the written one bit.
-    unsafe { bb.iack().write_with_zero(|w| w.bits(rx_irq(link))) };
-}
-
-#[inline(always)]
-pub(super) unsafe fn fm1_ble_event_ack(radio: &mut Radio, link: u32) {
-    let bb = &radio.baseband;
-    // SAFETY: Acknowledge just the event and leave a pending RX intact.
-    unsafe { bb.iack().write_with_zero(|w| w.bits(event_irq(link))) };
-}
-
-pub(super) unsafe fn fm1_ble_event_tail(radio: &mut Radio, link: u32) {
-    let bb = &radio.baseband;
-    let enabled = bb.g2en().read().bits();
-    let pending = bb.g2pnd().read().bits();
-    if enabled & pending & event_irq(link) != 0 {
-        // SAFETY: Preserve the enables while acknowledging this link
-        // in the upper bank of the second interrupt group.
-        unsafe { bb.g2en().modify(|r, w| w.bits(r.bits() | rx_irq(link))) };
-    }
-    if bb.stat().read().flag().bit_is_set() {
-        // SAFETY: STAT mixes status and command bits. Write only the
-        // command at bit 6, never the status bits read above.
-        unsafe { bb.stat().write_with_zero(|w| w.bits(0x40)) };
-    }
-}
-
-#[inline(always)]
-pub(super) fn fm1_ble_rng32(radio: &Radio) -> u32 {
+pub(super) fn random_word(radio: &Radio) -> u32 {
     let first = radio.rng.word0().read().bits();
     let second = radio.rng.word1().read().bits();
     first ^ second.wrapping_mul(0x9e37_79b9)
@@ -265,8 +303,12 @@ const _: () = assert!(align_of::<PllTable>() == 32);
 static mut PLL: PllTable = PllTable([[0; 3]; 81]);
 
 /// Finish the V15 program with the clock switch, PLL table, and AGC load.
-/// CPU0 must own the radio, with the radio interrupts and DMA still idle.
-pub(super) unsafe fn rfs_rf_up(clock: &mut crate::bluetooth::RfClock, rf: &mut Rf, trims: &Trims) {
+///
+/// # Safety
+/// CPU0 must own the idle radio with both BLE vectors masked and have
+/// exclusive access to `PLL` until its address is published. Keep the table
+/// in DMA-accessible SRAM and leave it unchanged while the radio can read it.
+pub(super) unsafe fn start_rf(clock: &mut crate::bluetooth::RfClock, rf: &mut Rf, trims: &Trims) {
     use crate::registers::{read, write};
 
     if rf.ran() {
@@ -297,8 +339,7 @@ pub(super) unsafe fn rfs_rf_up(clock: &mut crate::bluetooth::RfClock, rf: &mut R
     // SAFETY: CPU0 has exclusive access until it publishes the DMA address.
     // No Rust reference survives the handoff to the radio.
     let table = unsafe { &mut (*pll).0 };
-    for (channel, entry) in table.iter_mut().enumerate() {
-        let channel = channel as u32;
+    for (channel, entry) in (0u32..).zip(table) {
         *entry = [channel | (channel << 8), 0, 0];
     }
     write(0x2fc88, crate::registers::bus_address(pll));
@@ -336,10 +377,15 @@ pub(super) unsafe fn rfs_rf_up(clock: &mut crate::bluetooth::RfClock, rf: &mut R
     rf.section(15);
 }
 
-pub(super) unsafe fn rfs_le_ble(radio: &mut Radio, base: u32, size: u32) {
+/// # Safety
+/// CPU0 must own the idle radio after RF setup with both BLE vectors masked.
+/// `base` must be the 32-byte-aligned bus address of the cleared `BB.block`
+/// and `size` its byte length excluding storage padding. The range must fit
+/// without wrapping and remain reserved for radio DMA until reset.
+pub(super) unsafe fn start_baseband(radio: &mut Radio, base: u32, size: u32) {
     use crate::registers::{read, write};
 
-    let bb = &radio.baseband;
+    let bb = &radio.link.0;
     // The RF gate and DMA window reside outside the baseband register
     // block. Program the window after starting the block and before the
     // remaining CON transitions.
@@ -509,14 +555,27 @@ mod tests {
     }
 
     #[test]
+    fn discovery_writes_the_anchor_twice_before_starting_link_zero() {
+        let mut commands = heapless::Vec::<_, 5>::new();
+        start_anchor(|column, data| {
+            commands
+                .push((column_command(column, COL_WRITE), data))
+                .expect("five writes");
+        });
+        assert_eq!(
+            commands.as_slice(),
+            [(0x1c05, 0), (5, 0), (0x3805, 0), (5, 0), (0x3805, 0x8000)]
+        );
+    }
+
+    #[test]
     fn baseband_command_and_interrupt_encodings() {
         // The driver starts and stops link 0 through column 14 and
         // reads its event counter from column 3.
-        assert_eq!(column_command(0, 14, COL_WRITE), 0x3805);
-        assert_eq!(column_command(0, 3, COL_READ), 0x0c02);
-        assert_eq!(column_command(1, 3, COL_READ), 0x0c12);
-        assert_eq!(event_irq(0), 0x001);
-        assert_eq!(rx_irq(0), 0x100);
-        assert_eq!(event_irq(1) | rx_irq(1), 0x202);
+        assert_eq!(column_command(14, COL_WRITE), 0x3805);
+        assert_eq!(NEXT_EVENT, 0x0c02);
+        assert_eq!(EVENT, 0x001);
+        assert_eq!(RX, 0x100);
+        assert_eq!(BOTH, 0x101);
     }
 }

@@ -201,6 +201,7 @@ dependencies = [
  "embedded-graphics",
  "embedded-hal",
  "embedded-hal-nb",
+ "heapless 0.9.4",
  "mipidsi",
  "oxstack-gfx",
  "wl82-hal",

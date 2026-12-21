@@ -1,23 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! WL82 shared memory layout, link setup, and channel programming.
 
-use super::registers::{fm1_ble_col_wr, rfs_le_ble, rfs_rf_up, stop_link};
+use super::registers::{start_baseband, start_rf};
 use super::rf::{Step, Trims};
 use super::{Mode, Radio, dma};
+use crate::registers::bus_address;
 use crate::time::cycles;
 use core::mem::offset_of;
 use core::ptr::{read_volatile, write_volatile};
-
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub(super) struct Advertising {
-    pub(super) adv: [u8; 39],
-    pub(super) adv_len: u8,
-    pub(super) scan_rsp: [u8; 39],
-    pub(super) scan_rsp_len: u8,
-    pub(super) interval: u16,
-    pub(super) channels: u8,
-}
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -101,8 +91,8 @@ pub(super) struct Storage {
     pub(super) block: Baseband,
 }
 
-// C2Rust ignores _Static_assert. Keep the device-visible layout checked in
-// every build, including the actual firmware target.
+// The baseband addresses both pairs of slots relative to the start of the
+// shared block. Check the offsets and strides on the firmware target too.
 const _: () = {
     use core::mem::align_of;
     assert!(offset_of!(Storage, block) == 0);
@@ -112,7 +102,12 @@ const _: () = {
     assert!(offset_of!(ControlBlock, wincntl2) == 0x112);
     assert!(offset_of!(ControlBlock, tx_pwer) == 0x120);
     assert!(offset_of!(Baseband, cb) == 0x40);
+    assert!(offset_of!(Baseband, rx) == 0x184);
+    assert!(size_of::<RxBuffer>() == 284);
+    assert!(offset_of!(Baseband, tx) == 0x3bc);
+    assert!(size_of::<TxBuffer>() == 276);
     assert!(size_of::<Baseband>() == 0x5e4);
+    assert!(size_of::<Storage>() == 0x600);
     assert!(align_of::<Storage>() == 32);
 };
 
@@ -179,24 +174,33 @@ pub(super) static mut BB: Storage = Storage {
     },
 };
 
+/// # Safety
+/// CPU0 must own the idle radio after timer setup, with both BLE vectors
+/// masked and no DMA or other user accessing the baseband or PLL storage.
+/// Keep both regions in DMA-accessible SRAM reserved for this radio until reset.
 pub(super) unsafe fn start(radio: &mut Radio, trims: &Trims) {
     radio.timing.start(cycles());
     // SAFETY: Startup has masked both vectors. The trims live through RF
     // initialization, and the linker reserves BB for the entire boot.
     unsafe {
         radio.rf.step(Step::RfInit);
-        rfs_rf_up(&mut radio.clock, &mut radio.rf, trims);
+        start_rf(&mut radio.clock, &mut radio.rf, trims);
         radio.rf.step(Step::BasebandInit);
+        #[allow(
+            clippy::needless_range_loop,
+            reason = "Never borrow the hardware instruction array"
+        )]
         for index in 0..8 {
             write_volatile(&raw mut BB.block.inst[index], 0);
         }
         // The first 16 bytes are volatile instruction words. Clear only the
         // remaining bytes, including any padding, before starting DMA.
         let base = &raw mut BB.block;
-        let offset = offset_of!(Baseband, sw);
-        let size = size_of::<Baseband>();
-        base.cast::<u8>().add(offset).write_bytes(0, size - offset);
-        rfs_le_ble(radio, base.addr() as u32, size as u32);
+        const OFFSET: usize = offset_of!(Baseband, sw);
+        const TAIL: usize = size_of::<Baseband>() - OFFSET;
+        base.cast::<u8>().add(OFFSET).write_bytes(0, TAIL);
+        let size = u32::try_from(size_of::<Baseband>()).expect("baseband fits in SRAM");
+        start_baseband(radio, bus_address(base), size);
     }
     radio.state.mode = Mode::Off;
 }
@@ -234,7 +238,7 @@ pub(super) fn stop(radio: &mut Radio, path: Stop) {
         radio.rf.stop(0x5d00_0000 | tag);
         // SAFETY: The exclusive CPU0 owner is stopping link zero. Only
         // an idle result permits open() to touch the DMA arena again.
-        let result = unsafe { stop_link(&mut radio.baseband, max_us) };
+        let result = unsafe { radio.link.stop(max_us) };
         let word = match result {
             Ok(us) => 0x5e00_0000 | us.min(0xffff),
             Err(ref timeout) => 0x5f00_0000 | timeout.elapsed_us.min(0xffff),
@@ -244,6 +248,9 @@ pub(super) fn stop(radio: &mut Radio, path: Stop) {
     });
 }
 
+/// # Safety
+/// The CPU0 radio owner must have exclusive write access to both RF
+/// priority words throughout link setup or the current priority update.
 pub(super) unsafe fn set_priority(priority: u16) {
     // SAFETY: Link setup or its serialized event handler owns both words.
     unsafe {
@@ -252,6 +259,10 @@ pub(super) unsafe fn set_priority(priority: u16) {
     }
 }
 
+/// # Safety
+/// `register` must point into `BB` at the start of an aligned three-word
+/// address field. CPU0 must own the stopped link and have exclusive write
+/// access to the entire field until all three stores complete.
 pub(super) unsafe fn write_address(register: *mut [u16; 3], address: [u8; 6]) {
     // The WL82 expects the low byte of each pair first.
     for (index, &pair) in address.as_chunks::<2>().0.iter().enumerate() {
@@ -264,6 +275,10 @@ pub(super) unsafe fn write_address(register: *mut [u16; 3], address: [u8; 6]) {
 // Frequency offsets in MHz from 2402 MHz. The three advertising channels
 // occupy offsets 0, 24, and 78. Space data channels 2 MHz apart, skipping
 // over the middle advertising frequency after data channel 10.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Data channels 0 through 36 give offsets up to 76 MHz"
+)]
 fn frequency(channel: u8) -> u8 {
     match channel {
         37 => 0,
@@ -288,6 +303,10 @@ fn channel_words([a, b, c, d, e]: [u8; 5], count: u8) -> [u16; 3] {
     ]
 }
 
+/// # Safety
+/// CPU0 must own the channel map and both sets of frequency and index
+/// tables during link setup or between events. Complete the update before
+/// the baseband uses the tables for the next event.
 pub(super) unsafe fn set_channels(map: [u8; 5]) {
     // SAFETY: Only link setup and the event handler program the tables.
     // Each table has 37 data entries followed by three advertising entries.
@@ -305,7 +324,10 @@ pub(super) unsafe fn set_channels(map: [u8; 5]) {
             let index = usize::from(count);
             write_volatile(&raw mut BB.block.cb.frq_idx1[index], channel);
             write_volatile(&raw mut BB.block.cb.frq_tbl1[index], frequency(channel));
-            count += 1;
+            #[allow(clippy::arithmetic_side_effects, reason = "At most 37 data channels")]
+            {
+                count += 1;
+            }
         }
         for slot in count..40 {
             let (channel, offset) = if slot < 37 {
@@ -324,23 +346,45 @@ pub(super) unsafe fn set_channels(map: [u8; 5]) {
     }
 }
 
-pub(super) unsafe fn set_widening(us: u32) {
+/// # Safety
+/// CPU0 must own both widening words while scheduling the first peripheral
+/// event or applying a timing update between events.
+pub(super) unsafe fn set_widening(us: u16) {
     // SAFETY: The current link owns both words. Preserve the WL82 encoding
     // of whole 625 us slots and the remaining microseconds.
     unsafe {
-        write_volatile(&raw mut BB.block.cb.widen[0], (us / 625) as u16);
-        write_volatile(&raw mut BB.block.cb.widen[1], 0x5000 | (us % 625) as u16);
+        write_volatile(&raw mut BB.block.cb.widen[0], us / 625);
+        write_volatile(&raw mut BB.block.cb.widen[1], 0x5000 | (us % 625));
     }
 }
 
+/// Split a 32-bit value into the two 16-bit words used by the control block.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Extract the low halfword first"
+)]
+pub(super) fn halfwords(value: u32) -> [u16; 2] {
+    [value as u16, (value >> 16) as u16]
+}
+
+/// # Safety
+/// The CPU0 radio owner must serialize both window writes during link
+/// setup or between events, before the baseband uses the new window.
 pub(super) unsafe fn set_window(us: u32) {
+    let [low, high] = halfwords(us);
     // SAFETY: Write both halves in order during serialized link programming.
     unsafe {
-        write_volatile(&raw mut BB.block.cb.wincntl[0], us as u16);
-        write_volatile(&raw mut BB.block.cb.wincntl[1], (us >> 16) as u16);
+        write_volatile(&raw mut BB.block.cb.wincntl[0], low);
+        write_volatile(&raw mut BB.block.cb.wincntl[1], high);
     }
 }
 
+/// Stop link zero and rebuild its control block only after it reports idle.
+///
+/// # Safety
+/// CPU0 must own the initialized radio and serialize the role change with
+/// both BLE handlers. End any borrows of the old slots before calling.
+/// On `false`, leave the DMA arena reserved and unused until reset.
 #[must_use]
 pub(super) unsafe fn open(radio: &mut Radio) -> bool {
     radio.rf.step(Step::LinkStop);
@@ -354,19 +398,17 @@ pub(super) unsafe fn open(radio: &mut Radio) -> bool {
     unsafe {
         radio.rf.step(Step::LinkOpen);
         for column in 0..=16 {
-            fm1_ble_col_wr(radio, 0, column, 0);
+            radio.link.write_column(column, 0);
         }
-        fm1_ble_col_wr(radio, 0, 14, 0);
+        radio.link.write_column(14, 0);
         (&raw mut BB.block.sw).write([0; 48]);
         let bytes = (&raw mut BB.block.cb).cast::<u8>();
         for index in 0..size_of::<ControlBlock>() {
             write_volatile(bytes.add(index), 0);
         }
 
-        write_volatile(
-            &raw mut BB.block.inst[0],
-            0x8000 | offset_of!(Baseband, cb) as u16,
-        );
+        let offset = u16::try_from(offset_of!(Baseband, cb)).expect("control block at 0x40");
+        write_volatile(&raw mut BB.block.inst[0], 0x8000 | offset);
         let cb = &raw mut BB.block.cb;
         write_volatile(&raw mut (*cb).anchor, 0);
         write_volatile(&raw mut (*cb).bitoff, 0);

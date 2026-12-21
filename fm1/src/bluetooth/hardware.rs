@@ -8,29 +8,42 @@
 //!
 //! See the BSP README for the origin of the translated radio code.
 
-#![allow(nonstandard_style, dead_code, unused_assignments, unused_variables)]
-#![allow(
-    clippy::all,
-    clippy::arithmetic_side_effects,
-    clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss
+#![cfg_attr(
+    not(fm1),
+    allow(
+        dead_code,
+        reason = "Only the board installs the radio and interrupt handlers"
+    )
 )]
-#![warn(clippy::unnecessary_cast)]
 
 pub(super) mod adapter;
 mod advertising;
 mod baseband;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "Calibration reproduces the signed and unsigned arithmetic of the trim tables"
+)]
 mod calibration;
 mod connection;
 mod dma;
 mod initiating;
 mod interrupts;
 mod registers;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "RF program counters and field indices follow the fixed V15 table format"
+)]
 mod rf;
 mod scanning;
 mod state;
+#[allow(
+    non_upper_case_globals,
+    reason = "Keep the original names of the four imported RF tables"
+)]
 mod tables;
 
 use crate::registers::csync as sync_peripherals;
@@ -47,7 +60,7 @@ unsafe extern "C" {
     static isr_ble_rx: u8;
 }
 
-fn fm1_ble_compiler_barrier() {
+fn compiler_barrier() {
     compiler_fence(Ordering::SeqCst);
 }
 
@@ -56,16 +69,22 @@ fn cpu1_active() -> bool {
     crate::cpu1_hold::LIVE_REPLY.load(Ordering::Relaxed) != 0
 }
 
-// SAFETY: ble_entry.S calls these unique symbols after saving the CPU
-// context. Both vectors run on CPU0 at equal priority and cannot nest.
+/// # Safety
+/// Enter only from the CPU0 BLE event vector in `ble_entry.S` with the
+/// interrupted context saved and both BLE vectors unable to nest.
 #[cfg(fm1)]
+// SAFETY: This is the unique event entry point called by ble_entry.S.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ble_wl82_event_irq() {
     // SAFETY: Startup initializes the radio before enabling this vector.
     unsafe { adapter::dispatch(false) }
 }
 
+/// # Safety
+/// Enter only from the CPU0 BLE RX vector in `ble_entry.S` with the
+/// interrupted context saved and both BLE vectors unable to nest.
 #[cfg(fm1)]
+// SAFETY: This is the unique RX entry point called by ble_entry.S.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ble_wl82_rx_irq() {
     // SAFETY: Startup initializes the radio before enabling this vector.

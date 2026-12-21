@@ -19,6 +19,16 @@ fn payload() -> [u8; 36] {
 }
 
 #[test]
+fn local_header_and_address_are_required_for_a_match() {
+    let adv = advertisement();
+    assert_eq!(decode(&payload(), &adv[..7], 3, 12), None);
+    assert_eq!(
+        decode(&payload(), &adv[..8], 3, 12),
+        Some((Request::Scan, Header::Register))
+    );
+}
+
+#[test]
 fn separate_header_takes_precedence_over_length_and_payload() {
     let adv = advertisement();
     let bytes = payload();
