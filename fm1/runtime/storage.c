@@ -55,7 +55,12 @@ static RAM __attribute__((used)) void park_cpu1(void) {
         /* Only an exact IDLE releases CPU1. A single bad bit in REQUEST
          * cannot look like permission to fetch from XIP. */
         while (sample(&park_request) != IDLE) {}
-        publish(&park_ack, IDLE);
+        /* Materialize zero here. Hoisting it across the retry loop costs
+         * a fifth register, spilling the worker's r4 to SRAM. A bit-21
+         * misread on restore can corrupt a live pointer in the caller. */
+        unsigned idle;
+        __asm__ volatile("%0 = %1" : "=r"(idle) : "i"(IDLE));
+        publish(&park_ack, idle);
         /* CPU0 can time out and retry while we are withdrawing the old
          * acknowledgment. Check again in SRAM before returning to XIP. */
     } while (sample(&park_request) != IDLE);

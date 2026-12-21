@@ -86,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep CPU1 flash parking off the stack. A bad SRAM read when restoring
+  `r4` could change a pointer used by the worker after it resumed.
 - Sample time before starting or restarting UART1 RX DMA so preemption
   immediately after enabling reception cannot hide a wrapped byte count.
 - Stop at `fm1_board_claim_halted` on a duplicate reset claim. Reject
