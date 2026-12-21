@@ -1,5 +1,6 @@
 //! Exercise the production boundary with a separately instrumented 8 KiB arena.
 use core::time::Duration;
+use crc::{CRC_16_USB, Crc};
 use fm1_usb::{
     Device,
     dma_probe::{DmaProbe, Profile, Status, read_log},
@@ -145,14 +146,8 @@ fn transfer_complete(c: Case, lengths: &[usize], completion: &Value) -> bool {
 }
 
 pub(crate) fn crc16_usb(payload: &[u8]) -> u16 {
-    let mut crc = u16::MAX;
-    for &b in payload {
-        crc ^= u16::from(b);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ if crc & 1 == 0 { 0 } else { 0xa001 };
-        }
-    }
-    !crc
+    static CRC: Crc<u16> = Crc::<u16>::new(&CRC_16_USB);
+    CRC.checksum(payload)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

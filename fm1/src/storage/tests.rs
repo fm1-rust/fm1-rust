@@ -116,6 +116,30 @@ fn port_is_exclusive_and_can_be_reacquired() {
 }
 
 #[test]
+fn loading_either_slot_never_programs_or_erases() {
+    for slot in 0..SLOT_COUNT {
+        let mut chip = Model::default();
+        let mut out = [0; MAX_LEN];
+        assert_eq!(chip.store().load(slot, &mut out), Ok(None));
+        assert!(chip.ops.is_empty());
+
+        chip.store().save(slot, b"patch").expect("seed");
+        chip.ops.clear();
+        assert_eq!(chip.store().load(slot, &mut out), Ok(Some(5)));
+        let mut foreign = chip.store();
+        foreign.owner = *b"DEMO";
+        assert_eq!(foreign.load(slot, &mut out), Err(Error::Occupied));
+
+        let base = usize::from(slot) * 2 * SECTOR;
+        chip.bytes[base + PAGE] ^= 1;
+        assert_eq!(chip.store().load(slot, &mut out), Err(Error::Corrupt));
+        chip.fail_read = Some(base);
+        assert_eq!(chip.store().load(slot, &mut out), Err(Error::Io));
+        assert!(chip.ops.is_empty());
+    }
+}
+
+#[test]
 fn sizes_slots_and_identical_saves() {
     let mut m = Model::default();
     let mut out = [0x55; MAX_LEN + 1];
@@ -174,8 +198,32 @@ fn foreign_bytes_even_after_a_blank_header_require_explicit_reclamation() {
 }
 
 #[test]
+fn factory_record_matches_the_original_packager() {
+    // Frozen generation-zero record from fm1-cli/tests/package.rs, including
+    // its precomputed trailer. Do not generate the expected CRC with the BSP.
+    let mut m = Model::with_layout(3, 2);
+    let mut expected = vec![0xff; 2 * SECTOR];
+    expected[..12].copy_from_slice(b"F1S2TEST\0\x03\x02\0");
+    expected[256..262].copy_from_slice(b"preset");
+    let at = 2 * SECTOR - PAGE;
+    expected[at..at + 16].copy_from_slice(b"DONE\0\0\0\0\x06\0\0\0\xdb\x28\x51\x9c");
+    m.bytes[..2 * SECTOR].copy_from_slice(&expected);
+    let mut out = [0; 6];
+    assert_eq!(m.store().load(0, &mut out), Ok(Some(6)));
+    assert_eq!(&out, b"preset");
+    assert!(m.ops.is_empty());
+
+    let mut blank = Model::with_layout(3, 2);
+    blank
+        .store()
+        .save(0, b"preset")
+        .expect("write first record");
+    assert_eq!(&blank.bytes[..2 * SECTOR], expected);
+}
+
+#[test]
 fn crc_covers_generation_length_and_payload_and_can_fall_back() {
-    assert_eq!(!crc32(u32::MAX, b"123456789"), 0xcbf4_3926);
+    assert_eq!(RECORD.checksum(b"123456789"), 0xcbf4_3926);
     let mut m = Model::default();
     m.store().save(0, b"old").expect("old");
     m.store().save(0, b"new").expect("new");
@@ -208,7 +256,7 @@ fn generation_rollover() {
         Bank::Valid(Record {
             generation,
             len: 0,
-            payload_crc: u32::MAX,
+            payload_crc: 0,
         })
     };
     for (a, b, winner) in [(u32::MAX, 0, 1), (0, u32::MAX, 0), (41, 42, 1), (42, 41, 0)] {

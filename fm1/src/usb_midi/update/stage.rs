@@ -8,15 +8,15 @@
 
 #![forbid(unsafe_code)]
 
+use crate::checksum::XMODEM as CRC;
+use crate::storage::STAGING;
 use core::convert::Infallible;
-use crc::{CRC_16_XMODEM, Crc, NoTable};
 
 #[cfg(test)]
 mod tests;
 
-const CRC: Crc<u16, NoTable> = Crc::<u16, NoTable>::new(&CRC_16_XMODEM);
-const AREA: u32 = 0xe0000;
-const SIZE: u32 = 0x5000;
+const AREA: u32 = STAGING.start;
+const SIZE: u32 = STAGING.end - AREA;
 const RECORD: u32 = AREA + SIZE - 0x100;
 const CHUNK: usize = 512;
 

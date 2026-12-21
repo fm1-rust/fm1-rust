@@ -4,27 +4,19 @@ use super::{
     APP_AT, APP_OFFSET, AREA_LIMIT, BOOT_AREA, ENTRY, HIGH_OFFSET, HIGH_SIZE, HIGH_START, Regions,
     SECTOR, invalid,
 };
+use crc::{CRC_16_XMODEM, Crc};
 use std::io;
 
-fn step(state: u16) -> u16 {
-    (state << 1) ^ if state & 0x8000 != 0 { 0x1021 } else { 0 }
-}
-
 pub(super) fn crc16(bytes: &[u8]) -> u16 {
-    let mut crc = 0;
-    for &byte in bytes {
-        crc ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            crc = step(crc);
-        }
-    }
-    crc
+    static CRC: Crc<u16> = Crc::<u16>::new(&CRC_16_XMODEM);
+    CRC.checksum(bytes)
 }
 
 fn enc(bytes: &mut [u8], mut key: u16) {
+    // JieLi ENC advances the key by one polynomial step per encoded byte.
     for byte in bytes {
         *byte ^= key.to_le_bytes()[0];
-        key = step(key);
+        key = (key << 1) ^ if key & 0x8000 != 0 { 0x1021 } else { 0 };
     }
 }
 
@@ -441,6 +433,11 @@ pub(super) fn wrap(flash: &[u8], product_id: &str, extra: Option<Extra>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_crc_matches_xmodem_check_value() {
+        assert_eq!(crc16(b"123456789"), 0x31c3);
+    }
 
     #[test]
     fn sparse_assets_round_trip() -> io::Result<()> {

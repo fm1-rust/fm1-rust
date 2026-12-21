@@ -25,9 +25,7 @@ enum { PROBE, READ, PROGRAM, ERASE, CHECK_PEER };
 /* Private dry-run ABI. These values are distinct from all storage statuses. */
 enum { PEER_INACTIVE = 16, PEER_PARKED, PEER_STALE_ACK, PEER_NO_ACK };
 enum { IDLE = 0, REQUEST = 0x5041524b, ACK = 0x41434b31 };
-enum { PAGE = 256, SECTOR = 4096, STORE_END = 0xdc000 };
-/* Absolute symbols from fm1-storage.x, never dereferenced. */
-extern const unsigned char __fm1_storage_start[], __fm1_storage_slots[], __fm1_storage_copy_sectors[];
+enum { PAGE = 256 };
 
 INLINE void sync_bus(void) { __asm__ volatile("csync" ::: "memory"); }
 
@@ -237,88 +235,15 @@ unmask:
     return result;
 }
 
-/* XIP side. Only the local page is ever passed across the XIP-off boundary.
- * All data I/O uses raw SPI, never the SFC's decrypted/cached view. The
- * reserved sectors contain no XIP objects, hence no cache line is consumed
- * for their contents. No DMA, deferred pointer, or write-protection override. */
-static int page_io(unsigned op, unsigned address, const uint8_t *src, uint8_t *dst, unsigned n) {
-    if (n > PAGE || (op == ERASE && (address & (SECTOR - 1))) ||
-        (op == PROGRAM && n > PAGE - (address & (PAGE - 1)))) return RANGE;
-    uint8_t page[PAGE];
+/* Rust checks the partition and stages exactly one page on CPU0's stack.
+ * Keep the SRAM checks and indirect call together at the XIP boundary.
+ * A direct branch to transfer may be out of range on pi32v2. */
+unsigned fm1_storage_transfer(unsigned op, unsigned address, uint8_t page[PAGE], unsigned len) {
+    if (op > CHECK_PEER || len > PAGE || (len && op != READ && op != PROGRAM))
+        return RANGE;
     if ((uintptr_t)page < 0x01c00000u || (uintptr_t)page > 0x01c80000u - PAGE ||
         (uintptr_t)transfer < 0x01c00000u || (uintptr_t)transfer >= 0x01c80000u)
         return UNSUPPORTED;
-    for (unsigned i = 0; src && i < n; ++i) page[i] = src[i];
     int (*volatile in_ram)(unsigned, unsigned, uint8_t *, unsigned) = transfer;
-    int result = in_ram(op, address, page, n);
-    if (result == OK && dst)
-        for (unsigned i = 0; i < n; ++i) dst[i] = page[i];
-    return result;
+    return (unsigned)in_ram(op, address, page, len);
 }
-
-/* The updater and store share CPU0's StoragePort. Only the staging sectors
- * are accessible through these entry points, independent of store geometry. */
-#ifdef FM1_FIRMWARE_UPDATE
-int fm1_update_probe(void) { return page_io(PROBE, 0, 0, 0, 0); }
-static int update_range(unsigned address, unsigned n) {
-    return address >= 0xe0000u && address < 0xe5000u && n <= 0xe5000u - address;
-}
-int fm1_update_erase(unsigned address) {
-    return update_range(address, SECTOR) ? page_io(ERASE, address, 0, 0, 0) : RANGE;
-}
-int fm1_update_io(unsigned address, const uint8_t *src, uint8_t *dst, unsigned n) {
-    if (!update_range(address, n)) return RANGE;
-    while (n) {
-        unsigned take = PAGE - (address & (PAGE - 1));
-        if (take > n) take = n;
-        int rc = page_io(src ? PROGRAM : READ, address, src, dst, take);
-        if (rc) return rc;
-        if (src) src += take;
-        if (dst) dst += take;
-        address += take;
-        n -= take;
-    }
-    return OK;
-}
-
-#endif
-static int run(unsigned op, unsigned off, const uint8_t *src, uint8_t *dst, unsigned n) {
-    uintptr_t base = (uintptr_t)__fm1_storage_start;
-    unsigned slots = (uintptr_t)__fm1_storage_slots;
-    unsigned sectors = (uintptr_t)__fm1_storage_copy_sectors;
-    /* Also reject malformed custom linker scripts before issuing a command.
-     * The bounded product fits in 32 bits. Leave boot and at least one app sector. */
-    if (!slots || slots > 255 || !sectors || sectors > 255 ||
-        base < 0x5000u || base >= STORE_END ||
-        STORE_END - base != 2u * slots * sectors * SECTOR)
-        return RANGE;
-    unsigned capacity = STORE_END - base;
-    if (off >= capacity || n > capacity - off)
-        return RANGE;
-    return page_io(op, (unsigned)base + off, src, dst, n);
-}
-
-/* For the board diagnostic. Same range checks, IRQ mask and rendezvous as
- * probe. Let the linker discard this entry in applications that never call it. */
-__attribute__((section(".text.fm1_storage_check_peer")))
-unsigned fm1_storage_check_peer(void) { return (unsigned)run(CHECK_PEER, 0, 0, 0, 0); }
-
-int fm1_storage_probe(uint8_t geometry[2]) {
-    int rc = run(PROBE, 0, 0, 0, 0);
-    if (rc) return rc;
-    /* The installed app_area_head describes the CRC-covered image, including
-     * factory assets from older packagers. Never modify a sector it covers. */
-    const uintptr_t xip = 0x02000000u;
-    uint32_t size = REG(xip + 8);
-    if (REG(xip + 4) != xip + 0x120 || (REG(xip + 12) & 255u) != 0x83 ||
-        REG(xip + 16) != 0x5f707061u || REG(xip + 20) != 0x61657261u ||
-        REG(xip + 24) != 0x6165685fu || (REG(xip + 28) & 0xffffu) != 'd' ||
-        size <= 0x120 || size > (uintptr_t)__fm1_storage_start - 0x4000u)
-        return UNSUPPORTED;
-    geometry[0] = (uint8_t)(uintptr_t)__fm1_storage_slots;
-    geometry[1] = (uint8_t)(uintptr_t)__fm1_storage_copy_sectors;
-    return OK;
-}
-int fm1_storage_read(unsigned off, uint8_t *dst, unsigned n) { return run(READ, off, 0, dst, n); }
-int fm1_storage_program(unsigned off, const uint8_t *src, unsigned n) { return run(PROGRAM, off, src, 0, n); }
-int fm1_storage_erase(unsigned off) { return run(ERASE, off, 0, 0, 0); }

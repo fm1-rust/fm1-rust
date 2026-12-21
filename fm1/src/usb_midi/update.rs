@@ -125,7 +125,7 @@ impl FirmwareUpdate {
             }
             // SAFETY: The caller establishes the SRAM, DMA, CPU1, and
             // reset conditions for the duration of both exclusive borrows.
-            let mut staging = unsafe { flash::Flash::probe(flash)? };
+            let mut staging = unsafe { flash.staging() }.map_err(|_| -15)?;
             stage::install(&mut native::Link::new(usb, &mut idle), &mut staging)
         }
         #[cfg(not(fm1))]

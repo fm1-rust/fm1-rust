@@ -2,10 +2,12 @@
 
 use super::{SECTOR, invalid, named_section};
 use core::str::FromStr;
+use crc::{CRC_32_ISO_HDLC, Crc};
 use elf::{ElfBytes, abi, endian::LittleEndian};
 use std::io;
 
 const PAGE: usize = 256;
+static RECORD_CRC: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
 // Physical end of the reservation in fm1-storage.x.
 const STORAGE_END: usize = 0xdc000;
 
@@ -157,7 +159,7 @@ impl StorageImage {
             // Store::load checks CRC-32/ISO-HDLC over payload, tag, then header.
             let length = u32::try_from(payload.len()).map_err(invalid)?;
             let mut header = [*b"DONE", 0u32.to_le_bytes(), length.to_le_bytes(), [0; 4]];
-            let mut crc = crc32fast::Hasher::new();
+            let mut crc = RECORD_CRC.digest();
             crc.update(payload);
             crc.update(&first[..12]);
             crc.update(header[..3].as_flattened());

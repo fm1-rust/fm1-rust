@@ -1,4 +1,8 @@
-//! Exercise refusal, saving and worker resumption on an FM-1 with a live CPU1.
+//! Exercise refusal, saving, and worker resumption on an FM-1 with a live CPU1.
+//!
+//! Build with `FM1_FLASH_READ_ONLY=1` to probe the flash, read both default
+//! slots, and check that CPU1 resumes. Any value enables this mode. Hold PLAY
+//! at startup to skip the probe and enter download mode.
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
@@ -24,7 +28,9 @@ mod target {
         storage::{self, Error, Store},
         time::{Timers, cycles},
     };
+    use static_cell::ConstStaticCell;
 
+    const READ_ONLY: bool = option_env!("FM1_FLASH_READ_ONLY").is_some();
     // CPU0 first presents the reported bad read of zero to the XIP worker.
     // Its reply proves it saw that value and is still withholding checkpoints.
     static JOB: AtomicU32 = AtomicU32::new(0);
@@ -37,17 +43,12 @@ mod target {
     const NO_ACK: u32 = 19;
     const PATCH: [[u8; 4]; 2] = [[1, 0, 8, 70], [1, 1, 24, 50]];
 
-    unsafe extern "C" {
-        // CPU0 checks the gate and restores interrupts. This operation never
-        // changes SFC or the flash pins, including if the peer is misclassified.
-        safe fn fm1_storage_check_peer() -> u32;
-    }
-
-    // SAFETY: the probe assembly calls this single fixed entry on the checked
-    // CPU1 stack. The worker only uses its own stack and static atomic words.
+    /// # Safety
+    /// Only the probe assembly may call this entry, once on CPU1 with its
+    /// checked stack, the live boot challenge, and initialized shared RAM.
     #[unsafe(no_mangle)]
     #[unsafe(link_section = ".cpu1.text.flash_demo")]
-    extern "C" fn fm1_cpu1_probe_word(challenge: u32) -> ! {
+    unsafe extern "C" fn fm1_cpu1_probe_word(challenge: u32) -> ! {
         // SAFETY: CPU1 alone publishes this boot response in the probe mailbox.
         unsafe { fm1::cpu1::ready(challenge) };
         worker()
@@ -107,6 +108,41 @@ mod target {
         }
     }
 
+    fn read_slots(store: &mut Store<'_>, line: &mut impl FnMut(i32, &str)) {
+        // Reuse one full record buffer in SRAM to keep it off CPU0's stack.
+        static RECORD: ConstStaticCell<[u8; storage::MAX_LEN]> =
+            ConstStaticCell::new([0; storage::MAX_LEN]);
+        let record = RECORD.take();
+        for (slot, y) in [(0, 86), (1, 104)] {
+            let state = match store.load(slot, record) {
+                Ok(None) => "Blank",
+                Ok(Some(0)) => "Valid empty record",
+                Ok(Some(_)) => "Valid record",
+                Err(Error::Occupied) => "Foreign data",
+                Err(Error::Corrupt) => "Corrupt record",
+                Err(Error::Busy) => "Busy",
+                Err(Error::Unsupported) => "Unsupported flash",
+                Err(Error::Io) => "I/O failed",
+                Err(Error::OutOfRange) => "Out of range",
+                Err(Error::BufferTooSmall(_)) => "Buffer too small",
+            };
+            let mut row = *b"Slot 0                       ";
+            hex(&mut row[5..6], u32::from(slot));
+            row[7..][..state.len()].copy_from_slice(state.as_bytes());
+            line(y, core::str::from_utf8(&row).expect("ASCII"));
+        }
+        // A new token rules out a stale reply from before the reads.
+        let resumed = send_job(u32::from_be_bytes(*b"READ"));
+        line(
+            126,
+            if resumed {
+                "CPU1 resumed"
+            } else {
+                "CPU1 stalled"
+            },
+        );
+    }
+
     fn details(
         line: &mut impl FnMut(i32, &str),
         boot: fm1::cpu1::BootStatus,
@@ -151,6 +187,9 @@ mod target {
         let boot = unsafe { fm1::cpu1::start() };
         // SAFETY: CPU0 has the ordinary post-CRT context and exclusive peripherals.
         let mut board = unsafe { Board::from_reset() };
+        if READ_ONLY && board.panel.button().is_pressed() {
+            download();
+        }
         let mut port = board.take_storage().expect("one SPI NOR port");
         let mut lcd = board
             .display
@@ -166,7 +205,14 @@ mod target {
                 .draw(&mut lcd)
                 .expect("text");
         };
-        line(8, "CPU1 flash checkpoint v2");
+        line(
+            8,
+            if READ_ONLY {
+                "CPU1 flash READ ONLY"
+            } else {
+                "CPU1 flash checkpoint v2"
+            },
+        );
         line(208, "PLAY enters download mode");
         let mut negative = None;
         let mut positive = None;
@@ -176,14 +222,14 @@ mod target {
         } else if !wait_for(WITHHOLDING) {
             Err("CPU1 XIP worker not ready")
         } else {
-            let rc = fm1_storage_check_peer();
+            let rc = port.check_peer();
             negative = Some(rc);
             if rc != NO_ACK {
                 Err(gate_error(rc))
             } else {
                 line(32, "Busy check passed");
                 if send_job(ENABLE) {
-                    let rc = fm1_storage_check_peer();
+                    let rc = port.check_peer();
                     positive = Some(rc);
                     if rc == PARKED {
                         line(48, "SRAM park verified");
@@ -199,6 +245,20 @@ mod target {
                 }
             }
         };
+        if READ_ONLY {
+            match &mut store {
+                Ok(s) => {
+                    line(68, "Flash probe passed");
+                    read_slots(s, &mut line);
+                }
+                Err(msg) => line(68, msg),
+            }
+            details(&mut line, boot, negative, positive);
+            while !board.panel.button().is_pressed() {
+                board.timers.delay_us(100);
+            }
+            download();
+        }
         let mut current = match &mut store {
             Ok(s) => variation(s),
             Err(msg) => Err(*msg),
@@ -254,10 +314,10 @@ mod target {
                     }
                     Err(e) => {
                         line(102, e);
-                        details(&mut line, boot, negative, positive);
                         current = Err(e);
                     }
                 }
+                details(&mut line, boot, negative, positive);
             }
         }
     }

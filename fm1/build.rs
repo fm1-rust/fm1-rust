@@ -22,9 +22,6 @@ fn archive(bin: &Path, out: &Path, name: &str, files: &[&str]) -> std::io::Resul
             .join(Path::new(file).file_name().expect("runtime file"))
             .with_extension("o");
         let mut cc = Command::new(bin.join("clang"));
-        if *file == "storage.c" && env::var_os("CARGO_FEATURE_FIRMWARE_UPDATE").is_some() {
-            cc.arg("-DFM1_FIRMWARE_UPDATE");
-        }
         if optimize_for_size && file.ends_with(".c") {
             // Let the firmware linker discard unused C functions and statics.
             cc.args(["-Os", "-ffunction-sections", "-fdata-sections"]);
