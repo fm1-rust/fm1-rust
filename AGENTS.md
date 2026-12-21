@@ -39,12 +39,23 @@ in, and when reuse is safe. Show where the BSP enforces each condition.
   return ownership. If a stop fails, keep the region reserved until
   recovery or reset proves the device has stopped. Test late completion
   after timeout.
+- When changing unsafe Rust or its safe wrappers, consult
+  [Google's unsafe Rust review skill](https://github.com/google/rust-skills/blob/main/unsafe_rust_review/SKILL.md).
+  Pay special attention to aliasing when creating references from raw
+  pointers, thread safety when implementing `Send` or `Sync`, and buffer
+  lifetimes across DMA transfers and FFI calls.
 - Keep `unsafe` at the hardware boundary. Document caller obligations in
   `# Safety` and justify each operation locally. For fixed addresses,
   check alignment, width, and permissions. Avoid pointer operations that
   require an allocation when addressing hardware outside Rust allocations.
   See [`vector_slot`](fm1/src/bluetooth/hardware/registers.rs). Volatile
   access provides no mutual exclusion.
+- For nonzero linker symbols that only name a boundary or encode a count
+  or offset, use `[u8; 0]` and take the raw address. An immutable `u8`
+  [requires an initialized, immutable byte](https://doc.rust-lang.org/reference/items/external-blocks.html#r-items.extern.static.read-only).
+  The first byte past a CPU1 stack can belong to the writable fault record.
+  If zero is valid, store the value in a real word as in
+  [`fm1_cpu1_stack_record`](fm1/runtime/cpu1_entry.S).
 - Check the linked image for overlap between stacks and statics. Budget
   user and supervisor stacks on each core for assembly, compiler helpers,
   and interrupt nesting. A measured high-water mark cannot bound every

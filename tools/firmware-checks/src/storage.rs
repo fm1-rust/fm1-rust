@@ -95,14 +95,14 @@ pub fn image(elf: &Elf<'_>) -> Result<()> {
 pub fn checkpoint(elf: &Elf<'_>) -> Result<()> {
     for gates in [0, 0x100, 0x200, 0x300] {
         // Keep an unrelated ICFG bit set across the interrupt mask and restore.
-        for retry in [false, true] {
-            check_entry(elf, 0x4000 | gates, retry)?;
+        for recheck in [0, REQUEST, REQUEST ^ BIT21, BIT21] {
+            check_entry(elf, 0x4000 | gates, recheck)?;
         }
     }
     Ok(())
 }
 
-fn check_entry(elf: &Elf<'_>, icfg: u32, retry: bool) -> Result<()> {
+fn check_entry(elf: &Elf<'_>, icfg: u32, recheck: u32) -> Result<()> {
     let entry = symbol(elf, "fm1_storage_cpu1_checkpoint")?;
     let parked = symbol(elf, "park_cpu1")?;
     let request = symbol(elf, "park_request")?;
@@ -155,7 +155,7 @@ fn check_entry(elf: &Elf<'_>, icfg: u32, retry: bool) -> Result<()> {
             "checkpoint exceeded instruction budget"
         );
         if destination == parked {
-            check_park(elf, &mut cpu, request, icfg, retry)?;
+            check_park(elf, &mut cpu, request, icfg, recheck)?;
             assert_eq!(cpu.regs[4..], saved);
         }
         assert_eq!(cpu.sreg_store[0], icfg);
@@ -210,7 +210,7 @@ impl Bus for ParkBus {
     }
 }
 
-fn check_park(elf: &Elf<'_>, cpu: &mut Cpu, request: u32, icfg: u32, retry: bool) -> Result<()> {
+fn check_park(elf: &Elf<'_>, cpu: &mut Cpu, request: u32, icfg: u32, recheck: u32) -> Result<()> {
     use Event::*;
     let ram = symbol(elf, "__fm1_storage_ram_start")?..symbol(elf, "__fm1_storage_ram_end")?;
     let mut bus = ParkBus {
@@ -223,10 +223,11 @@ fn check_park(elf: &Elf<'_>, cpu: &mut Cpu, request: u32, icfg: u32, retry: bool
     bus.events
         .extend([Request(REQUEST), Request(REQUEST ^ BIT21), Request(BIT21)]);
     bus.events.extend([Request(0), Ack(0), Csync]);
-    if retry {
-        // CPU0 retries as soon as it sees the old acknowledgment withdrawn.
+    if recheck != 0 {
+        // CPU0 may have accepted the previous ACK for an immediate retry.
+        // Even a corrupted nonzero recheck must keep CPU1 in SRAM.
         bus.events
-            .extend([Request(REQUEST), Ack(ACK), Csync, Request(0), Ack(0), Csync]);
+            .extend([Request(recheck), Ack(ACK), Csync, Request(0), Ack(0), Csync]);
     }
     // Only the final idle recheck permits restoring ICFG and returning.
     bus.events.extend([Request(0), Csync]);
