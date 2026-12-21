@@ -1,14 +1,19 @@
-//! SPI1 transmit operations for the WL82.
+//! SPI1 byte transfers and DMA for the WL82.
 //!
 //! The board sets the clock gate and pin routing, serializes each control
 //! register update against the interrupt, and supplies the completion
-//! deadline. A completion interrupt is a notification. Only the transmitter
-//! acknowledges DONE, after the owner has observed it.
+//! deadline. A completion interrupt is a notification. Only the transfer
+//! owner acknowledges DONE, after observing it.
 
-use core::{marker::PhantomData, num::NonZeroU32};
+use core::{
+    marker::PhantomData,
+    num::{NonZeroU8, NonZeroU32},
+};
 use wl82_pac as pac;
 
 const ENABLE: u32 = 1;
+const FULL_DUPLEX: u32 = 1 << 3;
+const RECEIVE: u32 = 1 << 12;
 const IRQ: u32 = 1 << 13;
 const ACK: u32 = 1 << 14;
 const DONE: u32 = 1 << 15;
@@ -51,7 +56,7 @@ enum Backend {
 #[derive(Debug)]
 pub struct Spi1(Backend);
 
-/// CPU-local transmitter. Keep this handle and its interrupt on one core.
+/// CPU-local transfer owner. Keep this handle and its interrupt on one core.
 /// Serialize control updates with the interrupt handler. Dropping either
 /// handle leaves the peripheral and any outstanding transfer untouched.
 #[derive(Debug)]
@@ -80,7 +85,7 @@ pub struct Interrupt {
 }
 
 impl Spi1 {
-    /// Claim the controller for transmission.
+    /// Claim the controller for byte transfers and DMA.
     #[must_use]
     pub fn new(spi: pac::Spi1) -> Self {
         Self(Backend::Hardware(spi))
@@ -133,8 +138,8 @@ impl Tx {
         match &self.backend {
             Backend::Hardware(spi) => {
                 // SAFETY: The PAC selects aligned, writable 32-bit registers
-                // of this SPI1. Never read BUF or ADR. Only start_dma can
-                // program the address and trigger a transfer with CNT.
+                // of this SPI1. Only the two unsafe DMA launch methods
+                // program ADR and trigger a transfer by writing CNT.
                 unsafe {
                     match register {
                         Register::Control => spi.con().write_with_zero(|w| w.bits(value)),
@@ -171,15 +176,45 @@ impl Tx {
         self.write(Register::Divider, divider as u32);
     }
 
-    /// Clear stale DONE and select polling or interrupt notification for
-    /// the next transfer. Run under the board's interrupt mask.
+    /// Divide the peripheral clock by `divisor` between transfers.
+    pub fn set_clock_divisor(&mut self, divisor: NonZeroU8) {
+        // BAUD counts from zero. A divisor of one selects the full clock.
+        self.write(Register::Divider, u32::from(divisor.get()).wrapping_sub(1));
+    }
+
+    /// Select separate data lines (`true`) or one shared line (`false`).
+    /// Change modes only while idle, with the target deselected and the
+    /// interrupt masked. Both modes start in the transmit direction.
+    pub fn set_full_duplex(&mut self, enabled: bool) {
+        self.modify(FULL_DUPLEX | RECEIVE, if enabled { FULL_DUPLEX } else { 0 });
+    }
+
+    /// Clear stale DONE, restore the transmit direction, and select polling
+    /// or interrupt notification for the next transfer. Run under the
+    /// board's interrupt mask.
     pub fn prepare(&mut self, interrupt: bool) {
-        self.modify(IRQ, ACK | if interrupt { IRQ } else { 0 });
+        self.modify(IRQ | RECEIVE, ACK | if interrupt { IRQ } else { 0 });
     }
 
     /// Start sending a single byte after [`Self::prepare`].
     pub fn send_byte(&mut self, byte: u8) {
         self.write(Register::Byte, u32::from(byte));
+    }
+
+    /// Read the byte clocked in by a completed full-duplex `send_byte`.
+    /// Read BUF before starting the next transfer. This does not poll DONE.
+    #[must_use]
+    pub fn received_byte(&self) -> u8 {
+        let word = match &self.backend {
+            Backend::Hardware(spi) => spi.buf().read().bits(),
+            #[cfg(not(target_arch = "pi32v2"))]
+            Backend::Model(model) => (model.read)(
+                pac::Spi1::ptr()
+                    .addr()
+                    .wrapping_add(Register::Byte as usize),
+            ),
+        };
+        word.to_le_bytes()[0]
     }
 
     /// Program ADR, then write CNT to start a transmit DMA transfer.
@@ -206,6 +241,38 @@ impl Tx {
         self.write(Register::Count, bytes.get());
     }
 
+    /// Select receive DMA, program ADR, then write CNT to start the transfer.
+    /// SPI1 repeats the last byte sent by the CPU on its output line.
+    ///
+    /// # Safety
+    ///
+    /// SPI1 must be idle in full-duplex mode. Clear stale DONE with
+    /// [`Self::prepare`]. Serialize this call with the ISR using the
+    /// board's local interrupt mask, even when requesting notification.
+    /// Supply a four-byte-aligned bus address in writable, DMA-visible SRAM.
+    /// The byte count must be a multiple of four within the hardware limit.
+    /// Check that the entire write fits in the reserved allocation without
+    /// address wrap. Finish CPU accesses and synchronize before launch.
+    ///
+    /// Exclude other submissions and changes of direction. Keep the
+    /// destination reserved exclusively for the device, even if a waiter
+    /// is cancelled or forgotten. Reuse it only after a fresh DONE for
+    /// this transfer establishes that all DMA writes have completed,
+    /// [`Self::acknowledge`] returns SPI1 to transmit mode, and the board
+    /// synchronizes device writes for CPU access. A timeout, interrupt
+    /// mask, or controller disable cannot establish completion.
+    ///
+    /// ```compile_fail,E0133
+    /// fn arm(tx: &mut wl82_hal::spi::Tx, n: core::num::NonZeroU32) {
+    ///     tx.start_receive_dma(0x01c0_1000, n);
+    /// }
+    /// ```
+    pub unsafe fn start_receive_dma(&mut self, address: u32, bytes: NonZeroU32) {
+        self.modify(0, RECEIVE);
+        self.write(Register::Address, address);
+        self.write(Register::Count, bytes.get());
+    }
+
     /// Sample the completion latch without acknowledging it.
     #[must_use]
     pub fn is_done(&self) -> bool {
@@ -217,16 +284,23 @@ impl Tx {
         self.modify(IRQ, 0);
     }
 
-    /// Mask and acknowledge a completion observed by the owner. Serialize
-    /// with the ISR, which may not have run yet.
-    pub fn acknowledge(&mut self) {
-        self.modify(IRQ, ACK);
+    /// Resume notifications without consuming a pending DONE or changing
+    /// direction. Serialize with the ISR.
+    pub fn unmask_interrupt(&mut self) {
+        self.modify(0, IRQ);
     }
 
-    /// Mask notifications and clear the controller enable bit. Serialize
-    /// with the ISR. This cannot retract DMA reads already issued on the bus.
+    /// Mask notifications, acknowledge a completion observed by the owner,
+    /// and restore the transmit direction. Serialize with the ISR, which
+    /// may not have run yet.
+    pub fn acknowledge(&mut self) {
+        self.modify(IRQ | RECEIVE, ACK);
+    }
+
+    /// Mask notifications and clear the enable and receive bits. Serialize
+    /// with the ISR. This cannot retract DMA accesses already issued on the bus.
     pub fn disable(&mut self) {
-        self.modify(ENABLE | IRQ, 0);
+        self.modify(ENABLE | IRQ | RECEIVE, 0);
     }
 }
 

@@ -740,7 +740,7 @@ leaves the last strip in flight. Prepare the next rectangle while it sends,
 then call `flush().await?` after the final rectangle. The timer wakes the task
 if SPI1 stalls for 50 ms. See the [RTICX waveform example][waveform-example].
 
-The [HAL](../wl82-hal/#spi1-transmit) gives the handler a separate
+The [HAL](../wl82-hal/#spi1-transfers) gives the handler a separate
 handle that can mask the interrupt while leaving DONE latched. The
 display checks and acknowledges DONE before reusing the strip. Dropping
 a waiter leaves any pending transfer with the display. A timeout disables

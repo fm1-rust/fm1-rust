@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "wl82-hal"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "embedded-hal 1.0.0",
  "wl82-pac",
