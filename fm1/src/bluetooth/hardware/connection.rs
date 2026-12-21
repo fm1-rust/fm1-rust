@@ -8,7 +8,7 @@
 use super::adapter::{Device, Radio};
 use super::baseband::{BB, halfwords, set_channels, set_priority, set_widening, set_window};
 use super::registers::elapsed_us;
-use super::state::TxSlot;
+use super::state::{DriverState, TxSlot};
 use super::{Mode, sync_peripherals};
 use crate::bluetooth::{Connection, ConnectionUpdate, Handler};
 use core::ptr::{read_volatile, write_volatile};
@@ -376,6 +376,18 @@ fn apply_instants(radio: &mut Radio, counter: u16) {
     radio.state.wide_from = wide_from;
 }
 
+// Column three names the next event modulo 2^16. A zero sample completes
+// event 65535. At startup last_evt is already 65535, so the same duplicate
+// check ignores the initial zero without losing a reception for event 0.
+fn take_event(state: &mut DriverState, next: u16) -> Option<(u16, bool)> {
+    let counter = next.wrapping_sub(1);
+    if state.last_evt == counter {
+        return None;
+    }
+    state.last_evt = counter;
+    Some((counter, core::mem::take(&mut state.rx_seen)))
+}
+
 /// # Safety
 /// Call from the serialized CPU0 event vector with the installed radio
 /// and device after servicing RX. If the live mode is connected, the
@@ -384,19 +396,13 @@ pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>)
     if radio.state.mode != Mode::Connected {
         return;
     }
-    // SAFETY: The event vector holds the active link. Column three is its
-    // next event number, with zero reserved for startup or counter wrap.
-    let Some(counter) = (unsafe { radio.link.next_event() }).checked_sub(1) else {
+    // SAFETY: The event vector holds the active connection's command port.
+    let next = unsafe { radio.link.next_event() };
+    let Some((counter, received)) = take_event(&mut radio.state, next) else {
         return;
     };
-    if counter == radio.state.last_evt {
-        return;
-    }
 
-    radio.state.last_evt = counter;
     radio.stats.events = radio.stats.events.wrapping_add(1);
-    let received = radio.state.rx_seen;
-    radio.state.rx_seen = false;
     apply_instants(radio, counter);
 
     // Narrow the window only after a successful reception at or past

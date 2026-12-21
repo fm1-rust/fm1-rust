@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 
 use super::{
-    ChannelUpdate, ConnectionUpdate, Pending, Role, distance, first_anchor, widening_us,
-    window_offset, window_us,
+    ChannelUpdate, ConnectionUpdate, DriverState, Pending, Role, distance, first_anchor,
+    take_event, widening_us, window_offset, window_us,
 };
 
 fn pending(channels: u16, timing: u16) -> Pending {
@@ -20,6 +20,35 @@ fn pending(channels: u16, timing: u16) -> Pending {
             instant: timing,
         }),
     }
+}
+
+#[test]
+fn startup_and_duplicate_interrupts_preserve_the_next_reception() {
+    let mut state = DriverState::new();
+    state.last_evt = u16::MAX;
+    state.rx_seen = true;
+    assert_eq!(take_event(&mut state, 0), None);
+    assert_eq!(take_event(&mut state, 1), Some((0, true)));
+    state.rx_seen = true;
+    assert_eq!(take_event(&mut state, 1), None);
+    assert_eq!(take_event(&mut state, 2), Some((1, true)));
+}
+
+#[test]
+fn wrap_delivers_last_event_and_prepares_instant_zero() {
+    let mut state = DriverState::new();
+    state.last_evt = 65533;
+    state.pending = pending(0, 0);
+    assert_eq!(take_event(&mut state, 65535), Some((65534, false)));
+    assert!(state.pending.take_due(state.last_evt).is_empty());
+
+    state.rx_seen = true;
+    assert_eq!(take_event(&mut state, 0), Some((65535, true)));
+    let due = state.pending.take_due(state.last_evt);
+    assert!(due.channels.is_some() && due.timing.is_some());
+    assert_eq!(distance(0, state.last_evt), 1);
+    assert_eq!(take_event(&mut state, 0), None);
+    assert_eq!(take_event(&mut state, 1), Some((0, false)));
 }
 
 #[test]
