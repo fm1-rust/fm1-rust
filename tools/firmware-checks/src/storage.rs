@@ -7,6 +7,8 @@ use elf::abi;
 use fm1_core::{Bus, Cpu};
 use std::collections::VecDeque;
 
+mod transfer;
+
 const REQUEST: u32 = 0x5041_524b;
 const ACK: u32 = 0x4143_4b31;
 const BIT21: u32 = 1 << 21;
@@ -21,7 +23,7 @@ pub fn image(elf: &Elf<'_>) -> Result<()> {
             && copied.end <= data.end
             && data.end <= ram.end
     );
-    for name in ["transfer", "park_cpu1"] {
+    for name in ["fm1_storage_ram_transfer", "fm1_storage_park_cpu1"] {
         assert!(
             copied.contains(&symbol(elf, name)?),
             "{name} outside flash-off code"
@@ -29,8 +31,8 @@ pub fn image(elf: &Elf<'_>) -> Result<()> {
     }
     let bss = symbol(elf, "__bss_start")?..symbol(elf, "__bss_end")?;
     assert!(ram.start <= bss.start && bss.start < bss.end && bss.end <= ram.end);
-    let request = symbol(elf, "park_request")?;
-    let ack = symbol(elf, "park_ack")?;
+    let request = symbol(elf, "fm1_storage_park_request")?;
+    let ack = symbol(elf, "fm1_storage_park_ack")?;
     let peer = symbol(elf, "fm1_cpu1_live_reply")?;
     assert_ne!(request, ack);
     for (word, alignment) in [(request, 32), (ack, 32), (peer, 4)] {
@@ -89,7 +91,7 @@ pub fn image(elf: &Elf<'_>) -> Result<()> {
         checked > 0,
         "missing flash-off relocations; link with --emit-relocs"
     );
-    Ok(())
+    transfer::check(elf)
 }
 
 pub fn checkpoint(elf: &Elf<'_>) -> Result<()> {
@@ -104,8 +106,8 @@ pub fn checkpoint(elf: &Elf<'_>) -> Result<()> {
 
 fn check_entry(elf: &Elf<'_>, icfg: u32, recheck: u32) -> Result<()> {
     let entry = symbol(elf, "fm1_storage_cpu1_checkpoint")?;
-    let parked = symbol(elf, "park_cpu1")?;
-    let request = symbol(elf, "park_request")?;
+    let parked = symbol(elf, "fm1_storage_park_cpu1")?;
+    let request = symbol(elf, "fm1_storage_park_request")?;
     for (core, stack, word, destination) in [
         (1, STACK, 0, RETURN),
         (1, STACK, BIT21, RETURN),
@@ -216,7 +218,7 @@ fn check_park(elf: &Elf<'_>, cpu: &mut Cpu, request: u32, icfg: u32, recheck: u3
     let mut bus = ParkBus {
         code: Memory::with_code(elf, 0x01c0_0000..0x01c8_0000)?,
         request,
-        ack: symbol(elf, "park_ack")?,
+        ack: symbol(elf, "fm1_storage_park_ack")?,
         events: VecDeque::from([Ssync, Csync, Ack(ACK), Csync]),
     };
     // Neither a misread request nor a misread zero permits release.

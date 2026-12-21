@@ -72,7 +72,7 @@ cargo build --locked -p "$package" --manifest-path "$root/../Cargo.toml" --profi
     --target "$root/targets/pi32v2-none.json" --target-dir "$target" \
     -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem -Zjson-target-spec "$@"
 elf="$target/pi32v2-none/firmware/examples/$example"
-case "$example" in flash-store*) "$root/scripts/host-tool.sh" checks storage "$elf" ;; esac
+case "$example" in firmware-update|flash-store*) "$root/scripts/host-tool.sh" checks storage "$elf" ;; esac
 if [ "$example" = flash-store-cpu1 ]; then "$root/scripts/host-tool.sh" checks checkpoint "$elf"; fi
 cp "$elf" "$out/$image.elf"
 set -- --app-only

@@ -409,7 +409,11 @@ The storage harnesses check the Rust partition arithmetic for panics,
 overlap with the installed image, out-of-range access, and misaligned
 erases. They check every start and length for the 20 KiB staging area,
 including rejection before the first page and coverage without page wrap.
-The native SPI commands and CPU1 handshake need separate tests.
+The peer harness checks that CPU0 drains any old acknowledgment before
+requesting a park, requires a fresh acknowledgment from a live worker,
+and tracks whether it must withdraw the request. It models the two waits as
+independent outcomes. The linked tests below exercise the actual waits,
+SPI commands, and CPU1 checkpoint.
 
 ### Battery and charging
 
@@ -554,8 +558,8 @@ Rust checks the linker layout and installed image before opening a store.
 The updater uses its own 20 KiB staging area. It checks each complete request
 before splitting it at physical page boundaries. Both paths use raw SPI0
 and stage each program page in SRAM, so the source slice may live in flash.
-The native routine masks both CPU0 interrupt enables,
-checks the peer's RUN/HOLD state for each transaction, and runs the command
+The [Rust driver](src/storage/chip/ram.rs) masks both CPU0 interrupt gates,
+checks the peer's boot reply and RUN/HOLD state, and runs the command
 and flash BUSY polling from SRAM. If it loses SPI completion or cannot establish
 that a write finished, it resets from SRAM. The board integration owns the
 remaining DMA and exception exclusion contract on `StoragePort::open`.
@@ -619,6 +623,14 @@ Existing valid demo saves survive a reboot or reflash of this example. Once
 both slots are initialized, a normal boot performs no erase or program.
 The defaults live in the application image, so provisioning needs no padding
 or writes to the flash between the application and its records.
+
+The flash and firmware update builds check relocations from the SRAM section and
+execute the linked CPU0 routine with no flash instructions mapped. The
+scripted SPI0 bus checks command bytes, chip select, polling, and register
+restoration. It also checks that a busy NOR timeout resets from SRAM
+without releasing CPU1. The dual-core build separately executes the
+checkpoint with no stack mapped. Repeat these checks after changing
+compiler options or the linker script.
 
 From Variation A, press SAVE once and wait for **Saved and verified**.
 Power-cycle to see Variation B restored for both the patch and the MIDI
@@ -855,11 +867,10 @@ Host tests use stable Rust.
 | [Patched Rust compiler][rust-fork] with Rust library sources | `pi32v2-1.100.1-2` |
 | [pi32v2 LLVM tools][llvm-tools], including compiler-rt | `pi32v2-23.1.8-3` |
 
-The default BSP builds Rust and assembly. The [assembly shim](runtime/shim.S)
-provides the TIMER5 interrupt frame, CPU instructions, and barriers that the
-Rust target cannot express directly. Clang still assembles the runtime and
-compiles the C sources for optional features such as flash storage, firmware
-updates, and CPU1 probes.
+The default BSP builds Rust and assembly. Clang assembles the startup code
+and [assembly shim](runtime/shim.S), and compiles the optional USB window
+and stack survey diagnostics. The flash driver uses pi32v2 inline assembly
+for interrupt state, barriers, and the stackless CPU1 checkpoint.
 
 Extract the two releases and set these paths for your installation.
 
