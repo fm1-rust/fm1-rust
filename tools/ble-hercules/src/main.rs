@@ -217,6 +217,8 @@ fn run(mut board: Board) -> ! {
     let mut radio = board.bluetooth.start_midi_central(pairing);
     if let Err(error) = &radio {
         let message = match error {
+            StartError::SupplySetup(fm1::power::Error::Busy) => "P33 BUSY",
+            StartError::SupplySetup(fm1::power::Error::Timeout) => "P33 TIMEOUT",
             StartError::Calibration => "CALIBRATION FAILED",
             StartError::InterruptInUse => "IRQ IN USE",
             StartError::Address => "ADDRESS ERROR",

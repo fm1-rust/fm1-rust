@@ -20,12 +20,14 @@ enum Action {
     RestartOnTransmit,
     RestartOnPending,
     RestartOnRequest,
+    Connect,
 }
 
 #[derive(Default)]
 struct Recorder {
     requests: heapless::Vec<[u8; 36], 4>,
     advertisements: usize,
+    data: heapless::Vec<[u8; 2], 4>,
     action: Action,
     sends: usize,
     acks: usize,
@@ -37,7 +39,11 @@ impl Handler for Recorder {
         self.advertisements = self.advertisements.saturating_add(1);
     }
     fn central_connected(&mut self, _: &mut Radio) {}
-    fn receive(&mut self, _: &mut Radio, _: &[u8], _: &mut [u8; 251]) {}
+    fn receive(&mut self, _: &mut Radio, packet: &[u8], _: &mut [u8; 251]) {
+        self.data
+            .push(*packet.first_chunk().expect("data header"))
+            .expect("four callbacks fit");
+    }
 
     fn connection_request(&mut self, radio: &mut Radio, packet: &[u8]) -> bool {
         self.requests
@@ -45,6 +51,21 @@ impl Handler for Recorder {
             .expect("at most two request callbacks expected");
         if matches!(self.action, Action::RestartOnRequest) {
             radio.state.reconfigured = true;
+        }
+        if matches!(self.action, Action::Connect) {
+            // The advertised request from the replay fixture.
+            radio.conn_start(&crate::bluetooth::Connection {
+                aa: 0x4289_bed6,
+                crc_init: 0x0033_2211,
+                win_size: 1,
+                win_offset: 0,
+                interval: 24,
+                latency: 0,
+                timeout: 200,
+                chm: [255, 255, 255, 255, 31],
+                hop: 5,
+                sca: 0,
+            });
         }
         // The safe trait permits acceptance without a synchronous mode change.
         true
@@ -347,6 +368,210 @@ fn discovery_requires_a_filled_slot_even_with_a_pending_header() {
                 assert_eq!({ BB.block.cb.rxbufcntl[0] }, 0);
                 assert_eq!(device.stack.advertisements, 1);
             }
+        }
+    });
+}
+
+fn accept_unflagged(radio: &mut Radio, device: &mut Device<Recorder>) {
+    // SAFETY: Called under run's lock. Only column writes are stubbed.
+    // The advertising and peripheral paths use the same initialized slots.
+    unsafe {
+        dma::prepare_tx();
+        device.stack.action = Action::Connect;
+        request(radio, 0);
+        BB.block.cb.rxtog = 1;
+        advertising::receive_late(radio, device);
+        assert_eq!(device.stack.requests.len(), 1);
+        assert_eq!(radio.state.mode, Mode::Connected);
+        // Model the next IRQ after the synchronous transition.
+        radio.state.reconfigured = false;
+    }
+}
+
+#[test]
+fn late_advertising_flag_is_not_connected_data() {
+    run(|radio, device| {
+        accept_unflagged(radio, device);
+        // SAFETY: run owns the arena. Publish just the same late flag as in
+        // the unflagged advertising replay, after synchronous acceptance.
+        unsafe {
+            BB.block.cb.rxbufcntl[0] = 1;
+            dma::receive(radio, device);
+        }
+        assert_eq!(
+            (
+                device.stack.data.as_slice(),
+                radio.state.rx_seen,
+                radio.state.rx_sn,
+                radio.state.rx_next
+            ),
+            ([].as_slice(), false, 0, 0)
+        );
+    });
+}
+
+fn first_data(late: bool) {
+    run(|radio, device| {
+        accept_unflagged(radio, device);
+        // SAFETY: All writes happen between calls, under run's lock.
+        // The real first data packet uses slot 0 after RXTOG resets.
+        unsafe {
+            if late {
+                BB.block.cb.rxbufcntl[0] = 1;
+                dma::receive(radio, device);
+            }
+            BB.block.cb.rxahdr[0] = 0;
+            BB.block.cb.rxdhdr[0] = 0x0102;
+            BB.block.cb.rxstat[0] = 1;
+            dma::rx_pdu(0).add(2).write(42);
+            BB.block.cb.rxtog = 1;
+            BB.block.cb.rxbufcntl[0] = 1;
+            dma::receive(radio, device);
+            assert_eq!(
+                (device.stack.data.as_slice(), { BB.block.cb.rxbufcntl[0] }),
+                ([[2, 1]].as_slice(), 0)
+            );
+        }
+    });
+}
+
+#[test]
+fn first_connected_packet_without_a_late_flag() {
+    first_data(false);
+}
+
+#[test]
+fn first_connected_packet_after_a_late_flag() {
+    first_data(true);
+}
+
+#[test]
+fn both_inherited_slots_accept_data_of_the_same_length_as_their_requests() {
+    for late in [false, true] {
+        run(|radio, device| {
+            // SAFETY: run serializes access to the inert host arena. Install
+            // TX before entering the connection. Model an unflagged SCAN_REQ
+            // in slot 0 followed by an unflagged CONNECT_IND in slot 1.
+            unsafe {
+                dma::prepare_tx();
+                request(radio, 0);
+                BB.block.cb.rxahdr[0] = 0x0c83;
+                BB.block.cb.rxdhdr[0] = 0x0c00;
+                BB.block.cb.rxtog = 1;
+                advertising::receive_late(radio, device);
+                assert!(device.stack.requests.is_empty());
+
+                device.stack.action = Action::Connect;
+                request(radio, 1);
+                BB.block.cb.rxtog = 0;
+                advertising::receive_late(radio, device);
+                assert_eq!(radio.state.mode, Mode::Connected);
+                radio.state.reconfigured = false;
+            }
+
+            for (index, len, flags) in [(0, 12u8, 2u8), (1, 34, 10)] {
+                // SAFETY: The lock is still held. Each synthetic handoff
+                // occurs between handler calls. Both payloads fit in the
+                // 264 bytes after the slot prefix and data header.
+                unsafe {
+                    if late {
+                        BB.block.cb.rxbufcntl[index] = 1;
+                        dma::receive(radio, device);
+                        assert_eq!({ BB.block.cb.rxbufcntl[index] }, 0);
+                        assert_eq!(usize::from(radio.state.rx_next), index);
+                        assert_eq!(usize::from(radio.state.rx_sn), index);
+                        assert_eq!(device.stack.data.len(), index);
+                    }
+                    // LLID 2 with SN 0, then LLID 2 with SN 1.
+                    BB.block.cb.rxahdr[index] = 0;
+                    BB.block.cb.rxdhdr[index] = u16::from_le_bytes([flags, len]);
+                    BB.block.cb.rxstat[index] = 1;
+                    dma::rx_pdu(index).add(2).write_bytes(42, usize::from(len));
+                    BB.block.cb.rxtog ^= 1;
+                    BB.block.cb.rxbufcntl[index] = 1;
+                    dma::receive(radio, device);
+                    assert_eq!({ BB.block.cb.rxbufcntl[index] }, 0);
+                }
+            }
+            assert_eq!(device.stack.data.as_slice(), &[[2, 12], [10, 34]]);
+            assert_eq!((radio.state.rx_next, radio.state.rx_sn), (0, 0));
+            assert_eq!(radio.stats.rx, 2);
+            assert_eq!((radio.stats.rx_repeat, radio.stats.rx_error), (0, 0));
+        });
+    }
+}
+
+#[test]
+fn short_flagged_request_does_not_acquire_a_synthetic_length() {
+    run(|radio, device| {
+        // SAFETY: run holds exclusive host access. Advertise type 5 and
+        // only 12 payload bytes. The remainder is not part of this packet.
+        unsafe {
+            request(radio, 0);
+            // Leave the first request unflagged, so its tail remains in
+            // slot 0. Observe a second transition through slot 1.
+            BB.block.cb.rxtog = 1;
+            advertising::receive_late(radio, device);
+            request(radio, 1);
+            BB.block.cb.rxtog = 0;
+            advertising::receive_late(radio, device);
+            assert_eq!(device.stack.requests.len(), 2);
+            device.stack.requests.clear();
+
+            // A new short transfer overwrites the two addresses only.
+            // Both lengths say 12 even though the type says CONNECT_IND.
+            let bytes = [1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6];
+            dma::rx_pdu(0).add(2).cast::<[u8; 12]>().write(bytes);
+            BB.block.cb.rxtog = 1;
+            BB.block.cb.rxahdr[0] = 0x0c85;
+            BB.block.cb.rxdhdr[0] = 12 << 8;
+            BB.block.cb.rxbufcntl[0] = 1;
+            advertising::receive_late(radio, device);
+            assert!(
+                device.stack.requests.is_empty(),
+                "delivered {:?}",
+                device.stack.requests
+            );
+        }
+    });
+}
+
+#[test]
+fn separate_scan_report_cannot_be_reinterpreted_as_an_inline_connection() {
+    run(|radio, device| {
+        // SAFETY: run serializes the host SRAM arena. Both slot indices are
+        // valid. All fixture writes happen between driver calls.
+        unsafe {
+            // A failed unflagged frame leaves bytes 12 and 13 in slot 0.
+            request(radio, 0);
+            let data = dma::rx_pdu(0).add(2);
+            data.add(12).cast::<[u8; 2]>().write([5, 6]);
+            BB.block.cb.rxstat[0] = 2;
+            BB.block.cb.rxtog = 1;
+            advertising::receive_late(radio, device);
+            request(radio, 1);
+            BB.block.cb.rxstat[1] = 2;
+            BB.block.cb.rxtog = 0;
+            advertising::receive_late(radio, device);
+            assert!(device.stack.requests.is_empty());
+
+            // A 12-byte SCAN_REQ for a different advertiser. The first
+            // two address bytes resemble an inline CONNECT_IND header.
+            // The last four bytes plus the stale pair match our address.
+            let scan = [0x85, 34, 17, 18, 19, 20, 21, 0xc2, 1, 2, 3, 4];
+            data.cast::<[u8; 12]>().write(scan);
+            BB.block.cb.rxahdr[0] = 0x0c83;
+            BB.block.cb.rxdhdr[0] = 0x0c00;
+            BB.block.cb.rxstat[0] = 1;
+            BB.block.cb.rxtog = 1;
+            BB.block.cb.rxbufcntl[0] = 1;
+            advertising::receive_late(radio, device);
+            assert_eq!({ BB.block.cb.rxbufcntl[0] }, 0);
+            assert!(
+                device.stack.requests.is_empty(),
+                "delivered {:?}",
+                device.stack.requests
+            );
         }
     });
 }

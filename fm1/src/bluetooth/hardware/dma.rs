@@ -4,7 +4,7 @@
 
 use super::adapter::{Device, Radio};
 use super::baseband::{BB, Baseband, RxBuffer, TxBuffer};
-use super::state::TxSlot;
+use super::state::{AdvertisingRx, TxSlot};
 use super::{Mode, advertising, compiler_barrier, sync_peripherals};
 use crate::bluetooth::Handler;
 use crate::registers::ssync;
@@ -326,6 +326,25 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
             let _ = read_volatile(&raw const BB.block.cb.rxtog);
             (header, status)
         };
+
+        // A peripheral inherits both advertising slots but starts a new
+        // toggle sequence at zero. The handler may have accepted a request
+        // before the old slot's filled bit arrived. Retire that late flag
+        // without consuming a connected packet or its sequence number.
+        // Check only the first handoff of a consumed slot. A real first
+        // data PDU, even of the same length, has nonzero LLID bits.
+        if !radio.state.master && radio.state.adv_rx[index] == AdvertisingRx::Consumed {
+            radio.state.adv_rx[index] = AdvertisingRx::Idle;
+            // The old report has zero data flags and the payload length
+            // of SCAN_REQ or CONNECT_IND. We assume its delayed filled
+            // bit leaves the new RXTOG unchanged.
+            if matches!(header.to_le_bytes(), [0, 12 | 34]) {
+                // SAFETY: rx_ready acquired this slot. No callback ran,
+                // and the CPU has finished reading both descriptor words.
+                unsafe { release_rx(index) };
+                return;
+            }
+        }
 
         radio.state.rx_next ^= 1;
         let valid = status & 0xf == 1;

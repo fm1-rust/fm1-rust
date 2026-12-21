@@ -23,6 +23,8 @@ pub use hardware::adapter::{Foreground, Radio, Storage};
 /// ```
 pub struct BluetoothPort {
     pub(super) core: crate::Token,
+    // Keep the original result even after the public Board fields are moved.
+    pub(super) supply_setup: crate::power::SupplySetup,
     #[cfg(fm1)]
     pub(super) baseband: wl82_pac::Baseband,
     #[cfg(fm1)]
@@ -68,6 +70,10 @@ impl BluetoothPort {
     /// CPU1. The handler and scratch storage stay reserved until reset.
     ///
     /// # Errors
+    /// Returns [`StartError::SupplySetup`] before touching the radio if board
+    /// startup exhausted its P33 retries. Successful transactions cannot
+    /// confirm the physical rail voltages.
+    ///
     /// Returns [`StartError`] if another runtime owns the vectors, CPU1 is
     /// running, calibration or address generation fails, the initial link
     /// cannot be stopped, or this is a host.
@@ -76,6 +82,11 @@ impl BluetoothPort {
         storage: &'static Storage<C>,
         init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
     ) -> Result<Foreground<C>, StartError> {
+        match self.supply_setup {
+            crate::power::SupplySetup::Complete { .. } => {}
+            crate::power::SupplySetup::Failed(error) => return Err(StartError::SupplySetup(error)),
+            crate::power::SupplySetup::Unavailable => return Err(StartError::Unavailable),
+        }
         #[cfg(fm1)]
         {
             // SAFETY: Board issues exactly one CPU0 token after initializing
@@ -94,6 +105,9 @@ impl BluetoothPort {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum StartError {
+    /// The P33 bridge failed during all three supply setup attempts.
+    /// No radio interrupts were installed and calibration did not run.
+    SupplySetup(crate::power::Error),
     /// CPU1 is already running.
     Cpu1Active,
     /// An interrupt runtime already enabled one of the two radio vectors.
@@ -241,6 +255,30 @@ mod tests {
         }
         fn tx_acked(&mut self, _: &mut Radio) {}
         fn event_end(&mut self, _: &mut Radio, _: u16, _: bool) {}
+    }
+
+    #[test]
+    fn failed_supply_setup_prevents_radio_start() {
+        use crate::power::{Error, SupplySetup};
+
+        static STORAGE: Storage<Idle> = Storage::new(Idle);
+        // Hold the simulated P33 bridge busy through all three attempts.
+        crate::registers::write(0x13e08, 1);
+        let mut board = crate::Board::init();
+        crate::registers::write(0x13e08, 0);
+        assert_eq!(board.supply_setup, SupplySetup::Failed(Error::Busy));
+
+        // The public diagnostic can be overwritten by safe callers.
+        board.supply_setup = SupplySetup::Complete { attempts: 1 };
+        let mut initialized = false;
+        let result = board
+            .bluetooth
+            .start(&STORAGE, |_, _, _| initialized = true);
+        assert_eq!(
+            result.expect_err("failed supply setup must block startup"),
+            StartError::SupplySetup(Error::Busy)
+        );
+        assert!(!initialized);
     }
 
     #[test]

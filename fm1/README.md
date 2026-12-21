@@ -354,6 +354,19 @@ toggle can miss two transitions between samples. Host tests exercise
 delayed reports and duplicate interrupts but cannot establish the
 hardware timing.
 
+For a flagged request with a separate header, the reported payload
+length must be 34 bytes for `CONNECT_IND`. A shorter transfer can leave
+connection parameters from the previous packet in the slot. The inline
+layout supplies its own type and length.
+
+Entering a connection resets `RXTOG` to zero and inherits the discovery
+slots. On the first handoff of each slot consumed without a flag during
+advertising, the peripheral checks for a late `SCAN_REQ` or `CONNECT_IND`
+report. Its data header has zero flags and a length of 12 or 34 bytes.
+Valid connected packets of those lengths have a nonzero LLID. The driver
+releases a late report without advancing the connected cursor or sequence
+number. This assumes the late flag leaves the new hardware cursor unchanged.
+
 Return `Some(&scratch[..len])` from `Handler::transmit` for a complete data packet
 or `None` if the queue is empty. The driver checks the header length before
 copying the payload into DMA storage. When hardware releases the slot,
@@ -361,8 +374,8 @@ the driver consumes its pending acknowledgement before calling
 `Handler::tx_acked`. The callback can change roles and invalidate both
 slots, so the driver checks for a restart before it requests another packet.
 
-Changing roles stops link zero before rewriting the control block or
-reusing either DMA slot. The driver waits for `STAT.BUSY` to clear,
+Reopening link zero for discovery stops it before reinitializing the
+control block and DMA slots. The driver waits for `STAT.BUSY` to clear,
 with a separate poll limit in case TIMER4 stalls. If either limit expires,
 both radio interrupts stay masked and the DMA slots remain reserved until
 board reset. Check `Radio::stop_failed()` inside a callback. Implement
@@ -476,7 +489,10 @@ requires no P33 access. `power::SupplySetup::Complete { attempts }` reports
 which attempt completed the sequence (1 through 3). It cannot confirm the
 actual voltages under load. After three failures the BSP still returns the
 board. `Failed(error)` reports the last bridge error, and earlier writes
-may have taken effect. The scanner displays the error and skips calibration.
+may have taken effect. The Bluetooth port retains the original outcome.
+After a failed setup, `BluetoothPort::start` returns `StartError::SupplySetup`
+before installing interrupts or running calibration. Other board peripherals
+remain available. The scanner displays the error before attempting startup.
 `Unavailable` means the host build skipped setup.
 
 Build `./fm1/scripts/build-example.sh rticx-battery` for the LCD diagnostic.
