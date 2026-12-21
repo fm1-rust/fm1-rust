@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Port the SRAM flash driver and CPU1 checkpoint to Rust. Execute the
+  linked CPU0 code against a scripted SPI NOR and peer, including timeouts,
+  while keeping the existing store and firmware update formats.
 - Port CPU0's CPU1 startup, stack limit handling, and shutdown to Rust.
   A persistent start that rejects a stack sample now stays failed even
   if a later read looks correct after CPU1 has been held.

@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(all(fm1, feature = "flash-storage"), feature(asm_experimental_arch))]
 #![doc = include_str!("../README.md")]
 
 pub use embedded_hal;

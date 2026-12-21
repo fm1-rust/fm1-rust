@@ -2,28 +2,31 @@ use super::{Error, Layout, Nor, StoragePort};
 #[cfg(fm1)]
 use super::{PAGE, partition};
 
+#[cfg(any(fm1, test, kani))]
+mod peer;
 #[cfg(fm1)]
+mod ram;
+
+#[cfg(fm1)]
+// SAFETY: fm1-storage.x defines all three nonzero absolute symbols. Only
+// their raw addresses are used, so none requires backing storage.
 unsafe extern "C" {
     // fm1-storage.x encodes a flash offset and two counts as absolute
     // symbol values. It reserves no bytes at those addresses.
     static __fm1_storage_start: [u8; 0];
     static __fm1_storage_slots: [u8; 0];
     static __fm1_storage_copy_sectors: [u8; 0];
-
-    // The native entry checks the calling core, owns its SRAM handshake
-    // words and restores the caller's interrupt mask before returning.
-    safe fn fm1_storage_cpu1_checkpoint();
-    fn fm1_storage_transfer(op: Op, address: usize, page: *mut u8, len: usize) -> u32;
 }
 
 #[inline(always)]
 pub(super) fn cpu1_checkpoint() {
     #[cfg(fm1)]
-    fm1_storage_cpu1_checkpoint();
+    ram::checkpoint();
 }
 
-// Match the command numbers in runtime/storage.c.
+// The linked instruction test drives this same four-word entry.
 #[cfg(fm1)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 enum Op {
     Probe = 0,
@@ -60,9 +63,8 @@ impl StoragePort {
         // SAFETY: Only a borrowed CPU0 port can issue a command. The store
         // and staging constructors require the bus and XIP exclusions for
         // all uses. CheckPeer leaves XIP and the flash pins untouched.
-        // The shim checks len and the full SRAM page before parking CPU1.
-        // It retains no pointers and restores XIP before returning.
-        unsafe { fm1_storage_transfer(op, address, page.as_mut_ptr(), len) }
+        // The SRAM entry retains no pointers and restores XIP before returning.
+        unsafe { ram::run(op, address, page, len) }
     }
 
     fn read_page(&mut self, address: usize, dst: &mut [u8]) -> Result<(), Error> {

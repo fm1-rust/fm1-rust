@@ -22,13 +22,13 @@ pub(crate) const HOLD: u32 = 1 << 1;
 pub(crate) const RUN: u32 = 1 << 3;
 const BUS_CAUSES: u32 = 0x003f_0030;
 
-// SAFETY: This is the sole definition of the atomic word in cpu1_state.h.
+// SAFETY: This is the only definition of the linked worker status word.
 // The CRT clears it before use. CPU0 publishes the verified worker reply
 // after startup and clears it only after confirming hold.
 #[unsafe(export_name = "fm1_cpu1_live_reply")]
 pub(crate) static LIVE_REPLY: AtomicU32 = AtomicU32::new(0);
 
-// SAFETY: Implements the debug access entry in cpu1_state.h.
+// SAFETY: The stack survey calls this unique entry with a u32 enable flag.
 #[unsafe(export_name = "fm1_cpu1_debug_access")]
 pub(crate) extern "C" fn debug_access(enabled: u32) {
     // Writing the key toggles access. A redundant write would undo it.
@@ -82,7 +82,7 @@ unsafe extern "C" {
 /// # Safety
 /// Call on CPU0 with interrupts masked and exclusive access to the debug
 /// registers. Keep the worker's storage reserved even after a successful hold.
-// SAFETY: Implements the hold entry in cpu1_state.h with the same C ABI.
+// SAFETY: The reset and shutdown paths share this unique C ABI entry.
 #[unsafe(export_name = "fm1_cpu1_try_hold")]
 pub(crate) unsafe extern "C" fn try_hold() -> c_int {
     let mask = BusFaultMask::enter();
