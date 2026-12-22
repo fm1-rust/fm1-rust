@@ -67,6 +67,32 @@ impl UsbLog {
         Ok(())
     }
 
+    /// Does this USB-MIDI transfer contain a snapshot request from `fm1 log`?
+    #[must_use]
+    pub fn requested(events: &[EventPacket]) -> bool {
+        events.contains(&REQUEST)
+    }
+
+    /// Encode the current history for a USB-MIDI transport such as Embassy.
+    ///
+    /// The caller owns the reply and can await its transmission without
+    /// borrowing the log. Discard it if the USB session ends.
+    #[must_use]
+    #[allow(
+        clippy::missing_panics_doc,
+        reason = "record accepts only printable ASCII, so framing cannot fail"
+    )]
+    pub fn snapshot(&mut self) -> Vec<EventPacket, MAX_EVENTS> {
+        let mut wire = [0xf7; MAX_EVENTS * 3];
+        let text = self.text.make_contiguous();
+        wire[..3].copy_from_slice(&[0xf0, 0x7d, 1]);
+        wire[3..][..text.len()].copy_from_slice(text);
+        let len = text.len().saturating_add(4);
+        SysExPackets::new(&wire[..len])
+            .expect("ASCII log frame")
+            .collect()
+    }
+
     /// Inspect the application's received packets and try one nonblocking send.
     ///
     /// Call after each USB service pass, including passes with empty input, so
@@ -89,15 +115,8 @@ impl UsbLog {
         if session.is_none() {
             return;
         }
-        if self.pending.is_empty() && received.contains(&REQUEST) {
-            let mut wire = [0xf7; MAX_EVENTS * 3];
-            let text = self.text.make_contiguous();
-            wire[..3].copy_from_slice(&[0xf0, 0x7d, 1]);
-            wire[3..][..text.len()].copy_from_slice(text);
-            let len = text.len().saturating_add(4);
-            self.pending = SysExPackets::new(&wire[..len])
-                .expect("ASCII log frame")
-                .collect();
+        if self.pending.is_empty() && Self::requested(received) {
+            self.pending = self.snapshot();
         }
         if !self.pending.is_empty() {
             let sent = send(&self.pending);

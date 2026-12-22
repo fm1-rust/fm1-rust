@@ -16,6 +16,8 @@ pub(crate) struct Chip {
     timer2_writes: Vec<(usize, u32)>,
     ticks: u32,
     usb_reply: Option<u8>,
+    #[cfg(feature = "usb-embassy")]
+    usb_device: Option<usb_device::Sie>,
     p33_output: Vec<u8>,
     p33_input: VecDeque<u8>,
     p33_frame_start: usize,
@@ -74,6 +76,9 @@ fn trace_gpio<T>(run: impl FnOnce() -> T) -> (T, Vec<(usize, u32)>) {
 
 #[cfg(feature = "async-display")]
 mod async_display;
+
+#[cfg(feature = "usb-embassy")]
+pub(crate) mod usb_device;
 
 #[cfg(feature = "embedded-graphics")]
 mod graphics;
@@ -139,6 +144,12 @@ pub(crate) fn with_chip<R>(f: impl FnOnce(&mut Chip) -> R) -> R {
 }
 pub(crate) fn write(addr: usize, mut value: u32) {
     CHIP.with_borrow_mut(|chip| {
+        #[cfg(feature = "usb-embassy")]
+        if addr == usb::CON1
+            && let Some(sie) = &mut chip.usb_device
+        {
+            value = sie.command(value);
+        }
         #[cfg(feature = "bluetooth")]
         if addr == 0x3101c {
             // Acknowledge a BBP command without simulating the RF front end.
