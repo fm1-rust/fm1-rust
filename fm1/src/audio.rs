@@ -129,8 +129,9 @@ impl AudioPort {
             unsafe { dma.add(i).write_volatile(0) };
         }
 
-        // Keep the two 5 ms settling intervals around the codec startup.
-        // TIMER4 advances at 24,000 ticks/ms. Enable DATA only after ADR3.
+        // PC6 carries I²S data. Match the zeroed DMA buffer before the
+        // first clock edge, even if the previous firmware left PC6 high.
+        // TIMER4 advances at 24,000 ticks/ms.
         let pins = self.pins;
         pin(pins.data.mask(), false);
         wait_cycles(5 * 24_000);
@@ -142,7 +143,9 @@ impl AudioPort {
                 pin(pins.bclk.mask(), true);
             }
             Setup::ClockSource => registers::clear(0x10014, 0x0f00), // 44.1 kHz family.
-            Setup::Data => pin(pins.data.mask(), true),
+            // The pin is already an output. Keep the GPIO latch low
+            // until ALNK0 has started transmitting silence.
+            Setup::Data => {}
         };
         // SAFETY: The exclusive, idle ALNK0 has the stock PLL and this
         // board's clock and pin sequence. The two initialized SRAM halves
@@ -154,6 +157,7 @@ impl AudioPort {
                 .into_tx(registers::bus_address(dma), words, setup, csync)
         };
         wait_cycles(5 * 24_000);
+        // Restore the stock run-time latch level after the handoff.
         pin(pins.data.mask(), true);
         Ok(Stream {
             tx,
@@ -365,10 +369,21 @@ mod tests {
         assert_eq!(registers::read(CON0) & RUN, 0);
         assert_eq!(registers::read(PC + OUT) & DATA, 0);
         assert_eq!(registers::read(PC + OUT) & 0x780, 1 << 7);
+        // Model a retained high PC6 latch. Observe it at the RUN write,
+        // since a read after startup would miss a high pulse at handoff.
+        registers::set(PC + OUT, DATA);
+        let mut audio = port();
+        audio.port = Alnk0::simulated(registers::read, |addr, value| {
+            if addr == CON0 && value & RUN != 0 {
+                assert_eq!(registers::read(PC + OUT) & DATA, 0);
+            }
+            registers::write(addr, value);
+        });
         // A shorter stream packs both halves consecutively into its SRAM.
-        let mut short = port()
+        let mut short = audio
             .into_stream_with_frames::<128>()
             .expect("restart at 128");
+        assert_ne!(registers::read(PC + OUT) & DATA, 0);
         assert_eq!(registers::read(LEN), 256);
         let block = [[17, -42]; 128];
         registers::write(STATUS, 0x10); // Only an auxiliary event fired.
