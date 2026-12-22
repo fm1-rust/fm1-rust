@@ -773,6 +773,7 @@ dependencies = [
  "crc",
  "critical-section",
  "embassy-futures",
+ "embassy-sync 0.9.0",
  "embassy-usb",
  "embassy-usb-driver",
  "embedded-graphics",
@@ -786,8 +787,8 @@ dependencies = [
  "oxstack-gfx",
  "rticx-pi32v2",
  "static_cell",
- "wl82-hal",
- "wl82-pac",
+ "wl82-hal 0.3.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "wl82-pac 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -855,11 +856,13 @@ name = "fm1-fat32"
 version = "0.1.0-pre"
 dependencies = [
  "critical-section",
+ "embassy-sync 0.9.0",
  "embassy-time",
  "embassy-time-driver",
  "embassy-time-queue-utils",
  "embassy-usb",
  "embassy-usb-driver",
+ "embedded-hal-async",
  "embedded-io-async",
  "fm1",
  "fm1-controls",
@@ -2287,12 +2290,28 @@ name = "wl82-hal"
 version = "0.3.1"
 dependencies = [
  "embedded-hal 1.0.0",
- "wl82-pac",
+ "wl82-pac 0.3.0",
+]
+
+[[package]]
+name = "wl82-hal"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e0a0c031b5069aab68f1d4bc93596d7bf85c59e66e8194c25a02ada3314ece2"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "wl82-pac 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
 name = "wl82-pac"
 version = "0.3.0"
+
+[[package]]
+name = "wl82-pac"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "584522932f8cc87eead7f5a8c6bd17c97eeec52b8475c35fd03be12666b08660"
 
 [[package]]
 name = "xarxa-driver"

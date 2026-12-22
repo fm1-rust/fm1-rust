@@ -195,7 +195,7 @@ cargo test --locked -p wl82-hal
 cargo test --locked -p fm1 --lib timer
 cargo test --locked -p fm1 --lib -- selector_ display_pins_leave
 cargo test --locked -p fm1 --lib --all-features -- trs_midi::
-cargo kani -p wl82-hal --lib --output-format terse
+cargo kani --manifest-path wl82-hal/Cargo.toml --lib --output-format terse
 cargo kani -p fm1 --lib -Z stubbing --harness time::proofs::
 cargo kani -p fm1 --lib -Z stubbing --harness spi1_ --harness dma_poll_order
 cargo kani -p fm1 --lib -Z stubbing --harness uart_

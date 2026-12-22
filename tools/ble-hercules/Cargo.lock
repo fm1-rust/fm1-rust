@@ -327,6 +327,8 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "wl82-hal"
 version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e0a0c031b5069aab68f1d4bc93596d7bf85c59e66e8194c25a02ada3314ece2"
 dependencies = [
  "embedded-hal",
  "wl82-pac",
@@ -335,3 +337,5 @@ dependencies = [
 [[package]]
 name = "wl82-pac"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "584522932f8cc87eead7f5a8c6bd17c97eeec52b8475c35fd03be12666b08660"

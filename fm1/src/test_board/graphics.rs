@@ -60,7 +60,7 @@ fn mipidsi_streams_rgb565_in_order_across_dma_boundaries() {
         .init_mipidsi(SpiClock::Div1, &mut Delay)
         .expect("working ST7789");
     assert_eq!(lcd.size(), Size::new(240, 240));
-    assert_eq!(read(0x11d04), SpiClock::Div1 as u32);
+    CHIP.with_borrow(|chip| assert_eq!(chip.regs[&0x11d04], SpiClock::Div1 as u32));
     let init = transfers();
     assert!(
         init.windows(2)

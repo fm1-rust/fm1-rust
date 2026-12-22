@@ -6,13 +6,8 @@ archive=${2:-}
 
 # RTICX path dependencies can be unpublished during pull requests.
 if [[ -n "$archive" || "$package" == fm1 ]]; then
-    packages=(--package "${archive:-$package}")
-    # Stage the local HAL and PAC alongside the BSP in Cargo's
-    # temporary registry so the archive uses the matching versions.
-    if [[ ${archive:-$package} == fm1 ]]; then
-        packages+=(--package wl82-hal --package wl82-pac)
-    fi
-    cargo package --locked "${packages[@]}" --all-features \
+    # Check the BSP archive against the same published drivers as the firmware.
+    cargo package --locked --package "${archive:-$package}" --all-features \
         --target "$PI32V2_TARGET" -Zjson-target-spec -Zbuild-std=core,compiler_builtins \
         -Zbuild-std-features=compiler-builtins-mem
 fi

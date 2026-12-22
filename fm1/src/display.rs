@@ -10,6 +10,8 @@ pub use asynchronous::{AsyncDisplay, on_spi1_interrupt};
 
 #[cfg(feature = "embedded-graphics")]
 pub mod graphics;
+#[cfg(feature = "m-card")]
+pub mod sd;
 
 #[cfg(kani)]
 mod proofs;
@@ -65,6 +67,12 @@ struct Spi1 {
     cs: ChipSelect,
     dc: DataCommand,
     transfer: Transfer,
+    // This claim outlives the future. Even Mutex::into_inner after a
+    // forgotten transaction must not grant the panel access to the strip.
+    #[cfg(feature = "m-card")]
+    card_pins: Option<crate::gpio::CardPins>,
+    #[cfg(feature = "m-card")]
+    clock: SpiClock,
 }
 
 // Only Idle lends out the strip. Neither cancelling the waiter nor
@@ -119,6 +127,10 @@ impl DisplayPort {
         spi.command(0x21)?; // IPS inversion
         spi.command(0x13)?; // normal mode
         spi.port.set_divider(clock);
+        #[cfg(feature = "m-card")]
+        {
+            spi.clock = clock;
+        }
         Ok(Display {
             spi,
             visible: false,
@@ -132,14 +144,22 @@ impl DisplayPort {
         #[cfg(not(feature = "async-display"))]
         let _ = interrupt;
         wait_cycles(100 * 24_000);
-        Spi1 {
+        let spi = Spi1 {
             port,
             #[cfg(feature = "async-display")]
             interrupt: Some(interrupt),
             cs,
             dc,
             transfer: Transfer::Idle,
-        }
+            #[cfg(feature = "m-card")]
+            card_pins: None,
+            #[cfg(feature = "m-card")]
+            clock: SpiClock::Div5,
+        };
+        // A powered-up card can mistake display traffic for commands.
+        #[cfg(feature = "m-card")]
+        let spi = sd::select_spi_mode(spi);
+        spi
     }
 }
 
@@ -218,9 +238,7 @@ impl Display {
     /// # Errors
     /// Returns [`Error::Timeout`] if SPI1 stalls or a previous transfer failed.
     pub fn flush(&mut self) -> Result<(), Error> {
-        if self.spi.transfer == Transfer::Faulted {
-            return Err(Error::Timeout);
-        }
+        self.spi.check_panel()?;
         if matches!(self.spi.transfer, Transfer::Pending(_)) {
             self.spi.wait_dma()?;
             if !self.visible {
@@ -246,9 +264,7 @@ impl Display {
     }
 
     fn region_bytes(&self, x: u16, y: u16, width: u16, height: u16) -> Result<usize, Error> {
-        if self.spi.transfer == Transfer::Faulted {
-            return Err(Error::Timeout);
-        }
+        self.spi.check_panel()?;
         region_bytes(x, y, width, height)
     }
 
@@ -270,6 +286,17 @@ impl Display {
 }
 
 impl Spi1 {
+    fn check_panel(&self) -> Result<(), Error> {
+        #[cfg(feature = "m-card")]
+        if self.card_pins.is_some() {
+            return Err(Error::Timeout);
+        }
+        if self.transfer == Transfer::Faulted {
+            return Err(Error::Timeout);
+        }
+        Ok(())
+    }
+
     fn write_bytes_buffered(&mut self, bytes: &[u8]) -> Result<(), Error> {
         for chunk in bytes.chunks(CHUNK) {
             self.wait_dma()?;
@@ -334,15 +361,27 @@ impl Spi1 {
     }
 
     fn start_dma(&mut self, len: usize, interrupt: bool) -> Result<(), Error> {
+        self.check_panel()?;
+        let len = self.dma_count(len)?;
+        self.begin(true, interrupt);
+        self.submit_tx(len);
+        Ok(())
+    }
+
+    fn dma_count(&self, len: usize) -> Result<NonZeroU32, Error> {
         self.check_idle()?;
         if len > CHUNK {
             return Err(Error::InvalidRegion);
         }
-        let len = u32::try_from(len)
+        u32::try_from(len)
             .ok()
             .and_then(NonZeroU32::new)
-            .ok_or(Error::InvalidRegion)?;
-        self.begin(true, interrupt);
+            .ok_or(Error::InvalidRegion)
+    }
+
+    // Both the display and the card prepare an idle transmitter and use
+    // a count checked against this strip by dma_count.
+    fn submit_tx(&mut self, len: NonZeroU32) {
         self.transfer = Transfer::Pending(cycles());
 
         let bytes = (&raw const DMA_BUFFER).cast::<u8>();
@@ -355,7 +394,6 @@ impl Spi1 {
             fm1_dma_publish(bytes, len.get());
             self.port.start_dma(bus_address(bytes), len);
         }
-        Ok(())
     }
 
     fn wait_dma(&mut self) -> Result<(), Error> {
@@ -373,6 +411,16 @@ impl Spi1 {
     }
 
     fn finish(&mut self, start: u32) -> Result<(), Error> {
+        let result = self.wait_done(start);
+        // The card is selected while the panel is idle. Match its high
+        // data level before switching CS back to the card.
+        #[cfg(feature = "m-card")]
+        let Ok(()) = self.dc.set_high();
+        let Ok(()) = self.cs.set_high();
+        result
+    }
+
+    fn wait_done(&mut self, start: u32) -> Result<(), Error> {
         let budget = Budget::new(start, TIMEOUT_CYCLES);
         loop {
             // The IRQ only masks notification. Consume the fresh completion
@@ -382,14 +430,12 @@ impl Spi1 {
                 Decision::Pending => continue,
                 Decision::Complete => {
                     with_interrupts_masked(|| self.port.acknowledge());
-                    let Ok(()) = self.cs.set_high();
                     self.transfer = Transfer::Idle;
                     return Ok(());
                 }
                 Decision::Expired => {
                     self.transfer = Transfer::Faulted;
                     with_interrupts_masked(|| self.port.disable());
-                    let Ok(()) = self.cs.set_high();
                     return Err(Error::Timeout);
                 }
             }
@@ -397,6 +443,7 @@ impl Spi1 {
     }
 
     fn command(&mut self, command: u8) -> Result<(), Error> {
+        self.check_panel()?;
         self.wait_dma()?;
         self.begin(false, false);
         self.port.send_byte(command);
