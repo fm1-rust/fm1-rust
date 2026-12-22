@@ -772,6 +772,8 @@ version = "0.3.0-pre"
 dependencies = [
  "crc",
  "critical-section",
+ "embassy-futures",
+ "embassy-usb",
  "embassy-usb-driver",
  "embedded-graphics",
  "embedded-hal 1.0.0",
@@ -782,6 +784,7 @@ dependencies = [
  "midly",
  "mipidsi",
  "oxstack-gfx",
+ "rticx-pi32v2",
  "static_cell",
  "wl82-hal",
  "wl82-pac",

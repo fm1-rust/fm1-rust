@@ -112,7 +112,7 @@ queries return `None` on the host.
 | `board.bluetooth` | With the `bluetooth` feature, start the WL82 radio once per boot. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
 | `board.take_cache_ram()` | Use 1 to 7 of the eight 4 KiB data-cache ways as extra SRAM with `into_words(ways)`. Each word is tested first. For CPU0 only, with CPU1 held. Large constant tables in flash become slower to read. |
-| `board.take_usb()` | Claim USB0 once for MIDI device mode or, with `usb-host`, for reading a USB drive. |
+| `board.take_usb()` | Claim USB0 once for a USB device or a USB drive host. |
 | `board.audio.into_stream()` | With the `audio` feature, consume the port and stream signed Q23 stereo samples to the DAC through ALNK0. |
 
 Call methods that borrow the whole board, such as `board.take_usb()`,
@@ -242,6 +242,41 @@ The constructor documents the extra EP4 and copy-engine requirements.
 On the tested black board revision, the `usb-audio` example plays a 441 Hz
 tone on the left and an 882 Hz tone on the right through headphones and USB.
 Select **FM-1 Stereo Test** as a recording input. Press PLAY for download mode.
+
+### Embassy USB devices
+
+Connect the black FM-1 to a computer with a USB data cable. Build one
+image at a time with `./fm1/scripts/build-example.sh NAME`. These bench
+images share the development USB ID. Disconnect between images.
+
+- `usb-instrument` sends the 27 piano keys on MIDI channel 1 and exposes
+  **FM-1 USB Instrument** as a stereo recording input. Start at low volume.
+  Record at 44.1 kHz while playing chords. The left 441 Hz and right
+  882 Hz tones stay fixed. A green PLAY lamp indicates configuration.
+  Run `fm1 log` to read recent key counts. Press PLAY to exit.
+- `usb-serial` prints key, encoder, and MASTER events. On macOS find the
+  port with `ls /dev/cu.usbmodem*` and run `screen /dev/cu.usbmodem1234 115200`
+  with its actual name. PLAY turns green when the terminal asserts DTR.
+  Hold PLAY for two seconds to exit.
+- `usb-export` presents a read-only 4 MiB FAT16 disk named **FM1**.
+  Copy `INFO.TXT`, `LOGS.TXT` (the boot supply result), and `PRESETS.BIN`
+  (bytes 00 through FF repeated four times). Eject, then press PLAY.
+  To serve application data, pass three immutable slices to
+  `usb_midi::export::ExportVolume::new`. Keep that snapshot for the
+  entire mount. The example never reads or writes the board's flash.
+
+Enable `usb-embassy` and review the safety contract of
+`UsbPort::into_embassy` before connecting the hardware. The CPU0 owner
+retains the port while Embassy borrows a driver. Poll the bus and classes
+in the foreground with USB0 interrupts masked. This driver requests a
+new poll while waiting. Keep it out of interrupt-priority tasks.
+
+Embassy handles enumeration, class requests, and the MIDI, CDC-ACM, and
+mass storage protocols. These three classes compete for EP1's single bulk
+pair. CDC also uses EP2 IN. The `usb-audio-capture` feature adds a UAC1
+source on EP4 IN that can run alongside MIDI. Its 184-byte packet holds
+46 whole stereo frames to accommodate clock drift. The synchronous MIDI
+API and firmware updater continue to use the existing driver.
 
 ### USB drive host
 

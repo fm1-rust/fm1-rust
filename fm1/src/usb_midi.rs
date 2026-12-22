@@ -16,6 +16,12 @@ pub use asynchronous::on_usb0_interrupt;
 mod capture;
 mod control;
 mod controller;
+#[cfg(feature = "usb-embassy")]
+pub mod embassy;
+#[cfg(feature = "usb-embassy")]
+pub mod export;
+#[cfg(all(feature = "usb-embassy", feature = "usb-audio-capture"))]
+pub mod stream;
 #[cfg(feature = "usb-audio-capture")]
 pub use capture::{CaptureBuffer, CaptureWriter};
 #[cfg(feature = "usb-midi-copy")]

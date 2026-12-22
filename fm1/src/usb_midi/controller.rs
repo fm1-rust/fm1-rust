@@ -13,6 +13,15 @@ pub(super) use crate::usb::{
     CON0, COUNT, CSR0, FADDR, INDEX, MAX_PACKET, detach, frame_number, rd, wr,
 };
 
+// WL82 JL_USB_TypeDef, EP2_CNT and EP2_TADR. The notification pipe
+// has its own permanent TX area even while EP1 is busy with class data.
+#[cfg(feature = "usb-embassy")]
+const EP2_CNT: usize = 0x11810;
+#[cfg(feature = "usb-embassy")]
+const EP2_TX: usize = 0x11824;
+#[cfg(feature = "usb-embassy")]
+static mut NOTIFY: Buffer<{ super::copied::BLOCK }> = Buffer([0; super::copied::BLOCK]);
+
 #[cfg(feature = "usb-audio-capture")]
 const EP4_CNT: usize = 0x11834;
 #[cfg(feature = "usb-audio-capture")]
@@ -80,6 +89,8 @@ pub(super) enum Endpoint {
     Control,
     Out,
     In,
+    #[cfg(feature = "usb-embassy")]
+    Notify,
 }
 
 #[derive(Debug)]
@@ -95,6 +106,8 @@ impl Endpoint {
             Self::Control => (&raw mut CONTROL).cast(),
             Self::Out => RxBuffer::Normal.ptr(),
             Self::In => (&raw mut TX).cast(),
+            #[cfg(feature = "usb-embassy")]
+            Self::Notify => (&raw mut NOTIFY).cast(),
         }
     }
 }
@@ -276,6 +289,20 @@ pub(super) fn configure(enabled: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "usb-embassy")]
+pub(super) fn configure_notify(active: bool) -> Result<()> {
+    set(CON0, 1 << 21);
+    wr(INDEX, 2)?;
+    wr(TXCSR, 0x48)?;
+    wr(TXCSR + 1, 0)?;
+    if active {
+        write(EP2_TX, bus_address(Endpoint::Notify.address()));
+        wr(TX_MAX, 0xff)?;
+        clear(CON0, 1 << 21);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "usb-audio-capture")]
 pub(super) fn configure_capture(active: bool, midi_configured: bool) -> Result<()> {
     let midi_irqs = if midi_configured { 3 } else { 1 };
@@ -309,10 +336,20 @@ pub(super) fn service_capture(
     }
     let mut data = [0; super::capture::MAX_BYTES];
     let n = stream.packet(now, &mut data);
+    publish_capture(buffers, &data, n)
+}
+
+/// Publish with EP4 selected and TXPKTRDY clear.
+#[cfg(feature = "usb-audio-capture")]
+pub(super) fn publish_capture(
+    buffers: &mut Buffers,
+    data: &[u8; super::capture::MAX_BYTES],
+    n: u8,
+) -> Result<()> {
     let Buffers::Copied(engine) = buffers else {
         unreachable!("capture uses copied DMA")
     };
-    engine.publish_capture(&data);
+    engine.publish_capture(data);
     sync_tx();
     write(EP4_CNT, u32::from(n));
     sync_tx();
@@ -404,7 +441,7 @@ pub(super) fn check_ready_midi_count() -> Result<()> {
     Ok(())
 }
 
-fn rx_count() -> Result<u16> {
+pub(super) fn rx_count() -> Result<u16> {
     Ok(u16::from_le_bytes([rd(COUNT)?, rd(COUNT + 1)?]))
 }
 
@@ -468,11 +505,13 @@ pub(super) fn send(buffers: &mut Buffers, events: &[super::EventPacket]) -> Resu
     Ok(n)
 }
 
-fn publish(buffers: &mut Buffers, endpoint: Endpoint, bytes: &[u8]) {
+pub(super) fn publish(buffers: &mut Buffers, endpoint: Endpoint, bytes: &[u8]) {
     assert!(bytes.len() <= MAX_PACKET);
     let (address, count) = match endpoint {
         Endpoint::Control => (EP0_ADR, EP0_CNT),
         Endpoint::In => (EP1_TX, EP1_CNT),
+        #[cfg(feature = "usb-embassy")]
+        Endpoint::Notify => (EP2_TX, EP2_CNT),
         Endpoint::Out => unreachable!("receive-only endpoint"),
     };
     match buffers {
