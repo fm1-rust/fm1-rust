@@ -1,4 +1,5 @@
-//! Read FAT32 files asynchronously from a USB stick or another 512-byte block device.
+//! Read FAT32 files asynchronously from a USB stick, a microSD card, or another
+//! 512-byte block device.
 //!
 //! [`Volume`] owns the device and its sector cache. Keep one [`File`] cursor per
 //! stream, and borrow the volume for one operation at a time with [`Reader`].
@@ -7,8 +8,10 @@
 //!
 //! The default `usb` feature provides a read-only Embassy mass-storage
 //! driver. Pass the drive returned by `usb::Device::open` directly to
-//! [`Volume::mount`]. With default features disabled, the filesystem and
-//! reader work on any [`BlockDevice`] without linking the FM-1 BSP.
+//! [`Volume::mount`]. The optional `m-card` feature does the same for a microSD
+//! card on the m-card adapter, with `sd::open`. With default features disabled,
+//! the filesystem and reader work on any [`BlockDevice`] without linking the
+//! FM-1 BSP.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -18,6 +21,8 @@ pub use embedded_io_async;
 use embedded_io_async::{ErrorKind, ErrorType, Read, Seek, SeekFrom};
 pub use sdmmc_async::{BLOCK_SIZE, BlockDevice, DirEntry, Directory, Error, File, Name, Volume};
 
+#[cfg(feature = "m-card")]
+pub mod sd;
 #[cfg(feature = "usb")]
 pub mod usb;
 

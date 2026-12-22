@@ -48,4 +48,5 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable install --locked kani-verifier --version 0.68.0
       - run: cargo kani setup
-      - run: cargo kani -p wl82-hal --lib --output-format terse -j 2
+      # The BSP also depends on the published HAL at the same version.
+      - run: cargo kani --manifest-path wl82-hal/Cargo.toml --lib --output-format terse -j 2

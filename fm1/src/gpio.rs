@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 use crate::registers::*;
+#[cfg(feature = "m-card")]
+use embedded_hal::digital::OutputPin;
 use wl82_hal::gpio::{self, InterruptMask};
 use wl82_pac::{Pa, Pb, Pc};
 
@@ -89,8 +91,8 @@ impl PortC {
             display: DisplayPins {
                 cs: pc.p7,
                 dc: pc.p8,
-                data: pc.p9,
-                clock: pc.p10,
+                clock: pc.p9,
+                data: pc.p10,
             },
             #[cfg(feature = "audio")]
             audio: AudioPins {
@@ -112,20 +114,23 @@ pub(crate) struct AudioPins {
     pub data: Pin<Pc, 6>,
 }
 
+const DC_PIN: u8 = 8;
+const CLOCK_PIN: u8 = 9;
+
 #[derive(Debug)]
 pub(crate) struct DisplayPins {
     cs: Pin<Pc, 7>,
-    dc: Pin<Pc, 8>,
-    data: Pin<Pc, 9>,
-    clock: Pin<Pc, 10>,
+    dc: Pin<Pc, DC_PIN>,
+    clock: Pin<Pc, CLOCK_PIN>,
+    data: Pin<Pc, 10>,
 }
 
 pub(crate) type ChipSelect = Output<Pc, 7>;
-pub(crate) type DataCommand = Output<Pc, 8>;
+pub(crate) type DataCommand = Output<Pc, DC_PIN>;
 
 impl DisplayPins {
     pub(crate) fn configure(self) -> (ChipSelect, DataCommand) {
-        // PC9 and PC10 carry SPI1 data and clock. Deassert CS before
+        // PC9 and PC10 carry SPI1 clock and data. Deassert CS before
         // changing direction so the panel sees no partial command.
         let cs = self.cs.mask();
         let low = self.dc.mask() | self.data.mask() | self.clock.mask();
@@ -137,5 +142,49 @@ impl DisplayPins {
             self.cs.into_existing_output(),
             self.dc.into_existing_output(),
         )
+    }
+}
+
+/// PC8 and PC9 while a microSD card uses the LCD's SPI1. PC8 is the panel's
+/// D/C output and the card's data output. PC9 is the clock for both.
+#[cfg(feature = "m-card")]
+#[derive(Debug)]
+pub(crate) struct CardPins {
+    pull_ups: u32,
+    pull_downs: u32,
+    digital: u32,
+    drive: u32,
+}
+
+#[cfg(feature = "m-card")]
+impl CardPins {
+    const CLOCK: u32 = 1 << CLOCK_PIN;
+    const DO: u32 = 1 << DC_PIN;
+
+    /// Turn PC8 into an input with its pull-up. Call with the card deselected.
+    /// A stronger clock driver raises the highest clock the card reads at.
+    pub(crate) fn lend(_dc: &mut DataCommand) -> Self {
+        let base = Pc::ptr().addr();
+        let saved = |offset: usize, mask| read(base.wrapping_add(offset)) & mask;
+        let pins = Self {
+            pull_ups: saved(PU, Self::DO),
+            pull_downs: saved(PD, Self::DO),
+            digital: saved(DIE, Self::DO),
+            drive: saved(HD, Self::CLOCK),
+        };
+        pull_up_inputs(base, Self::DO);
+        set(base.wrapping_add(HD), Self::CLOCK);
+        pins
+    }
+
+    /// Give PC8 back to the panel as an output, idling high.
+    pub(crate) fn restore(&self, dc: &mut DataCommand) {
+        let base = Pc::ptr().addr();
+        modify(base.wrapping_add(HD), Self::CLOCK, self.drive);
+        let Ok(()) = dc.set_high();
+        clear(base.wrapping_add(DIR), Self::DO);
+        modify(base.wrapping_add(PU), Self::DO, self.pull_ups);
+        modify(base.wrapping_add(PD), Self::DO, self.pull_downs);
+        modify(base.wrapping_add(DIE), Self::DO, self.digital);
     }
 }

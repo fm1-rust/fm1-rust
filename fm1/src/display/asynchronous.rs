@@ -1,5 +1,5 @@
 use super::{
-    Budget, CHUNK, Display, Error, TIMEOUT_CYCLES, Transfer, cycles, with_interrupts_masked,
+    Budget, CHUNK, Display, Error, Spi1, TIMEOUT_CYCLES, Transfer, cycles, with_interrupts_masked,
 };
 use crate::Cpu0;
 use core::{
@@ -58,13 +58,19 @@ impl Display {
         delay: &'a mut D,
     ) -> Result<AsyncDisplay<'a, D>, Error> {
         self.flush()?;
+        self.spi.install_interrupt();
+        Ok(AsyncDisplay { lcd: self, delay })
+    }
+}
+
+impl Spi1 {
+    pub(super) fn install_interrupt(&mut self) {
         // Install the mask-only handle before the first interrupt-enabled
         // transfer. A cancelled or forgotten writer leaves it installed.
-        if let Some(interrupt) = self.spi.interrupt.take() {
+        if let Some(interrupt) = self.interrupt.take() {
             let interrupt = Cpu0::from(interrupt);
             critical_section::with(|cs| COMPLETION.borrow(cs).set(Some(interrupt)));
         }
-        Ok(AsyncDisplay { lcd: self, delay })
     }
 }
 
@@ -140,14 +146,26 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
     }
 
     async fn wait_for_dma(&mut self) {
-        let Transfer::Pending(start) = self.lcd.spi.transfer else {
+        self.lcd.spi.wait_for_dma(self.delay).await;
+    }
+}
+
+impl Spi1 {
+    // Only wait for notification. The owner still has to retire the
+    // transfer after observing DONE, including on timer expiry.
+    pub(super) async fn wait_for_dma(&mut self, delay: &mut impl DelayNs) {
+        let Transfer::Pending(start) = self.transfer else {
             return;
         };
         let remaining = Budget::new(start, TIMEOUT_CYCLES).remaining(cycles());
-        let port = &mut self.lcd.spi.port;
+        let port = &mut self.port;
         if !port.is_done() && remaining != 0 {
-            let mut timeout = pin!(self.delay.delay_us(remaining.div_ceil(24)));
+            let mut timeout = pin!(delay.delay_us(remaining.div_ceil(24)));
             let _registration = Registration;
+            // An SD session can inherit a blocking pixel transfer.
+            // Preserve a DONE that raced us while enabling its interrupt.
+            #[cfg(feature = "m-card")]
+            with_interrupts_masked(|| port.unmask_interrupt());
             poll_fn(|cx| {
                 let waker = cx.waker().clone();
                 drop(critical_section::with(|cs| {

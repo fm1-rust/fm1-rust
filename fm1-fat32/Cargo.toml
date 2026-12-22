@@ -6,19 +6,22 @@ edition = "2024"
 rust-version.workspace = true
 license = "MIT"
 repository = "https://github.com/fm1-rust/fm1-rust"
-keywords = ["embedded", "fat32", "fm1", "usb"]
+keywords = ["embedded", "fat32", "fm1", "sd-card", "usb"]
 categories = ["embedded", "no-std", "filesystem"]
 
 [features]
 default = ["usb"]
-usb = ["dep:fm1", "dep:embassy-usb", "dep:embassy-usb-driver", "dep:embassy-time"]
+m-card = ["dep:fm1", "fm1/m-card", "dep:embassy-sync", "dep:embedded-hal-async"]
+usb = ["dep:fm1", "fm1/usb-host", "dep:embassy-usb", "dep:embassy-usb-driver", "dep:embassy-time"]
 
 [dependencies]
+embassy-sync = { version = "0.9", optional = true }
 embassy-usb = { version = "0.7.0", optional = true, default-features = false, features = ["host"] }
 embassy-usb-driver = { version = "0.3.0", optional = true }
 embassy-time = { version = "0.5.2", optional = true }
+embedded-hal-async = { version = "1", optional = true }
 embedded-io-async = "0.7"
-fm1 = { workspace = true, features = ["usb-host"], optional = true }
+fm1 = { workspace = true, optional = true }
 sdmmc-async = { version = "0.3.0", default-features = false, features = ["fat32"] }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
@@ -36,6 +39,10 @@ fm1 = { workspace = true, features = ["embedded-graphics"] }
 fm1-controls.workspace = true
 fm1-rticx = { version = "0.3.0-pre", path = "../fm1-rticx" }
 static_cell = "2.1.1"
+
+[[example]]
+name = "sd-card"
+required-features = ["m-card"]
 
 [[example]]
 name = "usb-browser"

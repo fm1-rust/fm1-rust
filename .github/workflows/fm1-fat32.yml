@@ -44,7 +44,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable test -p fm1 --lib --features usb-host --locked -- usb_host
+      - run: cargo +stable test -p fm1 --lib --features m-card --locked -- sd_card
       - run: cargo +stable test -p fm1-fat32 --no-default-features --locked
+      - run: cargo +stable test -p fm1-fat32 --no-default-features --features m-card --locked
       - run: cargo +stable test -p fm1-fat32 --all-features --locked
 
   firmware:

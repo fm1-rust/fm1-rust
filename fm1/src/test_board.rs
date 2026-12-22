@@ -36,6 +36,8 @@ pub(crate) struct Chip {
     published: Option<(*const u8, usize)>,
     dma: Option<(*const u8, usize)>,
     transfers: Vec<(bool, Vec<u8>)>,
+    #[cfg(feature = "m-card")]
+    card: sd_card::Card,
     shifted: u16,
     gpio_trace: Option<Vec<(usize, u32)>>,
     latched: Vec<u16>,
@@ -50,6 +52,14 @@ pub(crate) struct Chip {
 impl Chip {
     fn complete_spi_dma(&mut self) {
         if let Some((ptr, len)) = self.dma.take() {
+            #[cfg(feature = "m-card")]
+            // SAFETY: The display tests serialize this permanent strip under
+            // DISPLAY. CNT accepted only the published pointer and length.
+            // The driver reserves it even if the card transfer timed out.
+            if unsafe { self.card_dma(ptr, len) } {
+                self.spi_done = true;
+                return;
+            }
             // SAFETY: the SPI stub records the driver's permanent SRAM strip and
             // transfer length. Display tests hold DISPLAY while the strip is live.
             let bytes = unsafe { core::slice::from_raw_parts(ptr, len) }.to_vec();
@@ -82,6 +92,9 @@ pub(crate) mod usb_device;
 
 #[cfg(feature = "embedded-graphics")]
 mod graphics;
+
+#[cfg(feature = "m-card")]
+mod sd_card;
 
 pub(crate) fn complete_usb_on_timer_read(value: u8) {
     CHIP.with_borrow_mut(|chip| chip.usb_reply = Some(value));
@@ -130,6 +143,8 @@ pub(crate) fn read(addr: usize) -> u32 {
             }
             chip.regs[&addr] | (u32::from(chip.spi_done) << 15)
         }
+        // SPI1 BAUD is write-only. A session must remember its divider.
+        0x11d04 => 0xdead_beef,
         _ => {
             let value = chip.regs.get(&addr).copied().unwrap_or_default();
             match chip.cache_stuck {
@@ -239,7 +254,11 @@ pub(crate) fn write(addr: usize, mut value: u32) {
 
         if addr == PC + OUT && chip.dma.is_some() && chip.regs[&0x11d00] & 1 != 0 {
             // A timeout can release CS only after disabling the controller.
-            assert_eq!(value & 0x180, 0x100, "CS or DC changed during SPI1 DMA");
+            assert_eq!(
+                value & 0x180,
+                chip.regs[&addr] & 0x180,
+                "CS or DC changed during SPI1 DMA"
+            );
         }
 
         if (0x10600..0x10610).contains(&addr) {
@@ -266,6 +285,13 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             assert!(!chip.spi_done, "stale DONE at SPI1 command");
             assert!(chip.dma.is_none(), "SPI1 command before DMA finished");
             assert_eq!(chip.regs[&0x11d00] & 0x2001, 1); // enabled, polling
+            #[cfg(feature = "m-card")]
+            if chip.card_session() {
+                value = chip.card_byte(value);
+                chip.spi_done = !chip.stall_release();
+                chip.regs.insert(addr, value);
+                return;
+            }
             assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0); // CS and DC low
             chip.transfers.push((
                 false,
@@ -288,6 +314,10 @@ pub(crate) fn write(addr: usize, mut value: u32) {
             assert_eq!(chip.regs[&0x11d0c], bus_address(ptr));
             assert_eq!(value as usize, len);
             assert!(chip.dma.replace((ptr, len)).is_none());
+            #[cfg(feature = "m-card")]
+            if chip.card_session() {
+                chip.start_card_dma();
+            }
             #[cfg(feature = "async-display")]
             if chip.hold_irq_dma && chip.regs[&0x11d00] & (1 << 13) != 0 {
                 chip.dma_stuck = true;
@@ -677,12 +707,18 @@ extern "C" fn fm1_timer5_isr() {
     time::rust_timer5_tick();
 }
 /// # Safety
-/// `p` must remain readable for `n` initialized bytes until the mock completes
-/// the transfer or discards it. The caller must hold the display test lock.
+/// Hold the display test lock. Until the mock finishes or discards the
+/// transfer, reserve the `n` bytes at `p` for initialized reads (TX) or
+/// exclusive writes (RX).
 #[unsafe(no_mangle)]
 unsafe extern "C" fn fm1_dma_publish(p: *const u8, n: u32) {
     CHIP.with_borrow_mut(|chip| {
-        assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0x100); // CS low, DC high
+        if cfg!(feature = "m-card") && chip.regs[&0x11d00] & 8 != 0 {
+            assert_ne!(chip.regs[&(PC + OUT)] & 0x80, 0); // card selected
+            assert_ne!(chip.regs[&(PC + DIR)] & 0x100, 0); // PC8 is an input
+        } else {
+            assert_eq!(chip.regs[&(PC + OUT)] & 0x180, 0x100); // CS low, DC high
+        }
         assert!((1..=3_840).contains(&n), "SPI1 strip length");
         assert_eq!(p.addr() % 4, 0, "SPI1 strip alignment");
         // Require an ADR write for each transfer, even with the same strip.
@@ -924,6 +960,8 @@ fn blink_and_display_use_the_board_api() {
             .iter()
             .filter(|(data, _)| !data)
             .map(|(_, v)| v[0])
+            // A card session before the panel's reset opens with a NOP.
+            .skip(usize::from(cfg!(feature = "m-card")))
             .collect();
         assert_eq!(
             commands,
@@ -1046,12 +1084,42 @@ fn display_pins_leave_the_codec_lines_alone() {
     // release it. Check intermediate levels against the actual SPI trace
     // so a transient change to a codec line cannot hide in the final word.
     CHIP.with_borrow(|chip| {
-        let (edges, tail) = writes[3..].as_chunks::<3>();
+        let edges = &writes[3..];
+        const STEPS: usize = if cfg!(feature = "m-card") { 4 } else { 3 };
+        #[cfg(feature = "m-card")]
+        let edges = {
+            // The card session sits between the NOP and the panel reset.
+            // Check its writes to the shared bank, then match both panel
+            // commands and every subsequent transfer to their exact edges.
+            assert_eq!(chip.transfers[0], (false, std::vec![0]));
+            let (session, panel) = edges.split_at(edges.len() - STEPS * (chip.transfers.len() - 1));
+            for &(addr, value) in &session[STEPS..] {
+                let expected = match addr {
+                    a if a == PC + OUT => 0x45,
+                    a if a == PC + DIR => 0x42,
+                    _ => 0,
+                };
+                assert_eq!(value & CODEC, expected);
+            }
+            [&session[..STEPS], panel].concat()
+        };
+        let (edges, tail) = edges.as_chunks::<STEPS>();
         assert!(tail.is_empty());
         assert_eq!(edges.len(), chip.transfers.len());
         for (edge, (data, _)) in edges.iter().zip(&chip.transfers) {
             let selected = 0x45 | (u32::from(*data) << 8);
             let idle = selected | (1 << 7);
+            #[cfg(feature = "m-card")]
+            assert_eq!(
+                *edge,
+                [
+                    (PC + OUT, idle),
+                    (PC + OUT, selected),
+                    (PC + OUT, 0x145),
+                    (PC + OUT, 0x1c5)
+                ]
+            );
+            #[cfg(not(feature = "m-card"))]
             assert_eq!(
                 *edge,
                 [(PC + OUT, idle), (PC + OUT, selected), (PC + OUT, idle)]
