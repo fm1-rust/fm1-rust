@@ -34,6 +34,8 @@ pub enum BootStatus {
     Fault = 4,
     /// Host build without CPU1.
     Unavailable = 5,
+    /// Cache RAM is claimed or its original mapping could not be restored.
+    CacheRamInUse = 6,
 }
 
 /// Compute the ROM worker's response to the BSP challenge.
@@ -48,9 +50,10 @@ pub const fn response(challenge: u32) -> u32 {
 /// # Safety
 /// On the FM-1 call once on CPU0 after the probe reset prefix held CPU1
 /// and the CRT initialized RAM, with interrupts masked and before TIMER4
-/// or board startup. Do not combine with [`start`]. The SRAM entry must
-/// have signature `extern "C" fn(u32) -> u32`, return [`response`], fit
-/// the reserved stacks, and access only storage assigned to the probe.
+/// or board startup. Do not combine with [`start`] or [`start_with_timers`].
+/// The SRAM entry must have signature `extern "C" fn(u32) -> u32`,
+/// return [`response`], fit the reserved stacks, and access only storage
+/// assigned to the probe.
 #[must_use]
 pub unsafe fn probe() -> BootStatus {
     #[cfg(fm1)]
@@ -61,6 +64,8 @@ pub unsafe fn probe() -> BootStatus {
 }
 
 /// Release the linked persistent worker. Only [`BootStatus::Passed`] leaves it running.
+///
+/// For a worker that must start after board setup, use [`start_with_timers`].
 ///
 /// # Safety
 /// Meet the same startup conditions as [`probe`]. The nonreturning C ABI
@@ -74,6 +79,40 @@ pub unsafe fn start() -> BootStatus {
     #[cfg(fm1)]
     // SAFETY: the caller supplies the persistent worker and early boot contract.
     return unsafe { boot::run(1) };
+    #[cfg(not(fm1))]
+    BootStatus::Unavailable
+}
+
+/// Release the persistent worker during CPU0 initialization after [`crate::Board::take`].
+///
+/// The board already runs TIMER4 at 24 MHz. Borrow the timers for the
+/// handshake, then move them into the application as usual. The counter
+/// keeps running even if the handshake fails.
+///
+/// Finish radio calibration first. Start the worker before streaming audio.
+/// An outstanding cache RAM claim, including a failed rollback, returns
+/// [`BootStatus::CacheRamInUse`] without releasing CPU1.
+///
+/// # Safety
+/// Call once on CPU0 with interrupts still masked from reset. The probe
+/// reset prefix must have held CPU1 before the CRT initialized RAM and
+/// CPU1 must have remained held. Keep TIMER4 running and retain exclusive
+/// access to the debug registers, exception vector, and SOFT6 boot slot.
+/// No flash transaction may be active. Meet the worker, stack, storage,
+/// and synchronization requirements of [`start`]. Never combine launch
+/// paths or retry, even after a failed handshake.
+#[must_use]
+pub unsafe fn start_with_timers(_timers: &crate::time::Timers) -> BootStatus {
+    // Keep the cache claim until CPU1 is held again or LIVE_REPLY protects
+    // the running worker. Borrowing the handle proves the board started
+    // TIMER4. Both launch paths read its count register directly.
+    let Some(_cache) = crate::cache_ram::CacheRamPort::take() else {
+        return BootStatus::CacheRamInUse;
+    };
+    #[cfg(fm1)]
+    // SAFETY: The caller supplies the masked boot context and worker.
+    // The board owns TIMER4 and the cache claim excludes a RAM mapping.
+    return unsafe { boot::launch(boot::Mode::BoardWorker) };
     #[cfg(not(fm1))]
     BootStatus::Unavailable
 }

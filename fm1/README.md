@@ -1131,6 +1131,16 @@ and restores the vectors, divider, PC limits and top-RAM protection before
 initializing the board. Both 1 KiB peer stacks and the two 32-byte mailbox
 lines belong to the probe for the lifetime of the image.
 
+For a persistent worker, choose one startup order in CPU0 initialization
+with interrupts masked. Use `cpu1::start()` before `Board::take()` for an
+early launch. If a peripheral needs the board clock while CPU1 is held,
+take the board first, finish setup (including Bluetooth calibration), then
+call `cpu1::start_with_timers(&board.timers)` before starting audio.
+The second path reads the running counter for the same 20 ms deadline.
+It leaves TIMER4 running even on failure. Either path requires the CPU1
+reset prefix and permits only one attempt per boot. Leave cache RAM
+unclaimed for a dual-core application.
+
 Persistent workers can place the user stack at ROM entry using the BSP's
 [CPU1 stack monitor](runtime/CPU1-STACK.md). A single push below the stack
 floor changed memory and raised an exception on both cores of a physical FM-1.

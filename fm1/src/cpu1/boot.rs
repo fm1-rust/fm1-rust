@@ -150,14 +150,40 @@ fn status(reply: u32, expected: u32, context_rejected: bool) -> BootStatus {
 #[unsafe(export_name = "fm1_cpu1_probe_run")]
 #[inline(never)]
 pub(super) unsafe extern "C" fn run(persistent: u32) -> BootStatus {
+    let mode = if persistent == 0 {
+        Mode::Probe
+    } else {
+        Mode::EarlyWorker
+    };
+    // SAFETY: Both modes inherit the caller's exclusive TIMER4 ownership.
+    unsafe { launch(mode) }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Mode {
+    Probe,
+    EarlyWorker,
+    BoardWorker,
+}
+
+/// # Safety
+/// CPU0 owns the masked startup context, vectors, debug registers and
+/// linked worker storage with CPU1 held. For BoardWorker the caller holds
+/// the cache RAM port and borrows the running 24 MHz TIMER4. Otherwise
+/// the caller owns TIMER4 exclusively, as required by `run`.
+pub(super) unsafe fn launch(mode: Mode) -> BootStatus {
     for addr in (C1_IRQ_CFG..C1_IRQ_CFG + 32 * 4).step_by(4) {
         write(addr, 0);
     }
     write(C1_IRQ_CLEAR, 0xff);
-    write(T4_CON, 0x4000);
-    write(T4_CNT, 0);
-    write(T4_PRD, u32::MAX);
-    write(T4_CON, 0x4009);
+    // The challenge uses a sample and the deadline uses a wrapping
+    // difference. Neither needs a zero origin on the board clock.
+    if mode != Mode::BoardWorker {
+        write(T4_CON, 0x4000);
+        write(T4_CNT, 0);
+        write(T4_PRD, u32::MAX);
+        write(T4_CON, 0x4009);
+    }
 
     let access = read(DBG_WR_EN) & 1;
     debug_access(1);
@@ -194,7 +220,7 @@ pub(super) unsafe extern "C" fn run(persistent: u32) -> BootStatus {
     csync(); // Acquire the context samples before examining them.
     let mut faults = read(DBG_MSG) & !causes;
     let stack_fault = limits::fault();
-    let candidate = persistent != 0 && faults == 0 && !stack_fault && reply == expected;
+    let candidate = mode != Mode::Probe && faults == 0 && !stack_fault && reply == expected;
     let keep = candidate && context_ok();
     if keep {
         SAVED_VECTOR.store(vector, Relaxed);
@@ -224,7 +250,9 @@ pub(super) unsafe extern "C" fn run(persistent: u32) -> BootStatus {
     }
     csync();
     debug_access(access);
-    write(T4_CON, 0x4000);
+    if mode != Mode::BoardWorker {
+        write(T4_CON, 0x4000);
+    }
 
     let result = if faults != 0 || stack_fault || (keep && !healthy()) {
         BootStatus::Fault
