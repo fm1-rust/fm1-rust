@@ -7,6 +7,7 @@ use super::baseband::{self, BB, write_address};
 use super::registers::elapsed_us;
 use super::{Mode, connection, dma, scanning, sync_peripherals};
 use crate::bluetooth::{Connection, Handler};
+use crate::registers::ssync;
 use crate::time::cycles;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -22,6 +23,8 @@ pub(super) struct Attempt {
     connection: Connection,
     started_at: u32,
     matched: bool,
+    next: u8,
+    pending: bool,
 }
 
 // A directed advertisement reverses the two addresses in CONNECT_IND.
@@ -122,6 +125,9 @@ pub(super) fn start(
         connection: *conn,
         started_at: cycles(),
         matched: false,
+        // Opening link zero clears RXTOG before the first scan window.
+        next: 0,
+        pending: false,
     });
 }
 
@@ -179,18 +185,92 @@ unsafe fn take(radio: &mut Radio, index: usize) {
 }
 
 /// # Safety
+/// The serialized CPU0 handler must observe RXTOG advance past this slot
+/// during this attempt. As in advertising, the WL82 must invalidate stale
+/// metadata before advancing and keep the reported bytes stable through
+/// the copy. Sampling twice can detect changes but cannot guarantee this.
+unsafe fn previous(attempt: &mut Attempt, index: usize) -> bool {
+    ssync();
+    // SAFETY: The previous slot has a permanent aligned descriptor.
+    // A good report must cover every address we intend to compare.
+    let report = unsafe { dma::Report::read(index) };
+    if report.status & 0xf != 1 || elapsed_us(attempt.started_at) < airtime_us(report.len()) {
+        return false;
+    }
+    let count = match (report.kind() & 0xf, report.len()) {
+        (0, 6..=37) => 6,
+        (1, 12) => 12,
+        _ => return false,
+    };
+    let mut addresses = [[0u8; 6]; 2];
+    ssync();
+    // SAFETY: RXTOG identifies the other slot as the current DMA target.
+    // Under the publication rule above, only the reported address bytes
+    // are needed. Copy into local storage without borrowing or clearing
+    // any part of the unflagged slot. Defer a late flag to normal service.
+    unsafe {
+        let toggle = &raw const BB.block.cb.rxtog;
+        if usize::from(read_volatile(toggle) & 1) == index || dma::rx_ready(index) {
+            return false;
+        }
+        let payload = dma::rx_pdu(index).add(2);
+        for (offset, byte) in addresses.as_flattened_mut()[..count].iter_mut().enumerate() {
+            *byte = read_volatile(payload.add(offset));
+        }
+        ssync();
+        if dma::Report::read(index) != report
+            || dma::rx_ready(index)
+            || usize::from(read_volatile(toggle) & 1) == index
+        {
+            return false;
+        }
+    }
+    attempt.pending = false;
+    matches_peer(
+        attempt.local,
+        attempt.peer,
+        report.header,
+        addresses[0],
+        (count == 12).then_some(addresses[1]),
+    )
+}
+
+/// # Safety
 /// Call from the serialized CPU0 RX or event vector for the active attempt
 /// after acknowledging any pending RX. Hardware must leave flagged slots
-/// to software until release.
+/// to software until release and satisfy [`previous`] for unflagged reports.
 pub(super) unsafe fn receive(radio: &mut Radio) {
-    // SAFETY: Both radio vectors are serialized. Inspect each completed
-    // slot before releasing it. A header alone can precede completion.
+    // SAFETY: Both vectors are serialized. The link starts with toggle
+    // zero. A later transition supersedes any incomplete older report.
     unsafe {
+        let next = (read_volatile(&raw const BB.block.cb.rxtog) & 1) as u8;
+        let prev = usize::from(next ^ 1);
+        if let Some(attempt) = &mut radio.state.attempt
+            && attempt.next != next
+        {
+            attempt.next = next;
+            attempt.pending = true;
+        }
         for index in [0, 1] {
             if dma::rx_ready(index) {
+                if index == prev
+                    && let Some(attempt) = &mut radio.state.attempt
+                {
+                    attempt.pending = false;
+                }
                 take(radio, index);
                 dma::release_rx(index);
             }
+        }
+        // An RX interrupt can precede publication. Retry a pending
+        // transition at event end without requiring another toggle.
+        if let Some(attempt) = &mut radio.state.attempt
+            && !attempt.matched
+            && attempt.pending
+            && previous(attempt, prev)
+        {
+            attempt.matched = true;
+            radio.state.matched_at = cycles();
         }
     }
 }
@@ -208,6 +288,31 @@ pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>)
         } else {
             scanning::advance_channel(radio, 26, 30);
         }
+    }
+}
+
+#[cfg(test)]
+impl Attempt {
+    pub(super) fn replay(connection: Connection) -> Self {
+        Self {
+            local: Address {
+                bytes: [0xa1; 6],
+                random: false,
+            },
+            peer: Address {
+                bytes: [0xf3; 6],
+                random: true,
+            },
+            connection,
+            started_at: cycles().wrapping_sub(24_000),
+            matched: false,
+            next: 0,
+            pending: false,
+        }
+    }
+
+    pub(super) fn matched(&self) -> bool {
+        self.matched
     }
 }
 

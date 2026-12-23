@@ -340,7 +340,7 @@ fn advertising_restart_invalidates_the_second_slot() {
 }
 
 #[test]
-fn discovery_requires_a_filled_slot_even_with_a_pending_header() {
+fn scanning_and_inactive_initiation_leave_unflagged_headers_intact() {
     run(|radio, device| {
         // SAFETY: run owns both slots. Passive scanning never needs the
         // hardware RNG. No initiation attempt is installed, so its handler
@@ -368,6 +368,85 @@ fn discovery_requires_a_filled_slot_even_with_a_pending_header() {
                 assert_eq!({ BB.block.cb.rxbufcntl[0] }, 0);
                 assert_eq!(device.stack.advertisements, 1);
             }
+        }
+    });
+}
+
+fn initiate(radio: &mut Radio) {
+    radio.state.mode = Mode::Initiating;
+    radio.state.attempt = Some(initiating::Attempt::replay(crate::bluetooth::Connection {
+        aa: 0x4289_bed6,
+        crc_init: 0x0033_2211,
+        win_size: 1,
+        win_offset: 0,
+        interval: 24,
+        latency: 0,
+        timeout: 200,
+        chm: [255, 255, 255, 255, 31],
+        hop: 5,
+        sca: 0,
+    }));
+}
+
+fn matched(radio: &Radio) -> bool {
+    radio
+        .state
+        .attempt
+        .as_ref()
+        .is_some_and(initiating::Attempt::matched)
+}
+
+#[test]
+fn initiating_retries_delayed_unflagged_report_without_writing_the_slot() {
+    run(|radio, _| {
+        initiate(radio);
+        // SAFETY: run owns both slots. Replay FM-1 descriptor words with
+        // a synthetic random peer address and delay the good status.
+        unsafe {
+            let peer = dma::rx_pdu(0).add(2).cast::<[u8; 6]>();
+            peer.write([0xf3; 6]);
+            BB.block.cb.rxahdr[0] = 0x2560;
+            BB.block.cb.rxdhdr[0] = 0x2540;
+            BB.block.cb.rxstat[0] = 0x9401;
+            initiating::receive(radio);
+            assert!(!matched(radio));
+            BB.block.cb.rxtog = 1;
+            BB.block.cb.rxstat[0] = 0x9400;
+            initiating::receive(radio);
+            assert!(!matched(radio));
+            BB.block.cb.rxstat[0] = 0x9401;
+            initiating::receive(radio);
+            assert!(matched(radio));
+            let timestamp = radio.state.matched_at;
+            initiating::receive(radio);
+            assert_eq!(radio.state.matched_at, timestamp);
+            assert_eq!(peer.read(), [0xf3; 6]);
+            assert_eq!({ BB.block.cb.rxstat[0] }, 0x9401);
+            assert_eq!({ BB.block.cb.rxbufcntl }, [0, 0]);
+        }
+    });
+}
+
+#[test]
+fn initiating_requires_a_new_toggle_after_a_peer_mismatch() {
+    run(|radio, _| {
+        initiate(radio);
+        // SAFETY: run owns both slots and no hardware is running.
+        unsafe {
+            BB.block.cb.rxtog = 1;
+            BB.block.cb.rxahdr = [0x2560, 0x2560];
+            BB.block.cb.rxdhdr = [0x2540, 0x2540];
+            BB.block.cb.rxstat = [0x9401, 0x9401];
+            initiating::receive(radio);
+            assert!(!matched(radio));
+            for i in 0..2 {
+                dma::rx_pdu(i).add(2).cast::<[u8; 6]>().write([0xf3; 6]);
+            }
+            initiating::receive(radio);
+            assert!(!matched(radio));
+            BB.block.cb.rxtog = 0;
+            initiating::receive(radio);
+            assert!(matched(radio));
         }
     });
 }

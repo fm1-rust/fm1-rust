@@ -388,16 +388,28 @@ Each slice includes the two-byte header and six-byte address. Pass
 both packets in CPU-owned `heapless` vectors so it can restart advertising
 after a rejected connection. The WL82 sees only the fixed DMA slots.
 
-Scanning, initiating, and connected RX wait for bit 0 of the slot's
+Scanning and connected RX wait for bit 0 of the slot's
 `RXBUFnCNTL` byte. The event handler checks again for a completion that
 arrived after the RX interrupt. CPU0 completes all copies and cleanup
 before clearing the bit, since the radio may reuse the slot immediately.
 
-Advertising is different. In [FM-1 measurements][ble-rx], both flags
+Advertising and initiating also handle unflagged reports. In
+[FM-1 advertising measurements][ble-rx], both flags
 stayed clear and `RXTOG` advanced past the received request. The driver
 tracks each observed transition and waits for a good status, type, and
 length before copying an unflagged `CONNECT_IND`. It checks the report
-and toggle again and never writes to the unflagged slot. This path assumes
+and toggle again and never writes to the unflagged slot.
+
+When initiating a connection to a Hercules DJControl Mix Ultra, the
+FM-1 also received interrupts and changing reports with both flags
+clear. Each attempt starts with a fresh toggle cursor. A transition
+selects the previous slot. The driver checks the status, type, length,
+and minimum airtime before copying just the advertiser address and,
+for directed advertising, the target address. It rechecks the report,
+flag, and toggle before matching the peer. An incomplete report can
+be retried at event end. A newer transition supersedes it.
+
+Both unflagged paths assume
 that the radio invalidates stale metadata before advancing the toggle
 and leaves the reported payload stable through the copy. A one-bit
 toggle can miss two transitions between samples. Host tests exercise
