@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crc",
  "critical-section",
