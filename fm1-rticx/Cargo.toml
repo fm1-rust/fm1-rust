@@ -1,6 +1,6 @@
 [package]
 name = "fm1-rticx"
-version = "0.3.0-pre"
+version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
 description = "RTICX application support for the M-VAVE FM-1"

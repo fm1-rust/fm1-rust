@@ -1,6 +1,6 @@
 [package]
 name = "fm1-controls"
-version = "0.3.0-pre"
+version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
 description = "Asynchronous front-panel input for the M-VAVE FM-1"

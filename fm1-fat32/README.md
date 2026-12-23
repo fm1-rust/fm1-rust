@@ -1,5 +1,9 @@
 # fm1-fat32
 
+[![crates.io](https://img.shields.io/crates/v/fm1-fat32?logo=rust)](https://crates.io/crates/fm1-fat32)
+[![docs.rs](https://docs.rs/fm1-fat32/badge.svg)](https://docs.rs/fm1-fat32/)
+[![Build status](https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-fat32.yml/badge.svg?branch=main&event=push)](https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-fat32.yml)
+
 Browse FAT32 directories and stream files on the FM-1. The library is
 read-only by default, forbids unsafe code, and needs neither an allocator nor the
 standard library. [Embassy](https://docs.rs/embassy-usb/0.7.0/embassy_usb/host/) handles
@@ -7,9 +11,14 @@ USB enumeration and mass storage. [sdmmc-async](https://docs.rs/sdmmc-async/)
 provides the block interface, FAT32 implementation, and file cursors. The
 optional `m-card` feature reads a [microSD card](#microsd-card) instead.
 
+```toml
+[dependencies]
+fm1-fat32 = "0.3.0"
+```
+
 **Power the stick externally.** Plug one drive directly into a powered
 OTG adapter. The FM-1 cannot supply VBUS. Hubs are unsupported. Use a
-setup meeting the [USB host DMA requirements](../fm1/README.md#usb-drive-host).
+setup meeting the [USB host DMA requirements](https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/fm1/README.md#usb-drive-host).
 Both USB examples use the same USB0 port as USB MIDI and the downloader.
 
 ## USB writes
@@ -29,14 +38,14 @@ and reconnect on failure. Never replay the write automatically.
 To finish a file, call `Volume::flush_file` to update the directory entry,
 then `Volume::sync` for filesystem metadata. Retrieve the drive with
 `Volume::into_device` and await `WritableDrive::flush` to send SYNCHRONIZE
-CACHE(10). The [USB check](../tools/usb-check/README.md#scratch-drive-test)
+CACHE(10). The [USB check](https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/usb-check/README.md#scratch-drive-test)
 requires the stick to accept this command before making any edits. FAT32
 updates span multiple sectors and power loss can damage the filesystem.
 
 ## USB browser
 
 Build the app-only image from the workspace root with the
-[pi32v2 toolchain](../fm1/README.md#build-and-flash).
+[pi32v2 toolchain](https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/fm1/README.md#build-and-flash).
 
 ```sh
 ./fm1/scripts/build-example.sh usb-browser
@@ -76,7 +85,7 @@ Tap PLAY to rescan after a fast swap.
 
 ## Read a file
 
-The default `usb` feature uses the [BSP's USB host](../fm1/README.md#usb-drive-host).
+The default `usb` feature uses the [BSP's USB host](https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/fm1/README.md#usb-drive-host).
 With `default-features = false`, any asynchronous `BlockDevice` can supply
 the sectors without linking the BSP or Embassy.
 
