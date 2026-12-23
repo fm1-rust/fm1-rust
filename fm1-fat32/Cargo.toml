@@ -1,7 +1,7 @@
 [package]
 name = "fm1-fat32"
 description = "Async FAT32 volumes on the M-VAVE FM-1"
-version = "0.1.0-pre"
+version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT"
@@ -38,7 +38,7 @@ embassy-time-driver = { version = "0.2.3", features = ["tick-hz-24_000_000"] }
 embassy-time-queue-utils = "0.3.2"
 fm1 = { workspace = true, features = ["embedded-graphics"] }
 fm1-controls.workspace = true
-fm1-rticx = { version = "0.3.0-pre", path = "../fm1-rticx" }
+fm1-rticx = { version = "0.3.0", path = "../fm1-rticx" }
 static_cell = "2.1.1"
 
 [[example]]
@@ -54,6 +54,9 @@ test = true
 name = "usb-diagnostic"
 required-features = ["usb"]
 test = true
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true

@@ -33,7 +33,7 @@ on screen, press **FX** to halve the output level and watch the trace shrink.
 | [`fm1-bluetooth`](fm1-bluetooth/) | BLE MIDI central and peripheral roles, with an optional TrouBLE host | [![crates.io][fm1-bluetooth-version]][fm1-bluetooth-crate] | [![docs.rs][fm1-bluetooth-docs-badge]][fm1-bluetooth-docs] | [![Build status][fm1-bluetooth-build]][fm1-bluetooth-ci] |
 | [`fm1-cli`](fm1-cli/) | The `fm1` command for firmware packaging, USB logs and timing reports | [![crates.io][fm1-cli-version]][fm1-cli-crate] | [![CLI guide on docs.rs][fm1-cli-docs-badge]][fm1-cli-docs] | [![Build status][fm1-cli-build]][fm1-cli-ci] |
 | [`fm1-controls`](fm1-controls/) | Front-panel input and async scan delivery | [![crates.io][fm1-controls-version]][fm1-controls-crate] | [![docs.rs][fm1-controls-docs-badge]][fm1-controls-docs] | [![Build status][fm1-controls-build]][fm1-controls-ci] |
-| [`fm1-fat32`](fm1-fat32/) | Async FAT32 reads from USB and microSD, with optional USB writes | Unreleased | [Guide](fm1-fat32/README.md) | [CI](.github/workflows/fm1-fat32.yml) |
+| [`fm1-fat32`](fm1-fat32/) | Async FAT32 reads from USB and microSD, with optional USB writes | [![crates.io][fm1-fat32-version]][fm1-fat32-crate] | [![docs.rs][fm1-fat32-docs-badge]][fm1-fat32-docs] | [![Build status][fm1-fat32-build]][fm1-fat32-ci] |
 | [`fm1-graphics`](fm1-graphics/) | Text grids and waveform plots over the BSP display | [![crates.io][fm1-graphics-version]][fm1-graphics-crate] | [![docs.rs][fm1-graphics-docs-badge]][fm1-graphics-docs] | [![Build status][fm1-graphics-build]][fm1-graphics-ci] |
 | [`fm1-rticx`](fm1-rticx/) | RTICX tasks and clocks for the FM-1 | [![crates.io][fm1-rticx-version]][fm1-rticx-crate] | [![docs.rs][fm1-rticx-docs-badge]][fm1-rticx-docs] | [![Build status][fm1-rticx-build]][fm1-rticx-ci] |
 | [`fm1-usb`](fm1-usb/) | Computer-side USB discovery, bidirectional MIDI, and log snapshots | [![crates.io][fm1-usb-version]][fm1-usb-crate] | [![docs.rs][fm1-usb-docs-badge]][fm1-usb-docs] | [![Build status][fm1-usb-build]][fm1-usb-ci] |
@@ -132,6 +132,12 @@ for the upstream sources and credits.
 [fm1-controls-docs]: https://docs.rs/fm1-controls/
 [fm1-controls-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-controls.yml/badge.svg?branch=main&event=push
 [fm1-controls-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-controls.yml
+[fm1-fat32-version]: https://img.shields.io/crates/v/fm1-fat32?logo=rust
+[fm1-fat32-crate]: https://crates.io/crates/fm1-fat32
+[fm1-fat32-docs-badge]: https://docs.rs/fm1-fat32/badge.svg
+[fm1-fat32-docs]: https://docs.rs/fm1-fat32/
+[fm1-fat32-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-fat32.yml/badge.svg?branch=main&event=push
+[fm1-fat32-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-fat32.yml
 [fm1-graphics-version]: https://img.shields.io/crates/v/fm1-graphics?logo=rust
 [fm1-graphics-crate]: https://crates.io/crates/fm1-graphics
 [fm1-graphics-docs-badge]: https://docs.rs/fm1-graphics/badge.svg

@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-fat32"
-version = "0.1.0-pre"
+version = "0.3.0"
 dependencies = [
  "embassy-time",
  "embassy-usb",

@@ -6,6 +6,7 @@ on:
       - 'fm1/v*'
       - 'fm1-assets/v*'
       - 'fm1-audio/v*'
+      - 'fm1-bluetooth/v*'
       - 'fm1-cli/v*'
       - 'fm1-controls/v*'
       - 'fm1-graphics/v*'
@@ -69,7 +70,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/pi32v2-firmware.yml
     with:
-      package: ${{ needs.verify.outputs.package == 'fm1' && 'fm1' || 'fm1-rticx' }}
+      package: ${{ contains(fromJSON('["fm1","fm1-bluetooth"]'), needs.verify.outputs.package) && needs.verify.outputs.package || 'fm1-rticx' }}
       archive: ${{ needs.verify.outputs.package }}
 
   publish:
