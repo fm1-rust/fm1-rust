@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.0 (2026-12-23)
+
+### Added
+
+- Use `fm1 package --high-assets` to include the high flash bank as a
+  separate `res.bin` resource. This requires an M-Flasher build with
+  [resource support](https://github.com/jvitkauskas/m-flasher/pull/90)
+  and can replace stock sounds. By default the bank stays untouched.
+- Verify the resource when running `fm1 unpack` on a package that includes
+  one. The command still extracts only the application.
+
+### Fixed
+
+- Accept USB DMA window captures from the lower 256 KiB of SRAM when
+  replaying diagnostics from firmware using the expanded SRAM layout.
+
 ## 0.2.3 (2026-12-01)
 
 ### Added
