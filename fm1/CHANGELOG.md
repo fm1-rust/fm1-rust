@@ -5,10 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.0 (2026-12-22)
 
 ### Added
 
+- Enable `bluetooth` for the WL82 BLE radio, including calibration,
+  scanning, advertising, and connections. The separate `fm1-bluetooth`
+  crate provides the protocol stack and BLE MIDI.
+- Enable `usb-embassy` for Embassy USB device support on CPU0. The
+  `usb-check` tool switches between MIDI with stereo capture and logs,
+  a CDC-ACM serial console, and a read-only FAT16 export. A recording
+  session can borrow its own `CaptureBuffer` and reuse it after shutdown.
+- Enable `usb-host` for a powered USB storage device. The separate
+  `fm1-fat32` crate defaults to read-only access. Its experimental
+  `usb-write` feature enables `usb-host-write` for explicitly authorized
+  sector runs and cache flushes. The USB diagnostic can record a stereo WAV
+  to a marked scratch drive and verify it after a power cycle.
 - Add `Board::take_cache_ram` to use up to 28 KiB of the data cache as
   ordinary memory on CPU0 while CPU1 is held. The words are tested and
   zeroed. If restoring the original masks fails after a fault, the
@@ -16,9 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report the successful P33 supply setup attempt or the final bridge
   error in `Board::supply_setup`. Board startup still returns after three
   failed attempts.
-- Share SPI1 with a microSD card on the m-card adapter. The `m-card`
-  feature adds `display::sd::SdSpi`, an asynchronous `SpiDevice` that borrows
-  the display for one transaction at a time, and reads the card's blocks.
+- Add experimental, read-only support for the m-card adapter. The
+  opt-in `m-card` feature changes LCD startup and adds `display::sd::SdSpi`,
+  an asynchronous `SpiDevice` that shares SPI1 with the display for one
+  transaction at a time. This port still needs testing on the adapter.
 - Allow `Cpu0` to transfer the Bluetooth foreground handle from startup
   to an interrupt task while the radio handlers remain bound to CPU0.
 - Expose `time::ns_to_cycles` so blocking and async drivers can share
@@ -94,6 +107,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Return `StartError::SupplySetup` before radio calibration if P33
+  setup failed. Reject truncated connection requests and stale
+  advertising completions, and deliver event 65535 on counter wrap.
+- Reject direct references from the SRAM flash driver back into flash
+  at link time, including compiler-generated calls in size-optimized builds.
+- Hold the I2S data line low while starting audio DMA so PC6 agrees
+  with the initial silent buffers.
 - Keep CPU1 flash parking off the stack. A bad SRAM read when restoring
   `r4` could change a pointer used by the worker after it resumed.
 - Sample time before starting or restarting UART1 RX DMA so preemption

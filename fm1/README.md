@@ -804,6 +804,11 @@ strip before using the buffer again.
 
 ## microSD card
 
+**Experimental.** Enabling `m-card` changes display startup even if the
+application never opens a card. Cargo combines features across dependencies.
+Keep it off in ordinary builds. This port still needs cold starts and
+repeated warm resets with a card inserted in the adapter.
+
 The FM-1 has no card slot. The [m-card][m-card] adapter adds one between the
 LCD cable and the main board, with no soldering. The card shares SPI1 with the
 panel and is selected whenever the panel is not.
@@ -822,8 +827,11 @@ SPI mode before sending panel commands. It skips the reset if the card stays
 busy programming a previous write. The `mipidsi` display owns SPI1 and cannot
 share it with a card.
 
-The card drives PC8 while the panel uses it for D/C. The driver keeps PC8
-as an input until eight clocks after deselection have completed. The operation
+The card drives PC8 while the panel uses it for D/C. At startup the board
+drives PC8 low with the card selected during the 100 ms startup delay.
+Whether the card also drives the line on a warm reset needs measurement.
+During a card transaction, the driver keeps PC8 as an input until eight
+clocks after deselection have completed. The operation
 reports a timeout if that last byte stalls. A stalled SPI transfer or a
 forgotten active card session reserves the bus and DMA strip until reset.
 Dropping a transaction normally waits for DMA before returning the bus.
@@ -1192,13 +1200,13 @@ overstate free space. Keep the hardware stack monitor enabled.
 
 ## Use from another crate
 
-Add `fm1 = "0.2.6"` under `[dependencies]` in your application's
+Add `fm1 = "0.3.0"` under `[dependencies]` in your application's
 `Cargo.toml`, or create a new binary crate with the [published BSP][crate].
 
 ```sh
 cargo new --bin my-app
 cd my-app
-cargo add fm1@0.2.6
+cargo add fm1@0.3.0
 ```
 
 Keep the target specification in the application root so Cargo can load it
@@ -1206,7 +1214,7 @@ before building dependencies. The [blink example][blink-example] shows how
 to use `fm1::entry!` and supply a panic handler in `src/main.rs`.
 
 ```sh
-release=https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1/v0.2.6/fm1
+release=https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1/v0.3.0/fm1
 curl -fsSLo pi32v2-none.json "$release/targets/pi32v2-none.json"
 # For a new project, replace Cargo's generated main.rs with the blink example.
 curl -fsSLo src/main.rs "$release/examples/blink.rs"
@@ -1221,7 +1229,7 @@ startup code and linker script.
 (
   unset RUSTC RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
   cargo install --locked --git https://github.com/fm1-rust/fm1-rust \
-    --tag fm1/v0.2.6 --no-default-features fm1-cli
+    --tag fm1/v0.3.0 --no-default-features fm1-cli
 )
 export RUSTC_BOOTSTRAP=1
 export CARGO_TARGET_PI32V2_NONE_LINKER="$PI32V2_BIN/ld.lld"
@@ -1393,7 +1401,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [ble-cal]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/fm1_rf_cal.h
 [blink-origin]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink-rust
 [c-blink]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink
-[blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.2.6/fm1/examples/blink.rs
+[blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.0/fm1/examples/blink.rs
 [rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-3
 [llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
 [audio-clock]: https://github.com/fm1-rust/fm1-rust/blob/main/docs/audio-clock/README.md
