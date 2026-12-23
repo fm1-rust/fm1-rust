@@ -119,6 +119,10 @@ long PLAY gesture even during USB waits. The example linker script reserves
 
 ## microSD card
 
+**Experimental and read-only.** This port still needs testing on an adapter.
+Enabling `m-card` also changes LCD initialization, even if the application
+never opens the card.
+
 The `m-card` feature reads a card on the [m-card][m-card] adapter, which plugs in
 between the LCD cable and the main board. It needs no external power and leaves
 USB0 free. Use `--no-default-features --features m-card` for the card
