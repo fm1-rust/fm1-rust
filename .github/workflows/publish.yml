@@ -11,6 +11,7 @@ on:
       - 'fm1-graphics/v*'
       - 'fm1-rticx/v*'
       - 'fm1-usb/v*'
+      - 'pi32v2-copex/v*'
       - 'rticx-pi32v2-macro/v*'
       - 'rticx-pi32v2/v*'
       - 'wl82-hal/v*'

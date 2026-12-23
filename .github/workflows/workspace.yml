@@ -140,7 +140,7 @@ jobs:
       # once its first release provides a baseline on crates.io.
       - run: >-
           cargo semver-checks --workspace --exclude fm1-cli --exclude fm1-bluetooth
-          --exclude fm1-fat32 --all-features
+          --exclude fm1-fat32 --exclude pi32v2-copex --all-features
 
   typos:
     runs-on: ubuntu-latest
