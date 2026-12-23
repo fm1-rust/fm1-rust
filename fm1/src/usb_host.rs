@@ -1,4 +1,4 @@
-//! Read-only USB mass storage on the FM-1's USB0 port.
+//! USB mass storage on the FM-1's USB0 port. The default profile is read-only.
 //!
 //! A [`StorageHost`] claims the same [`UsbPort`] used for USB MIDI. Attach
 //! one full-speed stick through a powered OTG adapter. The FM-1 cannot
@@ -99,9 +99,10 @@ pub struct Diagnostics {
     pub recoveries: u32,
     /// Last command phase, or `IDLE` after success.
     pub phase: &'static str,
-    /// Data bytes copied and released in the latest command attempt.
-    /// Excludes both command and status wrappers. A failed read's buffer
-    /// must still be discarded even when this equals the requested length.
+    /// Data bytes copied and retired in the latest command attempt.
+    /// Excludes command and status wrappers. Always discard a failed
+    /// read. Even a full count cannot establish that a write reached
+    /// the medium. Check status and flush the device cache.
     pub data_bytes: u32,
     /// Optional observation of a pending bulk IN request beyond 500 ms.
     pub bulk_in_probe: Option<BulkInProbe>,
@@ -119,7 +120,7 @@ impl Default for Diagnostics {
     }
 }
 
-/// Exclusive use of USB0 for reading storage on CPU0.
+/// Exclusive use of USB0 for storage on CPU0.
 #[derive(Debug)]
 pub struct StorageHost(UsbPort);
 

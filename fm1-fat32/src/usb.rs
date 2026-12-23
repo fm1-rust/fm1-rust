@@ -1,4 +1,4 @@
-//! Read-only access to a directly attached full-speed stick via Embassy.
+//! Access to a directly attached full-speed stick via Embassy.
 //!
 //! Connect one externally powered stick to the FM-1 and start the
 //! Embassy time driver before polling [`enumerate`]. Use a fresh [`Port`]
@@ -7,6 +7,9 @@
 //!
 //! Pass the drive directly to [`crate::Volume::mount`]. Discard the
 //! volume, its cursors, and the connection on removal or failed I/O.
+//! With `usb-write`, explicitly consume the drive with `into_writable` to
+//! enable writes. Flush the file, sync the volume, then
+//! flush the device cache before removal. Never retry an ambiguous write.
 //!
 //! ```no_run
 //! use fm1::usb_host::{Error as UsbError, Port};
@@ -263,6 +266,97 @@ impl Drive<'_, '_, '_> {
     }
 }
 
+#[cfg(feature = "usb-write")]
+impl<'a, 'd, 'h> Drive<'a, 'd, 'h> {
+    /// Take exclusive write access to this drive. Only use this with media
+    /// intended for modification. Writes can change the filesystem metadata.
+    #[must_use]
+    pub fn into_writable(self) -> WritableDrive<'a, 'd, 'h> {
+        WritableDrive(self)
+    }
+}
+
+/// An explicitly writable LUN. A failed or cancelled transfer leaves the
+/// handle unusable. Reconnect and inspect the medium before further writes.
+#[cfg(feature = "usb-write")]
+#[derive(Debug)]
+pub struct WritableDrive<'a, 'd, 'h>(Drive<'a, 'd, 'h>);
+
+#[cfg(feature = "usb-write")]
+impl BlockDevice for WritableDrive<'_, '_, '_> {
+    type Error = Error;
+
+    async fn read_block(&mut self, lba: u32, dst: &mut [u8; BLOCK_SIZE]) -> Result<(), Error> {
+        self.0.read_block(lba, dst).await
+    }
+
+    async fn num_blocks(&mut self) -> Result<u32, Error> {
+        self.0.num_blocks().await
+    }
+}
+
+#[cfg(feature = "usb-write")]
+impl crate::BlockWrite for WritableDrive<'_, '_, '_> {
+    async fn write_block(&mut self, lba: u32, src: &[u8; BLOCK_SIZE]) -> Result<(), Error> {
+        self.write(lba, core::slice::from_ref(src)).await
+    }
+}
+
+#[cfg(feature = "usb-write")]
+impl WritableDrive<'_, '_, '_> {
+    /// Write a contiguous run with one WRITE(10). The controller still
+    /// copies and retires one 64-byte packet at a time.
+    ///
+    /// # Errors
+    /// Reject empty, out-of-range, or longer than 65,535-sector runs
+    /// before issuing a command. Discard the mount on transfer failure
+    /// or cancellation. The drive may have written some or all sectors.
+    pub async fn write(&mut self, lba: u32, src: &[[u8; BLOCK_SIZE]]) -> Result<(), Error> {
+        let drive = &mut self.0;
+        if !drive.ready {
+            return Err(Error::NotReady);
+        }
+        let blocks = write_count(drive.blocks, lba, src.len())?;
+        // Leave the handle poisoned across every suspension point. The
+        // drive might have committed a write whose reply never arrived.
+        drive.ready = false;
+        drive.port.permit_write(lba, blocks);
+        drive
+            .lun
+            .write_blocks(u64::from(lba), src.as_flattened())
+            .await
+            .map_err(|error| msc_error(drive.port, error))?;
+        // Embassy checks CSW status, tag, and residue. Independently reject
+        // a short or stalled OUT even if the device claims success.
+        if drive.port.diagnostics().data_bytes != u32::from(blocks.get()) * 512 {
+            return Err(Error::Protocol);
+        }
+        drive.ready = true;
+        Ok(())
+    }
+
+    /// Wait for SYNCHRONIZE CACHE(10) to complete on LUN 0.
+    ///
+    /// # Errors
+    /// Propagates an unsupported command, transfer failure, or disconnect.
+    /// Treat a missing acknowledgement as an uncertain write.
+    pub async fn flush(&mut self) -> Result<(), Error> {
+        let drive = &mut self.0;
+        if !drive.ready {
+            return Err(Error::NotReady);
+        }
+        drive.ready = false;
+        drive.port.permit_cache_flush();
+        drive
+            .lun
+            .flush()
+            .await
+            .map_err(|error| msc_error(drive.port, error))?;
+        drive.ready = true;
+        Ok(())
+    }
+}
+
 impl BlockDevice for Drive<'_, '_, '_> {
     type Error = Error;
 
@@ -281,8 +375,15 @@ impl BlockDevice for Drive<'_, '_, '_> {
     }
 }
 
+#[cfg(feature = "usb-write")]
+fn write_count(blocks: u32, lba: u32, len: usize) -> Result<core::num::NonZeroU16, Error> {
+    check_range(blocks, lba, len)?;
+    let n = u16::try_from(len).map_err(|_| Error::OutOfBounds)?;
+    core::num::NonZeroU16::new(n).ok_or(Error::OutOfBounds)
+}
+
 fn check_range(blocks: u32, lba: u32, len: usize) -> Result<(), Error> {
-    // Validate the entire run before issuing the first READ(10). The
+    // Validate the entire run before issuing the first command. The
     // exclusive end may equal capacity, including an empty read at EOF.
     let count = u32::try_from(len).map_err(|_| Error::OutOfBounds)?;
     match lba.checked_add(count) {
@@ -316,6 +417,26 @@ fn msc_error(port: &Port<'_>, error: MscError) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "usb-write")]
+    fn one_write_must_fit_both_the_capacity_and_one_command() {
+        assert_eq!(
+            write_count(20, 4, 16).map(core::num::NonZeroU16::get),
+            Ok(16)
+        );
+        assert_eq!(write_count(20, 5, 16), Err(Error::OutOfBounds));
+        assert_eq!(write_count(20, 0, 0), Err(Error::OutOfBounds));
+        assert_eq!(
+            write_count(65536, 0, 65535).map(core::num::NonZeroU16::get),
+            Ok(65535)
+        );
+        assert_eq!(write_count(65536, 0, 65536), Err(Error::OutOfBounds));
+        assert_eq!(
+            write_count(u32::MAX, u32::MAX - 1, 2),
+            Err(Error::OutOfBounds)
+        );
+    }
 
     #[test]
     fn reject_out_of_range_requests_before_reading_any_chunks() {

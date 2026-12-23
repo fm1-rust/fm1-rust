@@ -22,6 +22,10 @@ for example in "$package"/examples/*.rs; do
     ./fm1/scripts/build-example.sh "$(basename "$example" .rs)"
 done
 
+if [[ $package == fm1-fat32 ]]; then
+    FM1_OUT="${FM1_OUT:-$PWD/target/firmware}" ./tools/usb-check/build.sh
+fi
+
 if [[ $package == fm1 ]]; then
     ./fm1/scripts/host-tool.sh checks cpu1-hold "${FM1_OUT:-target/firmware}/cpu1-probe.elf"
     ./fm1/scripts/host-tool.sh checks cpu1-stack "${FM1_OUT:-target/firmware}/stack-test.elf"

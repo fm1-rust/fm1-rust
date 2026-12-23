@@ -5,6 +5,7 @@ on:
     paths: &fm1-fat32-paths
       - 'fm1/**'
       - 'fm1-fat32/**'
+      - 'tools/usb-check/**'
       - 'fm1-controls/**'
       - 'fm1-rticx/**'
       - 'fm1-cli/**'
@@ -42,12 +43,16 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
       - run: cargo +stable test -p fm1 --lib --features usb-host --locked -- usb_host
+      - run: cargo +stable test -p fm1 --lib --features usb-host-write --locked -- usb_host
       - run: cargo +stable test -p fm1 --lib --features m-card --locked -- sd_card
       - run: cargo +stable test -p fm1-fat32 --no-default-features --locked
       - run: cargo +stable test -p fm1-fat32 --no-default-features --features m-card --locked
       - run: cargo +stable test -p fm1-fat32 --all-features --locked
+      - run: cargo +stable fmt --manifest-path tools/usb-check/Cargo.toml -- --check
+      - run: cargo +stable test --manifest-path tools/usb-check/Cargo.toml --locked
+      - run: cargo +stable clippy --manifest-path tools/usb-check/Cargo.toml --all-targets --locked -- -Dwarnings
 
   firmware:
     uses: ./.github/workflows/pi32v2-firmware.yml

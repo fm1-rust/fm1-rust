@@ -429,11 +429,22 @@ impl Controller {
         Ok(length.wrapping_sub(left.len()))
     }
 
-    pub(super) async fn bulk_out(&mut self, data: &[u8]) -> Result<(), Error> {
+    pub(super) async fn bulk_out(&mut self, data: &[u8], completed: &mut u32) -> Result<(), Error> {
         self.select(self.address, 1)?;
-        for chunk in data.chunks(MAX_PACKET) {
-            transmit(false, chunk)?;
-            self.packet(Packet::BulkOut).await?;
+        // Even if every packet completes on its first poll, give the DAC
+        // a turn between sectors. Keep the controller until the run ends.
+        for (i, sector) in data.chunks(512).enumerate() {
+            if i != 0 {
+                yield_once().await;
+            }
+            for chunk in sector.chunks(MAX_PACKET) {
+                transmit(false, chunk)?;
+                self.packet(Packet::BulkOut).await?;
+                // A timeout can leave the last packet's fate unknown.
+                // Count only packets the controller actually retired.
+                let bytes = u32::try_from(chunk.len()).map_err(|_| Error::Protocol)?;
+                *completed = completed.saturating_add(bytes);
+            }
         }
         Ok(())
     }
@@ -442,6 +453,46 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "usb-embassy", feature = "usb-host-write"))]
+    #[test]
+    fn timed_out_write_reports_only_the_retired_prefix() {
+        use crate::{test_board::usb_device, usb::tests::USB};
+        use core::{pin::pin, task::Poll};
+        use embassy_futures::poll_once;
+
+        let _usb = USB.lock().expect("exclusive test port");
+        usb_device::start();
+        write(CON0, 1 << 16); // The stick remains attached.
+        let mut io = Controller {
+            address: 1,
+            packet_retries: 0,
+            packet_ticks: Timers::CRYSTAL_HZ / 2,
+            bulk_in_probe: None,
+            busy: false,
+        };
+        let mut completed = 0;
+        {
+            let mut send = pin!(io.bulk_out(&[0; 512], &mut completed));
+            assert!(poll_once(send.as_mut()).is_pending());
+            usb_device::set(1, TXCSR, 0); // Retire packet one.
+            // Leave packet two pending. Each TIMER4 read advances the
+            // simulated clock by 1 ms. Bound the wait independently.
+            let result = (0..600).find_map(|_| match poll_once(send.as_mut()) {
+                Poll::Pending => None,
+                Poll::Ready(result) => Some(result),
+            });
+            assert_eq!(
+                result,
+                Some(Err(Error::PacketTimeout {
+                    packet: "BULK OUT",
+                    status: 1
+                }))
+            );
+        }
+        assert_eq!(completed, 64);
+        assert!(io.busy);
+    }
 
     #[test]
     fn register_deadlines_preserve_operation_and_offset() {

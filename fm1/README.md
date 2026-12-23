@@ -246,14 +246,20 @@ Select **FM-1 Stereo Test** as a recording input. Press PLAY for download mode.
 
 ### Embassy USB devices
 
-Connect the black FM-1 to a computer with a USB data cable. Build one
-image at a time with `./fm1/scripts/build-example.sh NAME`. These bench
-images share the development USB ID. Disconnect between images.
+Connect the black FM-1 to a computer with a USB data cable. The
+[`usb-check` menu](https://github.com/fm1-rust/fm1-rust/tree/main/tools/usb-check)
+runs all three examples in one image and exports their counters. Tap
+HOME to change modes. Eject the disk before leaving it.
+
+For a single example, use `./fm1/scripts/build-example.sh NAME`.
+These bench images share the development USB ID. Disconnect between images.
 
 - `usb-instrument` sends the 27 piano keys on MIDI channel 1 and exposes
-  **FM-1 USB Instrument** as a stereo recording input. Start at low volume.
+  **FM-1 USB Instrument** as a stereo recording input. Start with MASTER
+  down. It controls the local monitor and leaves the USB level unchanged.
   Record at 44.1 kHz while playing chords. The left 441 Hz and right
   882 Hz tones stay fixed. A green PLAY lamp indicates configuration.
+  Incoming channel 1 notes light the matching keys without MIDI echo.
   Run `fm1 log` to read recent key counts. Press PLAY to exit.
 - `usb-serial` prints key, encoder, and MASTER events. On macOS find the
   port with `ls /dev/cu.usbmodem*` and run `screen /dev/cu.usbmodem1234 115200`
@@ -294,6 +300,14 @@ traits. [`fm1-fat32`](../fm1-fat32/README.md) uses `embassy-usb` 0.7 for
 enumeration and SCSI commands over Bulk-Only Transport. It opens logical
 unit zero on a drive with 512-byte blocks. Enumeration uses a 320-byte
 configuration descriptor buffer.
+
+The default port accepts only read commands. The experimental
+`usb-host-write` feature lets a caller authorize one WRITE(10) with a
+specific starting sector and count or one SYNCHRONIZE CACHE(10). The
+port checks the sector range, command byte count, and data length.
+The FAT32 adapter handles
+these commands through its [opt-in USB writer](../fm1-fat32/README.md#usb-writes).
+Use expendable media for hardware qualification.
 
 Read the safety contract on `UsbPort::into_storage_host` before enabling
 the host. A 64-byte USB packet limit alone cannot establish DMA bounds.

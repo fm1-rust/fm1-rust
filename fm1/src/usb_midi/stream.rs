@@ -9,7 +9,8 @@
 
 #![forbid(unsafe_code)]
 
-use super::capture::{CaptureBuffer, CaptureWriter, MAX_BYTES, Stream};
+pub use super::capture::Writer;
+use super::capture::{CaptureBuffer, MAX_BYTES, Stream};
 use core::fmt;
 use embassy_usb::{
     Builder, EndpointOptions,
@@ -27,15 +28,18 @@ const CS_ENDPOINT: u8 = 0x25;
 /// Add a fixed-rate UAC1 function and split its FIFO between the renderer
 /// and the USB task. Pass the writer to the renderer and poll [`Source::run`]
 /// alongside the USB device. This uses two interfaces and EP4 IN.
+/// Once both halves are gone you can lend the same FIFO to a new
+/// device. Only private CPU storage is borrowed. USB DMA always uses
+/// the controller's permanent endpoint area.
 ///
 /// # Panics
 ///
 /// If the builder lacks descriptor space, interfaces, or the required
 /// 184-byte, full-speed isochronous IN endpoint.
-pub fn source<'d, D: Driver<'d>>(
+pub fn source<'d, 'a, D: Driver<'d>>(
     builder: &mut Builder<'d, D>,
-    buffer: &'static mut CaptureBuffer,
-) -> (CaptureWriter, Source<D::EndpointIn>) {
+    buffer: &'a mut CaptureBuffer,
+) -> (Writer<'a>, Source<'a, D::EndpointIn>) {
     let mut function = builder.function(AUDIO, CONTROL, 0);
     let mut control = function.interface();
 
@@ -81,12 +85,12 @@ pub fn source<'d, D: Driver<'d>>(
 }
 
 /// Consumer of a [`CaptureBuffer`] attached to an isochronous IN endpoint.
-pub struct Source<E: EndpointIn> {
+pub struct Source<'a, E: EndpointIn> {
     endpoint: E,
-    stream: Stream,
+    stream: Stream<'a>,
 }
 
-impl<E: EndpointIn> fmt::Debug for Source<E> {
+impl<E: EndpointIn> fmt::Debug for Source<'_, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Source")
             .field("endpoint", &self.endpoint.info())
@@ -96,15 +100,15 @@ impl<E: EndpointIn> fmt::Debug for Source<E> {
 
 // Closing the FIFO also invalidates a concurrent producer's pending write.
 // Do this on cancellation as well as on a host-initiated close or reset.
-struct Recording<'a>(&'a mut Stream);
+struct Recording<'r, 'a>(&'r mut Stream<'a>);
 
-impl Drop for Recording<'_> {
+impl Drop for Recording<'_, '_> {
     fn drop(&mut self) {
         self.0.select(false);
     }
 }
 
-impl<E: EndpointIn> Source<E> {
+impl<E: EndpointIn> Source<'_, E> {
     /// Send audio until the host closes the stream, then wait for it to
     /// reopen. Dropping this future closes the FIFO. Each new recording
     /// starts with silence until the renderer supplies fresh samples.
@@ -251,6 +255,34 @@ mod tests {
                 }
             })
             .await
+        }
+    }
+
+    #[test]
+    fn rebuilding_the_device_cannot_replay_the_previous_recording() {
+        let mut fifo = CaptureBuffer::new();
+        let host = Host::default();
+        host.enabled.set(true);
+        let frames = [[0x123400, -256]; 384];
+        {
+            // Model a forgotten recording future by leaving the FIFO
+            // selected without running the cancellation guard.
+            let (mut writer, mut stream) = fifo.split();
+            stream.select(true);
+            assert_eq!(writer.write_q23(&frames), frames.len());
+        }
+        for _ in 0..2 {
+            let (mut writer, stream) = fifo.split();
+            assert_eq!(writer.write_q23(&frames), 0);
+            let mut source = Source {
+                endpoint: &host,
+                stream,
+            };
+            let mut run = pin!(source.run());
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(run.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(host.packet.take(), [0; 176]);
+            assert_eq!(writer.write_q23(&frames), frames.len());
         }
     }
 

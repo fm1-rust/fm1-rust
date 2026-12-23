@@ -7,7 +7,8 @@
 //! forgotten transfer cannot lend the same buffers to another pipe.
 //!
 //! This adapter supports control EP0 and one 64-byte bulk endpoint in each
-//! direction. It accepts only the commands needed to probe and read LUN 0.
+//! direction. Probing and reading LUN 0 need no special setup. With
+//! `usb-host-write`, writes require explicit per-command permission.
 //! The default bulk packet deadline is 500 ms. The optional diagnostic
 //! probe can observe the same pending IN request for up to two seconds.
 
@@ -52,6 +53,8 @@ pub struct Port<'h> {
     trace: Cell<Diagnostics>,
     error: Cell<Option<Error>>,
     opcode: Cell<Option<u8>>,
+    #[cfg(feature = "usb-host-write")]
+    outgoing: Cell<Outgoing>,
 }
 
 impl StorageHost {
@@ -66,6 +69,8 @@ impl StorageHost {
             trace: Cell::default(),
             error: Cell::new(None),
             opcode: Cell::new(None),
+            #[cfg(feature = "usb-host-write")]
+            outgoing: Cell::new(Outgoing::ReadOnly),
         }
     }
 }
@@ -82,6 +87,21 @@ impl Drop for Port<'_> {
 }
 
 impl Port<'_> {
+    /// Permit one WRITE(10) for this exact run of 512-byte LUN 0 sectors.
+    /// Issue the command immediately. Discard the port on cancellation,
+    /// failure, or a media change. Check the run against device capacity
+    /// first. Writing the wrong sectors can destroy data.
+    #[cfg(feature = "usb-host-write")]
+    pub fn permit_write(&self, lba: u32, blocks: core::num::NonZeroU16) {
+        self.outgoing.set(Outgoing::Write { lba, blocks });
+    }
+
+    /// Permit one whole-LUN SYNCHRONIZE CACHE(10), with IMMED clear.
+    #[cfg(feature = "usb-host-write")]
+    pub fn permit_cache_flush(&self) {
+        self.outgoing.set(Outgoing::Flush);
+    }
+
     /// Observe bulk IN packets that are still pending after 500 ms.
     /// Allow two seconds total for such packets without resubmitting them.
     /// Call before enumeration. Control and OUT deadlines are unchanged.
@@ -141,6 +161,8 @@ impl Port<'_> {
         );
         self.slots.set(0);
         self.opcode.set(None);
+        #[cfg(feature = "usb-host-write")]
+        self.outgoing.set(Outgoing::ReadOnly);
         io.bulk_in_probe = self.trace.get().bulk_in_probe;
         io.reset().await?;
         self.error.set(None);
@@ -327,6 +349,8 @@ impl Pipe<'_, '_> {
 
     async fn control(&self, setup: &[u8; 8], buf: &mut [u8]) -> Result<usize, PipeError> {
         let mut io = self.take(Slot::Control)?;
+        #[cfg(feature = "usb-host-write")]
+        self.port.outgoing.set(Outgoing::ReadOnly);
         let mut trace = self.port.trace.get();
         if setup[..2] == [0x21, 0xff] {
             if self.port.opcode.get().is_some() {
@@ -378,6 +402,48 @@ impl Pipe<'_, '_> {
 
 const REQUEST_SENSE: u8 = 0x03;
 
+// A data stage is valid only after its own wrapper completed.
+// Check the entire command apart from the tag, which Embassy tracks.
+#[cfg(feature = "usb-host-write")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Outgoing {
+    ReadOnly,
+    Write {
+        lba: u32,
+        blocks: core::num::NonZeroU16,
+    },
+    Data(core::num::NonZeroU16),
+    Flush,
+}
+
+#[cfg(feature = "usb-host-write")]
+impl Outgoing {
+    fn accepts(self, buf: &[u8]) -> bool {
+        let (opcode, lba, blocks) = match self {
+            Self::ReadOnly => return read_only(buf),
+            Self::Data(n) => return buf.len() == usize::from(n.get()) * 512,
+            Self::Write { lba, blocks } => {
+                // The exclusive end fits the same u32 as the LUN capacity.
+                if lba.checked_add(u32::from(blocks.get())).is_none() {
+                    return false;
+                }
+                (0x2a, lba, blocks.get())
+            }
+            Self::Flush => (0x35, 0, 0),
+        };
+        // BOT 1.0 section 5.1. The transfer length is little endian.
+        // The SCSI CDB uses big endian for the LBA and sector count.
+        let mut expected = [0; 31];
+        expected[..4].copy_from_slice(b"USBC");
+        expected[8..12].copy_from_slice(&(u32::from(blocks) << 9).to_le_bytes());
+        expected[14] = 10;
+        expected[15] = opcode;
+        expected[17..21].copy_from_slice(&lba.to_be_bytes());
+        expected[22..24].copy_from_slice(&blocks.to_be_bytes());
+        buf.len() == 31 && buf[..4] == expected[..4] && buf[8..] == expected[8..]
+    }
+}
+
 // The only outbound payloads in this read-only profile are 31-byte
 // Bulk-Only Transport command wrappers. Limit the command set even if a
 // caller constructs an Embassy MSC class driver directly from this port.
@@ -418,12 +484,30 @@ impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Pipe<'_, '_> {
     }
 
     async fn request_out(&mut self, buf: &[u8], zlp: bool) -> Result<(), PipeError> {
+        #[cfg(feature = "usb-host-write")]
+        let outgoing = self.port.outgoing.replace(Outgoing::ReadOnly);
+        #[cfg(feature = "usb-host-write")]
+        if zlp || !outgoing.accepts(buf) {
+            return Err(PipeError::BadResponse);
+        }
+        #[cfg(not(feature = "usb-host-write"))]
         if zlp || !read_only(buf) {
             return Err(PipeError::BadResponse);
         }
         let mut trace = self.port.trace.get();
+        #[cfg(feature = "usb-host-write")]
+        if let Outgoing::Data(_) = outgoing {
+            trace.phase = "OUT";
+            let mut io = self.bulk(Slot::Output, trace)?;
+            // bulk_out retires each 64-byte packet before reusing the
+            // permanent TX slot. Preserve the retired prefix on failure.
+            trace.data_bytes = 0;
+            let result = io.bulk_out(buf, &mut trace.data_bytes).await;
+            self.port.trace.set(trace);
+            return self.port.finish(io, result);
+        }
         // Embassy automatically asks for sense data after a failed command.
-        // Keep the byte count from the original read visible on the display.
+        // Keep the byte count from the original command visible to the caller.
         if buf[15] == REQUEST_SENSE {
             trace.phase = "SENSE";
         } else {
@@ -432,11 +516,21 @@ impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Pipe<'_, '_> {
         }
         let mut io = self.bulk(Slot::Output, trace)?;
         self.port.opcode.set(Some(buf[15]));
-        let result = io.bulk_out(buf).await;
+        // The CBW is framing. Only the subsequent payload contributes
+        // to Diagnostics::data_bytes.
+        let result = io.bulk_out(buf, &mut 0).await;
+        #[cfg(feature = "usb-host-write")]
+        if result.is_ok()
+            && let Outgoing::Write { blocks, .. } = outgoing
+        {
+            self.port.outgoing.set(Outgoing::Data(blocks));
+        }
         self.port.finish(io, result)
     }
 
     async fn request_in(&mut self, buf: &mut [u8]) -> Result<usize, PipeError> {
+        #[cfg(feature = "usb-host-write")]
+        self.port.outgoing.set(Outgoing::ReadOnly);
         // In this profile only the status wrapper has a 13-byte payload.
         // Embassy 0.1 checks CSW residue but discards the DATA byte count.
         // Enforce the fixed response length before publishing any sector.
@@ -481,6 +575,75 @@ mod tests {
         task::{Context, Waker},
     };
     use embassy_usb_driver::host::SplitSpeed;
+
+    #[test]
+    #[cfg(feature = "usb-host-write")]
+    fn write_permits_bind_direction_lun_size_and_address() {
+        let mut cbw = [0; 31];
+        cbw[..4].copy_from_slice(b"USBC");
+        cbw[4] = 42;
+        cbw[14] = 10;
+        cbw[15] = 0x35;
+        assert!(Outgoing::Flush.accepts(&cbw));
+        assert!(!Outgoing::ReadOnly.accepts(&cbw));
+        cbw[9] = 2;
+        cbw[15] = 0x2a;
+        cbw[17..21].copy_from_slice(&[1, 2, 3, 4]);
+        cbw[23] = 1;
+        let one = core::num::NonZeroU16::MIN;
+        let permit = Outgoing::Write {
+            lba: 0x0102_0304,
+            blocks: one,
+        };
+        assert!(permit.accepts(&cbw));
+        assert!(!Outgoing::ReadOnly.accepts(&cbw));
+        assert!(!Outgoing::Flush.accepts(&cbw));
+        assert!(!Outgoing::Data(one).accepts(&cbw));
+        for i in (0..4).chain(8..31) {
+            let mut bad = cbw;
+            bad[i] ^= 1;
+            assert!(!permit.accepts(&bad));
+        }
+        assert!(Outgoing::Data(one).accepts(&[0; 512]));
+        assert!(!Outgoing::ReadOnly.accepts(&[0; 512]));
+        assert!(!Outgoing::Data(one).accepts(&[0; 511]));
+        assert!(!Outgoing::Data(one).accepts(&[0; 513]));
+    }
+
+    #[test]
+    #[cfg(feature = "usb-host-write")]
+    fn sector_run_binds_both_lengths_and_cannot_wrap() {
+        let mut cbw = [0; 31];
+        cbw[..4].copy_from_slice(b"USBC");
+        cbw[14] = 10;
+        cbw[15] = 0x2a;
+        for n in [2u16, 16, 257, u16::MAX] {
+            let blocks = core::num::NonZeroU16::new(n).expect("positive count");
+            let lba = u32::MAX - u32::from(n);
+            let permit = Outgoing::Write { lba, blocks };
+            cbw[8..12].copy_from_slice(&(u32::from(n) * 512).to_le_bytes());
+            cbw[17..21].copy_from_slice(&lba.to_be_bytes());
+            cbw[22..24].copy_from_slice(&n.to_be_bytes());
+            assert!(permit.accepts(&cbw));
+            for byte in (8..12).chain(17..21).chain(22..24) {
+                let mut bad = cbw;
+                bad[byte] ^= 1;
+                assert!(!permit.accepts(&bad));
+            }
+            cbw[17..21].copy_from_slice(&u32::MAX.to_be_bytes());
+            assert!(
+                !Outgoing::Write {
+                    lba: u32::MAX,
+                    blocks
+                }
+                .accepts(&cbw)
+            );
+        }
+        let data = Outgoing::Data(core::num::NonZeroU16::new(16).expect("positive count"));
+        assert!(data.accepts(&[0; 8192]));
+        assert!(!data.accepts(&[0; 512]));
+        assert!(!data.accepts(&[0; 8193]));
+    }
 
     #[test]
     fn direct_control_and_bulk_endpoints_only() {

@@ -358,7 +358,7 @@ pub struct MidiDevice {
     wait: Option<(u32, u32)>,
     control: Control,
     #[cfg(feature = "usb-audio-capture")]
-    capture: Option<capture::Stream>,
+    capture: Option<capture::Stream<'static>>,
     interface: Interface,
     address: Option<u8>,
     epoch: u32,

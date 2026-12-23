@@ -1,7 +1,7 @@
 # fm1-fat32
 
 Browse FAT32 directories and stream files on the FM-1. The library is
-read-only, forbids unsafe code, and needs neither an allocator nor the
+read-only by default, forbids unsafe code, and needs neither an allocator nor the
 standard library. [Embassy](https://docs.rs/embassy-usb/0.7.0/embassy_usb/host/) handles
 USB enumeration and mass storage. [sdmmc-async](https://docs.rs/sdmmc-async/)
 provides the block interface, FAT32 implementation, and file cursors. The
@@ -11,6 +11,27 @@ optional `m-card` feature reads a [microSD card](#microsd-card) instead.
 OTG adapter. The FM-1 cannot supply VBUS. Hubs are unsupported. Use a
 setup meeting the [USB host DMA requirements](../fm1/README.md#usb-drive-host).
 Both USB examples use the same USB0 port as USB MIDI and the downloader.
+
+## USB writes
+
+**Experimental.** Use an expendable FAT32 stick. The `usb-write` feature
+enables writes in the existing Embassy and sdmmc-async stack. Opening
+the drive still yields a read-only handle. Call `Drive::into_writable`
+before mounting to get a `WritableDrive` that implements `BlockWrite`.
+The m-card adapter stays read-only.
+
+The `BlockWrite` implementation writes one 512-byte sector at a time.
+`WritableDrive::write` can send up to 65,535 adjacent sectors in one
+WRITE(10). It checks the whole range before issuing the command. A failed
+or cancelled transfer may have changed part or all of it. Discard the mount
+and reconnect on failure. Never replay the write automatically.
+
+To finish a file, call `Volume::flush_file` to update the directory entry,
+then `Volume::sync` for filesystem metadata. Retrieve the drive with
+`Volume::into_device` and await `WritableDrive::flush` to send SYNCHRONIZE
+CACHE(10). The [USB check](../tools/usb-check/README.md#scratch-drive-test)
+requires the stick to accept this command before making any edits. FAT32
+updates span multiple sectors and power loss can damage the filesystem.
 
 ## USB browser
 
