@@ -5,13 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.2 (2026-12-23)
 
 ### Added
 
 - Start a persistent CPU1 worker after board setup with
-  `cpu1::start_with_timers(&board.timers)`. This keeps TIMER4 running
-  across the handshake and refuses a conflicting cache RAM claim.
+  `cpu1::start_with_timers(&board.timers)`. The handshake leaves TIMER4
+  running. If CPU0 has claimed cache RAM, the call returns
+  `BootStatus::CacheRamInUse` and leaves CPU1 held.
+
+### Changed
+
+- Clarify that CPU0 can still stop a worker after `cpu1::ready` returns
+  on CPU1. Wait for `BootStatus::Passed` on CPU0 before publishing work.
+  A hardware hold leaves ownership of the worker's buffers unchanged.
+
+### Fixed
+
+- Wait for CPU0 to accept the CPU1 launch before sending the first
+  command in the `flash-store-cpu1` example.
 
 ## 0.3.1 (2026-12-23)
 
