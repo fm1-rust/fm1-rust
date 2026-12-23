@@ -326,7 +326,7 @@ pub(super) fn configure_capture(active: bool, midi_configured: bool) -> Result<(
 
 #[cfg(feature = "usb-audio-capture")]
 pub(super) fn service_capture(
-    stream: &mut super::capture::Stream,
+    stream: &mut super::capture::Stream<'_>,
     buffers: &mut Buffers,
     now: u32,
 ) -> Result<()> {

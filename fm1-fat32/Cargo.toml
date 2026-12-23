@@ -1,6 +1,6 @@
 [package]
 name = "fm1-fat32"
-description = "Read-only async FAT32 volumes on the M-VAVE FM-1"
+description = "Async FAT32 volumes on the M-VAVE FM-1"
 version = "0.1.0-pre"
 edition = "2024"
 rust-version.workspace = true
@@ -13,6 +13,7 @@ categories = ["embedded", "no-std", "filesystem"]
 default = ["usb"]
 m-card = ["dep:fm1", "fm1/m-card", "dep:embassy-sync", "dep:embedded-hal-async"]
 usb = ["dep:fm1", "fm1/usb-host", "dep:embassy-usb", "dep:embassy-usb-driver", "dep:embassy-time"]
+usb-write = ["usb", "fm1/usb-host-write", "sdmmc-async/write"]
 
 [dependencies]
 embassy-sync = { version = "0.9", optional = true }

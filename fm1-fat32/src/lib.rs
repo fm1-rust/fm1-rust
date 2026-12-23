@@ -12,6 +12,9 @@
 //! card on the m-card adapter, with `sd::open`. With default features disabled,
 //! the filesystem and reader work on any [`BlockDevice`] without linking the
 //! FM-1 BSP.
+//!
+//! With `usb-write`, an explicit `usb::Drive::into_writable` conversion
+//! enables FAT32 updates. Read-only handles never implement the write trait.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -19,6 +22,8 @@
 use core::fmt;
 pub use embedded_io_async;
 use embedded_io_async::{ErrorKind, ErrorType, Read, Seek, SeekFrom};
+#[cfg(feature = "usb-write")]
+pub use sdmmc_async::BlockWrite;
 pub use sdmmc_async::{BLOCK_SIZE, BlockDevice, DirEntry, Directory, Error, File, Name, Volume};
 
 #[cfg(feature = "m-card")]

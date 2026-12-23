@@ -240,6 +240,75 @@ fn start_device(task: &mut core::pin::Pin<&mut impl Future>) {
     assert!(poll_once(task.as_mut()).is_pending());
 }
 
+#[cfg(feature = "usb-audio-capture")]
+#[test]
+fn switching_classes_detaches_and_rebuilds_the_endpoint_map() {
+    use super::super::{CaptureBuffer, stream};
+    use embassy_usb::{
+        Builder, Config,
+        class::{cdc_acm::device as cdc, midi::device as midi, msc::device as msc},
+    };
+
+    let _usb = USB.lock().expect("exclusive test port");
+    sie::start();
+    hw::init_rx_guards();
+    let mut controller = Controller::test_driver();
+    let mut fifo = CaptureBuffer::new();
+
+    // Reuse the same register bank, including any state left by the
+    // previous class. Leave capture selected on the first detach.
+    for extra in [
+        Some(Slot::Capture),
+        Some(Slot::Notify),
+        None,
+        Some(Slot::Capture),
+    ] {
+        {
+            let (mut descriptors, mut bos, mut control) = ([0; 256], [0; 32], [0; 64]);
+            let mut serial = cdc::State::new();
+            let mut disk = msc::State::new();
+            let mut builder = Builder::new(
+                controller.driver(),
+                Config::new(0x1209, 1),
+                &mut descriptors,
+                &mut bos,
+                &mut [],
+                &mut control,
+            );
+            match extra {
+                Some(Slot::Capture) => {
+                    let _midi =
+                        midi::MidiClass::new(&mut builder, midi::MidiClassConfig::default());
+                    let _audio = stream::source(&mut builder, &mut fifo);
+                }
+                Some(Slot::Notify) => {
+                    let _cdc = cdc::CdcAcmClass::new(&mut builder, &mut serial, cdc::Config::new());
+                }
+                None => {
+                    let _msc = msc::MscClass::new(&mut builder, &mut disk, msc::Config::new());
+                }
+                _ => unreachable!(),
+            }
+            let mut device = builder.build();
+            let mut task = pin!(device.run());
+            start_device(&mut task);
+            assert_eq!(rd(RX_ENABLE), Ok(2));
+            assert_eq!(
+                rd(TX_ENABLE),
+                Ok(if extra == Some(Slot::Notify) { 7 } else { 3 })
+            );
+            if extra == Some(Slot::Capture) {
+                // SET_INTERFACE on the streaming interface after MIDI.
+                setup(&[1, 11, 1, 0, 3, 0, 0, 0], 1);
+                assert!(poll_once(task.as_mut()).is_pending());
+                assert_eq!(rd(TX_ENABLE), Ok(0x13));
+            }
+        }
+        assert_eq!(read(crate::usb::CON0), 0);
+        assert_eq!(controller.0.borrow().enabled, 0);
+    }
+}
+
 #[test]
 fn cdc_line_coding_and_dtr_reach_the_embassy_class() {
     use embassy_usb::{Builder, Config, class::cdc_acm::device as cdc};

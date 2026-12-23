@@ -32,7 +32,8 @@ impl Default for CaptureBuffer {
 }
 
 impl CaptureBuffer {
-    /// Create an empty FIFO. Allocate one in static storage per device.
+    /// Create an empty FIFO. The synchronous device needs static storage.
+    /// An Embassy source can borrow the FIFO for one session at a time.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -42,9 +43,13 @@ impl CaptureBuffer {
         }
     }
 
-    pub(super) fn split(&'static mut self) -> (CaptureWriter, Stream) {
+    pub(super) fn split(&mut self) -> (Writer<'_>, Stream<'_>) {
+        // A previous USB task may have been forgotten while streaming.
+        // Exclusive access rules out either old half still being usable.
+        // Close the FIFO before lending it to the next device.
+        self.start(false);
         (
-            CaptureWriter(self),
+            Writer(self),
             Stream {
                 buffer: self,
                 selected: false,
@@ -97,9 +102,12 @@ fn available(head: u32, tail: u32) -> u32 {
     missing_copy_implementations,
     reason = "One producer exclusively publishes the FIFO write cursor."
 )]
-pub struct CaptureWriter(&'static CaptureBuffer);
+pub struct Writer<'a>(&'a CaptureBuffer);
 
-impl CaptureWriter {
+/// Static producer handed to the renderer by the synchronous USB device.
+pub type CaptureWriter = Writer<'static>;
+
+impl Writer<'_> {
     /// Copy the prefix that fits and return its frame count. Returns zero when
     /// the host has closed the stream. Each frame is `[left, right]`; 24-bit
     /// samples are clipped and reduced to signed 16-bit PCM.
@@ -138,15 +146,15 @@ impl CaptureWriter {
 }
 
 #[derive(Debug)]
-pub(super) struct Stream {
-    buffer: &'static CaptureBuffer,
+pub(super) struct Stream<'a> {
+    buffer: &'a CaptureBuffer,
     pub(super) selected: bool,
     primed: bool,
     phase: u8,
     last: Option<u32>,
 }
 
-impl Stream {
+impl Stream<'_> {
     pub(super) fn select(&mut self, active: bool) {
         self.selected = active;
         self.restart(active);
