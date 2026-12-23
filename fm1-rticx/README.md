@@ -387,7 +387,11 @@ gesture remains available.
 
 The [Rust worker and mailbox](examples/rticx-cpu1-audio/mailbox.rs) belong
 to this example. Startup clears the 576-byte audio mailbox in `.bss` while
-CPU1 is held. CPU0 and CPU1 publish sequence numbers on separate 32-byte
+CPU1 is held. CPU1 sends its boot reply with `ready()` and polls the job
+word. CPU0 can still reject the launch. It posts job 1 only after
+`BootStatus::Passed` and TIMER4 setup. CPU1 can then time its first render.
+
+CPU0 and CPU1 publish sequence numbers on separate 32-byte
 lines. Acquire and release order the atomic accesses, and explicit fences
 emit `csync` on pi32v2. Only CPU1 writes the 128 sample words.
 
@@ -408,9 +412,11 @@ separately in `.cpu1_scratch`.
 Some units have shown [CPU1 SRAM misreads](https://github.com/charlesvestal/fm1-x0x/issues/10).
 A bad pointer read can redirect PCM stores before CPU0 checks the block.
 CI runs the linked CPU1 worker in both mixer builds. The `cpu1-audio` check
-allows the initial register push and rejects any stack read on the paths
-it executes. It checks all 512 blocks and their checksums, a stale release
-and TIMER4 rollover at job 64, and parking after a malformed request.
+allows the initial register push. It fails if the worker reads the stack,
+uses the hardware lock or enables interrupts on any path it exercises.
+Before job 1 it also rejects audio mailbox writes and TIMER4 reads.
+It checks all 512 blocks and their checksums, a stale release and TIMER4
+rollover at job 64, and parking after a malformed request.
 Run it again after a compiler change.
 
 ```sh
@@ -516,8 +522,11 @@ with the audio interrupt. Keep the waiter on CPU0. Check for completion,
 register the local waker and recheck before returning `Pending`. A CPU0
 timer or interrupt observes the published sequence and wakes that task.
 Use one consumer for each completion. Dropping a wait or reaching a timeout
-abandons interest in the result. The worker retains its slot until it
-acknowledges completion or CPU0 establishes a hardware hold. The existing
+abandons interest in the result. CPU0 may reuse a slot only after a
+synchronized handoff from CPU1. A hardware hold can interrupt a write
+and leaves ownership unchanged. Keep any slot still owned by CPU1
+reserved until reset, even on failed startup or terminal shutdown.
+
 RTICX channels, resource ceilings and critical sections synchronize CPU0
 tasks. A generic CPU1 executor would also need its own wake/dispatch
 mechanism and an audit of every global synchronization backend reachable

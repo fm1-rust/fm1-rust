@@ -18,6 +18,7 @@ pub struct Memory {
     pub data: Vec<Region>,
     pub modeled_pc: Option<u32>,
     pub word_reads_only: bool,
+    pub forbid_hw_lock: bool,
     pub write_only: std::ops::Range<u32>,
     pub read_only: std::ops::Range<u32>,
 }
@@ -51,6 +52,7 @@ impl Memory {
             data: Vec::new(),
             modeled_pc: None,
             word_reads_only: false,
+            forbid_hw_lock: false,
             write_only: 0..0,
             read_only: 0..0,
         })
@@ -103,6 +105,14 @@ impl Memory {
 }
 
 impl Bus for Memory {
+    fn hw_lock(&mut self, core: u32, _set: bool) -> bool {
+        assert!(
+            !self.forbid_hw_lock,
+            "CPU{core} used the shared hardware lock"
+        );
+        true
+    }
+
     fn fetch32(&mut self, a: u32) -> u32 {
         // A modeled four-byte DSP operation has already written its registers.
         // Retire a four-byte identity operation through the normal PC/REP logic.

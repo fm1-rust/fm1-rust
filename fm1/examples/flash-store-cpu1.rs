@@ -70,10 +70,11 @@ mod target {
         }
     }
 
-    fn wait_for(job: u32) -> bool {
+    fn exchange(job: u32, expected: u32) -> bool {
+        JOB.store(job, Ordering::Release);
         let start = cycles();
         for _ in 0..100_000 {
-            if COMPLETED.load(Ordering::Acquire) == job {
+            if COMPLETED.load(Ordering::Acquire) == expected {
                 return true;
             }
             if cycles().wrapping_sub(start) >= Timers::CRYSTAL_HZ / 10 {
@@ -84,8 +85,7 @@ mod target {
     }
 
     fn send_job(job: u32) -> bool {
-        JOB.store(job, Ordering::Release);
-        wait_for(job)
+        exchange(job, job)
     }
 
     fn gate_error(code: u32) -> &'static str {
@@ -182,8 +182,10 @@ mod target {
     // The only C main runs once on CPU0 with interrupts masked and owns the board.
     #[unsafe(export_name = "main")]
     extern "C" fn start() -> ! {
-        // SAFETY: startup as above, before Board starts TIMER4. The persistent
-        // worker never touches peripherals, CPU0's stacks or its IRQ vectors.
+        // SAFETY: startup as above, before Board starts TIMER4. The masked
+        // worker replies once, then polls JOB without taking a lock. CPU0
+        // posts only after Passed and checks parking before flash access.
+        // Both atomic words and CPU1's private stacks stay reserved on failure.
         let boot = unsafe { fm1::cpu1::start() };
         // SAFETY: CPU0 has the ordinary post-CRT context and exclusive peripherals.
         let mut board = unsafe { Board::from_reset() };
@@ -216,10 +218,9 @@ mod target {
         line(208, "PLAY enters download mode");
         let mut negative = None;
         let mut positive = None;
-        JOB.store(STRAY_BIT, Ordering::Release);
         let mut store = if boot != fm1::cpu1::BootStatus::Passed {
             Err("CPU1 boot failed")
-        } else if !wait_for(WITHHOLDING) {
+        } else if !exchange(STRAY_BIT, WITHHOLDING) {
             Err("CPU1 XIP worker not ready")
         } else {
             let rc = port.check_peer();
