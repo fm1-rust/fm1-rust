@@ -48,13 +48,14 @@ if [[ $package == fm1 ]]; then
     probe_check=$(mktemp -d)
     trap 'rm -rf "$probe_check"' EXIT
     cargo build --locked -p fm1 --example blink --example loader-identity \
-        --example startup-no-panic --features cpu1-probe \
+        --example startup-no-panic --example cpu1-board --features cpu1-probe \
         --profile firmware --target "$PI32V2_TARGET" --target-dir target \
         -Zjson-target-spec -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem
     cp target/pi32v2-none/firmware/examples/blink "$probe_check/blink.elf"
     ./fm1/scripts/host-tool.sh fm1 package --app-only "$probe_check/blink.elf"
     cmp "${FM1_OUT:-target/firmware}/blink.bin" "$probe_check/blink.bin"
     ./fm1/scripts/host-tool.sh checks loader-identity target/pi32v2-none/firmware/examples/loader-identity
+    ./fm1/scripts/host-tool.sh checks cpu1-board target/pi32v2-none/firmware/examples/cpu1-board
     ./fm1/scripts/host-tool.sh checks board-claim target/pi32v2-none/firmware/examples/startup-no-panic
     # Exercise ALNK0 separately so the audio feature cannot change the
     # blink image used for the probe comparison above.

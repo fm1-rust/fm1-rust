@@ -22,7 +22,7 @@ unsafe extern "C" {
 #[repr(u32)]
 #[non_exhaustive]
 pub enum BootStatus {
-    /// The peer did not reply before the deadline.
+    /// CPU0 stopped polling without observing a reply. CPU1 may still have run.
     Timeout = 0,
     /// The execution context and challenge response were verified.
     Passed = 1,
@@ -72,8 +72,13 @@ pub unsafe fn probe() -> BootStatus {
 /// entry must take the original `u32` challenge and call [`ready`] once.
 /// The worker must keep interrupts masked, fit its linked stacks, obey
 /// the board's flash and cache restrictions, and use a synchronized handoff
-/// for all shared data. Its storage must remain reserved even on failed
-/// startup or shutdown. No warm restart is supported.
+/// for all shared data. No warm restart is supported.
+///
+/// CPU0 can hold the worker at any instruction during startup, even after
+/// [`ready`] returns. The worker must tolerate this without leaving CPU0
+/// waiting for a lock or a cleanup action. Keep worker storage reserved
+/// until reset. A failed launch or shutdown does not return ownership of
+/// buffers or locks held by CPU1.
 #[must_use]
 pub unsafe fn start() -> BootStatus {
     #[cfg(fm1)]
@@ -94,13 +99,15 @@ pub unsafe fn start() -> BootStatus {
 /// [`BootStatus::CacheRamInUse`] without releasing CPU1.
 ///
 /// # Safety
-/// Call once on CPU0 with interrupts still masked from reset. The probe
-/// reset prefix must have held CPU1 before the CRT initialized RAM and
-/// CPU1 must have remained held. Keep TIMER4 running and retain exclusive
-/// access to the debug registers, exception vector, and SOFT6 boot slot.
-/// No flash transaction may be active. Meet the worker, stack, storage,
-/// and synchronization requirements of [`start`]. Never combine launch
-/// paths or retry, even after a failed handshake.
+/// On the FM-1, call once on CPU0 with interrupts masked since reset.
+/// The probe reset prefix must have held CPU1 before the CRT initialized
+/// RAM. CPU1 must remain held until this call. Keep TIMER4 running.
+/// Retain exclusive access to the debug registers, exception vector, and
+/// SOFT6 boot slot. No flash transaction may be active.
+///
+/// Meet the worker, stack, storage, and synchronization requirements of
+/// [`start`]. The worker must tolerate a hold at any instruction during
+/// startup. Never combine launch paths or retry, even after a failure.
 #[must_use]
 pub unsafe fn start_with_timers(_timers: &crate::time::Timers) -> BootStatus {
     // Keep the cache claim until CPU1 is held again or LIVE_REPLY protects
@@ -118,6 +125,10 @@ pub unsafe fn start_with_timers(_timers: &crate::time::Timers) -> BootStatus {
 }
 
 /// Acknowledge startup from the fixed worker entry.
+///
+/// This sends a reply to CPU0. CPU0 can still time out or reject the
+/// launch. For work that depends on successful startup, wait for a
+/// separate command that CPU0 publishes after [`BootStatus::Passed`].
 ///
 /// # Safety
 /// Call exactly once on CPU1 after the BSP has verified the execution

@@ -1141,6 +1141,13 @@ It leaves TIMER4 running even on failure. Either path requires the CPU1
 reset prefix and permits only one attempt per boot. Leave cache RAM
 unclaimed for a dual-core application.
 
+`cpu1::ready(challenge)` can return on CPU1 before CPU0 decides whether
+startup succeeded. Even a timeout can leave a worker stopped partway
+through its next operation. Keep the worker safe to stop throughout
+startup. For example, let CPU0 publish the first job with a release store
+only after `BootStatus::Passed` and let CPU1 wait for it with an acquire
+load. A failed launch does not return buffers or locks to CPU0.
+
 Persistent workers can place the user stack at ROM entry using the BSP's
 [CPU1 stack monitor](runtime/CPU1-STACK.md). A single push below the stack
 floor changed memory and raised an exception on both cores of a physical FM-1.
