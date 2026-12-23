@@ -76,7 +76,7 @@ impl Board {
     /// returns [`Error::NotRestored`].
     #[must_use]
     pub fn take_cache_ram(&self) -> Option<CacheRamPort> {
-        (!CLAIMED.swap(true, Ordering::Acquire)).then(|| CacheRamPort(Token::new()))
+        CacheRamPort::take()
     }
 }
 
@@ -87,6 +87,12 @@ impl Drop for CacheRamPort {
 }
 
 impl CacheRamPort {
+    // A post-Board CPU1 launch needs the same exclusion as a new mapping.
+    // An existing slice or a failed rollback keeps this claim until reset.
+    pub(crate) fn take() -> Option<Self> {
+        (!CLAIMED.swap(true, Ordering::Acquire)).then(|| Self(Token::new()))
+    }
+
     /// Turn `ways` data-cache ways into zeroed memory of [`WAY_SIZE`] bytes each.
     ///
     /// Every word is tested first. If the test or mask readback fails, the
@@ -116,9 +122,9 @@ impl CacheRamPort {
         // at BASE, separate from the BSP's linked SRAM and DMA buffers.
         // `prepare` verified the masks and zeroed 1..=7 aligned 4 KiB ways
         // (at most 28 KiB, ending before 0x01f2_f000). The token prevents a
-        // second mapping or rollback until reset. CPU1 was confirmed held,
-        // and the only BSP launch paths require unsafe pre-Board startup
-        // with no warm restart. No BSP driver reuses these words.
+        // second mapping or rollback until reset. CPU1 was confirmed held.
+        // Early launches must precede Board startup. A later launch needs
+        // the same claim that reserve retained. No BSP driver reuses these words.
         Ok(unsafe {
             core::slice::from_raw_parts_mut(core::ptr::with_exposed_provenance_mut(BASE), words)
         })

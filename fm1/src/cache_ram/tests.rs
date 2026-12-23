@@ -74,10 +74,20 @@ fn claim_lasts_until_drop_recovery_or_reset() {
     // directly on their thread-local register models.
     let board = Board::init();
     let port = || board.take_cache_ram();
+    #[cfg(feature = "cpu1-probe")]
+    let launch = || {
+        // SAFETY: The host has no worker. Exercise the cache claim before
+        // the host would report an unavailable CPU1.
+        unsafe { crate::cpu1::start_with_timers(&board.timers) }
+    };
     boot();
     let unused = port().expect("first claim");
     assert!(port().is_none());
+    #[cfg(feature = "cpu1-probe")]
+    assert_eq!(launch(), crate::cpu1::BootStatus::CacheRamInUse);
     drop(unused);
+    #[cfg(feature = "cpu1-probe")]
+    assert_eq!(launch(), crate::cpu1::BootStatus::Unavailable);
     assert_eq!(port().expect("released").reserve(0), Err(Error::OutOfRange));
 
     // A recovered cache frees the port for another attempt.
@@ -100,11 +110,15 @@ fn claim_lasts_until_drop_recovery_or_reset() {
         let result = port().expect("claim").reserve(2);
         assert_eq!(result, Err(Error::NotRestored));
         assert!(port().is_none());
+        #[cfg(feature = "cpu1-probe")]
+        assert_eq!(launch(), crate::cpu1::BootStatus::CacheRamInUse);
     }
     CLAIMED.store(false, Ordering::Release);
     boot();
     assert_eq!(port().expect("new boot").reserve(2), Ok(2 * WAY_WORDS));
     assert!(port().is_none());
+    #[cfg(feature = "cpu1-probe")]
+    assert_eq!(launch(), crate::cpu1::BootStatus::CacheRamInUse);
     CLAIMED.store(false, Ordering::Release);
 }
 
