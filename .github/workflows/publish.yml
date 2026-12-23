@@ -9,6 +9,7 @@ on:
       - 'fm1-bluetooth/v*'
       - 'fm1-cli/v*'
       - 'fm1-controls/v*'
+      - 'fm1-fat32/v*'
       - 'fm1-graphics/v*'
       - 'fm1-rticx/v*'
       - 'fm1-usb/v*'
@@ -70,7 +71,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/pi32v2-firmware.yml
     with:
-      package: ${{ contains(fromJSON('["fm1","fm1-bluetooth"]'), needs.verify.outputs.package) && needs.verify.outputs.package || 'fm1-rticx' }}
+      package: ${{ contains(fromJSON('["fm1","fm1-bluetooth","fm1-fat32"]'), needs.verify.outputs.package) && needs.verify.outputs.package || 'fm1-rticx' }}
       archive: ${{ needs.verify.outputs.package }}
 
   publish:
