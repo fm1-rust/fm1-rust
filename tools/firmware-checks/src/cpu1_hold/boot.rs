@@ -9,17 +9,17 @@ use crate::{
 use fm1_core::{Bus, Cpu};
 
 const DIV: u32 = 0x10008;
-const T4_CON: u32 = 0x10800;
-const T4_CNT: u32 = 0x10804;
-const T4_PRD: u32 = 0x10808;
-const EXCEPTION: u32 = 0x01c7_fe04;
-const BOOT_PC: u32 = 0x01c7_fff8;
-const DBG_MSG: u32 = 0x01ee_e244;
+pub(super) const T4_CON: u32 = 0x10800;
+pub(super) const T4_CNT: u32 = 0x10804;
+pub(super) const T4_PRD: u32 = 0x10808;
+pub(super) const EXCEPTION: u32 = 0x01c7_fe04;
+pub(super) const BOOT_PC: u32 = 0x01c7_fff8;
+pub(super) const DBG_MSG: u32 = 0x01ee_e244;
 const WRITE_LIMIT: u32 = 0x01ee_e348;
 const PC_LIMIT: u32 = 0x01ee_e380;
 const IRQ_CFG: u32 = 0x01ee_f300;
 const IRQ_CLEAR: u32 = 0x01ee_f3a4;
-const RELEASE_TICK: u32 = 0xffff_f000;
+pub(super) const RELEASE_TICK: u32 = 0xffff_f000;
 const EMU_CON: u32 = 0x01ee_f2d0;
 const EMU_MSG: u32 = EMU_CON + 4;
 const BOUNDS: [u32; 4] = [EMU_CON + 8, EMU_CON + 12, EMU_CON + 16, EMU_CON + 20];
