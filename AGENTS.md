@@ -117,6 +117,33 @@ and make exhaustion observable. A timeout can leave earlier writes in
 effect. As the [P33 tests](fm1/src/test_board.rs) show, `Board::init`
 can return with only part of the supply setup applied.
 
+## Bluetooth changes require an on-device test
+
+Do not touch Bluetooth code without an on-device test on a physical
+FM-1. Before editing, identify the affected roles, the test firmware,
+and who will run it. For a regression, capture the failing behavior
+first. If no hardware test is available, stop and ask.
+
+Test the exact candidate, including refactors and changes to shared
+radio, DMA, interrupt, or startup code. Cover every affected path.
+
+- **Central:** Connect to the Hercules DJControl Mix Ultra. Verify
+  live MIDI from the controls, power-cycle only the Hercules, and
+  verify new events after reconnection. Scanning alone is insufficient.
+  Use the [Hercules monitor](tools/ble-hercules/README.md) for the
+  built-in host and the [RTICX waveform](tools/ble-scan/README.md)
+  for TrouBLE. Check encryption when exercising pairing.
+- **Peripheral:** Use the [wireless MIDI keyboard](tools/ble-scan/README.md#wireless-midi-keyboard).
+  Connect from a host, receive notes, disconnect, reconnect, and
+  receive fresh notes. Shared radio changes require both roles.
+
+Record the revision, any local changes, firmware filename and hash,
+build features, peer, and observed results. Repeat affected tests
+after code changes. Host tests, Miri, CI, and earlier firmware passes
+cannot establish hardware behavior. Until the tester confirms a pass,
+mark the change **awaiting hardware validation** and do not recommend
+merging or releasing it.
+
 ## Intermittent failures
 
 1. Save the exact firmware, ELF, and build settings. Before retrying,

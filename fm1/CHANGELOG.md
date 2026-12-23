@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- Fix BLE central connection timeouts when the WL82 advances the RX
+  toggle without setting a filled bit during initiation.
+
 ## 0.3.0 (2026-12-22)
 
 ### Added

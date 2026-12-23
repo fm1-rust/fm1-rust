@@ -16,6 +16,38 @@ use core::ptr::{read_volatile, write_volatile};
 const PAYLOAD: usize = 20;
 const HEADER: usize = 2;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct Report {
+    pub(super) header: u16,
+    data: u16,
+    pub(super) status: u16,
+}
+
+impl Report {
+    /// # Safety
+    /// The serialized CPU0 radio handler must select a live descriptor (0 or 1).
+    /// A sample alone does not grant access to payload memory.
+    pub(super) unsafe fn read(index: usize) -> Self {
+        // SAFETY: The link has two aligned descriptors in permanent SRAM.
+        // Only copy the words. The radio can publish them separately.
+        unsafe {
+            Self {
+                header: read_volatile(&raw const BB.block.cb.rxahdr[index]),
+                data: read_volatile(&raw const BB.block.cb.rxdhdr[index]),
+                status: read_volatile(&raw const BB.block.cb.rxstat[index]),
+            }
+        }
+    }
+
+    pub(super) fn kind(self) -> u8 {
+        self.header.to_le_bytes()[0]
+    }
+
+    pub(super) fn len(self) -> u8 {
+        self.data.to_le_bytes()[1]
+    }
+}
+
 // The control block holds 16-bit byte offsets, even on a 64-bit test host.
 // Derive both offsets from the device-visible layout at compile time.
 #[allow(

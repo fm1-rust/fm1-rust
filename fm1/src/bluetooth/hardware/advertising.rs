@@ -7,7 +7,7 @@
 
 use super::adapter::{Device, Radio};
 use super::baseband::{BB, Stop, open, set_priority, set_window, stop as stop_link, write_address};
-use super::dma::{prepare_rx, release_rx, rx_pdu, rx_ready, wipe_rx, write_payload};
+use super::dma::{Report, prepare_rx, release_rx, rx_pdu, rx_ready, wipe_rx, write_payload};
 use super::registers::elapsed_us;
 use super::rf::Step;
 use super::state::{Advertising, AdvertisingRx};
@@ -158,38 +158,6 @@ fn decode(
         return None;
     }
     addressed_to_us(&bytes[2..]).then_some((kind, Header::Inline))
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct Report {
-    header: u16,
-    data: u16,
-    status: u16,
-}
-
-impl Report {
-    /// # Safety
-    /// The CPU0 advertising handler must select a live descriptor (0 or 1).
-    /// A sample alone does not grant access to payload memory.
-    unsafe fn read(index: usize) -> Self {
-        // SAFETY: The link has two aligned descriptors in permanent SRAM.
-        // Only copy the words. The radio can publish them separately.
-        unsafe {
-            Self {
-                header: read_volatile(&raw const BB.block.cb.rxahdr[index]),
-                data: read_volatile(&raw const BB.block.cb.rxdhdr[index]),
-                status: read_volatile(&raw const BB.block.cb.rxstat[index]),
-            }
-        }
-    }
-
-    fn kind(self) -> u8 {
-        self.header.to_le_bytes()[0]
-    }
-
-    fn len(self) -> u8 {
-        self.data.to_le_bytes()[1]
-    }
 }
 
 /// # Safety
