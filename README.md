@@ -30,7 +30,7 @@ on screen, press **FX** to halve the output level and watch the trace shrink.
 | [`fm1`](fm1/) | Board support and peripheral drivers | [![crates.io][fm1-version]][fm1-crate] | [![docs.rs][fm1-docs-badge]][fm1-docs] | [![Build status][fm1-build]][fm1-ci] |
 | [`fm1-assets`](fm1-assets/) | Flash layout, firmware packaging and allocation-free packed PCM16 playback | [![crates.io][fm1-assets-version]][fm1-assets-crate] | [![docs.rs][fm1-assets-docs-badge]][fm1-assets-docs] | [![Build status][fm1-assets-build]][fm1-assets-ci] |
 | [`fm1-audio`](fm1-audio/) | Stereo output, master gain and interrupt timing | [![crates.io][fm1-audio-version]][fm1-audio-crate] | [![docs.rs][fm1-audio-docs-badge]][fm1-audio-docs] | [![Build status][fm1-audio-build]][fm1-audio-ci] |
-| [`fm1-bluetooth`](fm1-bluetooth/) | BLE MIDI central and peripheral roles, with an optional TrouBLE host | Unreleased | [Guide](fm1-bluetooth/README.md) | [CI](.github/workflows/fm1-bluetooth.yml) |
+| [`fm1-bluetooth`](fm1-bluetooth/) | BLE MIDI central and peripheral roles, with an optional TrouBLE host | [![crates.io][fm1-bluetooth-version]][fm1-bluetooth-crate] | [![docs.rs][fm1-bluetooth-docs-badge]][fm1-bluetooth-docs] | [![Build status][fm1-bluetooth-build]][fm1-bluetooth-ci] |
 | [`fm1-cli`](fm1-cli/) | The `fm1` command for firmware packaging, USB logs and timing reports | [![crates.io][fm1-cli-version]][fm1-cli-crate] | [![CLI guide on docs.rs][fm1-cli-docs-badge]][fm1-cli-docs] | [![Build status][fm1-cli-build]][fm1-cli-ci] |
 | [`fm1-controls`](fm1-controls/) | Front-panel input and async scan delivery | [![crates.io][fm1-controls-version]][fm1-controls-crate] | [![docs.rs][fm1-controls-docs-badge]][fm1-controls-docs] | [![Build status][fm1-controls-build]][fm1-controls-ci] |
 | [`fm1-fat32`](fm1-fat32/) | Async FAT32 reads from USB and microSD, with optional USB writes | Unreleased | [Guide](fm1-fat32/README.md) | [CI](.github/workflows/fm1-fat32.yml) |
@@ -120,6 +120,12 @@ for the upstream sources and credits.
 [fm1-audio-docs]: https://docs.rs/fm1-audio/
 [fm1-audio-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-audio.yml/badge.svg?branch=main&event=push
 [fm1-audio-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-audio.yml
+[fm1-bluetooth-version]: https://img.shields.io/crates/v/fm1-bluetooth?logo=rust
+[fm1-bluetooth-crate]: https://crates.io/crates/fm1-bluetooth
+[fm1-bluetooth-docs-badge]: https://docs.rs/fm1-bluetooth/badge.svg
+[fm1-bluetooth-docs]: https://docs.rs/fm1-bluetooth/
+[fm1-bluetooth-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-bluetooth.yml/badge.svg?branch=main&event=push
+[fm1-bluetooth-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-bluetooth.yml
 [fm1-controls-version]: https://img.shields.io/crates/v/fm1-controls?logo=rust
 [fm1-controls-crate]: https://crates.io/crates/fm1-controls
 [fm1-controls-docs-badge]: https://docs.rs/fm1-controls/badge.svg

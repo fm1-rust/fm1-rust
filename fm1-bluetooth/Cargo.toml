@@ -1,12 +1,12 @@
 [package]
 name = "fm1-bluetooth"
-version = "0.2.0-pre"
+version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
 description = "Bluetooth Low Energy stack with MIDI support in safe, no_std Rust for the M-VAVE FM-1"
 license = "MPL-2.0 AND Apache-2.0"
 repository = "https://github.com/fm1-rust/fm1-rust"
-keywords = ["bluetooth", "fm1"]
+keywords = ["bluetooth", "ble", "midi", "fm1", "no-std"]
 categories = ["embedded", "no-std"]
 
 [features]
@@ -24,7 +24,7 @@ trouble-peripheral = [
 ]
 
 [dependencies]
-fm1 = { workspace = true, features = ["bluetooth"], optional = true }
+fm1 = { version = "0.3.1", path = "../fm1", features = ["bluetooth"], optional = true }
 heapless = { version = "0.9.4", default-features = false, optional = true }
 aes = { version = "0.9.4", default-features = false }
 ccm = { version = "0.6.1", default-features = false }
@@ -42,3 +42,6 @@ zmidi-ble = "=0.1.0-alpha.1"
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
