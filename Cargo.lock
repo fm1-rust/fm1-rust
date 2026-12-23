@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-assets"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "crc",
  "nanoaudio-core",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-audio"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "fm1",
  "fm1-graphics",
@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-cli"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "clap",
  "crc",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-controls"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "fm1",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-fat32"
-version = "0.1.0-pre"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "embassy-sync 0.9.0",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-graphics"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "embedded-graphics",
  "embedded-graphics-core",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-rticx"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "fm1",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-usb"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "midir",
  "nusb",

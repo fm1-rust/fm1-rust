@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.0 (2026-12-23)
+
+### Added
+
+- Place up to 60 KiB of optional samples in the high flash bank with
+  `high_flash_asset!`. Call `HighAsset::get()` during setup to verify the
+  installed bytes against their compile-time CRC-32. A mismatch returns
+  `None` so the application can fall back to a built-in sample.
+- Include the bank in a firmware package with `fm1 package --high-assets`
+  from `fm1-cli` 0.3.0. Back up the device before installing the package.
+  Writing this bank can replace stock sounds.
+
 ## 0.2.1 (2026-12-12)
 
 ### Added

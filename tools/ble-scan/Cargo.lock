@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-audio"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "fm1",
 ]
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-controls"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "fm1",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-graphics"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "embedded-graphics-core",
  "fm1",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-rticx"
-version = "0.3.0-pre"
+version = "0.3.0"
 dependencies = [
  "critical-section",
  "fm1",
