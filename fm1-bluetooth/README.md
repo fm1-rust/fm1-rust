@@ -1,5 +1,7 @@
 # FM-1 Bluetooth
 
+[![crates.io][crate-badge]][crate]
+[![docs.rs][docs-badge]][docs]
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
@@ -12,11 +14,22 @@ a Rust implementation of the WL82 radio driver provided by the [FM-1 BSP][bsp].
 
 ## On the FM-1
 
-The default `fm1` feature connects the stack to the radio driver and
-provides MIDI queues and the `BluetoothExt` trait for the
-BSP's `BluetoothPort`. Choose a role and pairing policy during CPU0
-startup, before launching CPU1. For example, start a central with
-proactive pairing.
+For an FM-1 application, add both crates to `Cargo.toml`. The default
+`fm1` feature of `fm1-bluetooth` enables the BSP's `bluetooth` driver.
+
+```toml
+[dependencies]
+fm1 = "0.3.1"
+fm1-bluetooth = "0.3"
+```
+
+Use the built-in host to connect to a MIDI controller as a central or
+advertise the FM-1 as a peripheral. To use TrouBLE instead, see
+[Using another host over HCI](#using-another-host-over-hci).
+
+The `BluetoothExt` trait adds both startup methods to the BSP's
+`BluetoothPort`. Choose a role and pairing policy during CPU0 startup,
+before launching CPU1. For example, start a central with proactive pairing.
 
 ```rust
 use fm1_bluetooth::{BluetoothExt, Pairing};
@@ -27,9 +40,14 @@ let mut central = port
     .expect("WL82 startup failed");
 ```
 
-Drain `central.try_scan()` in the foreground, select a report, and call
-`central.connect(report.peer)`. Use `central.midi()` to access the MIDI
-queues. To advertise as a peripheral, call
+Drain `central.try_scan()` in the foreground and select a report.
+Call `central.connect(report.peer)` outside the audio callback because
+stopping a scan can take up to 40 ms. A `true` result starts the
+connection attempt. Wait for `central.link()` to reach `Link::Ready`
+before sending MIDI through `central.midi()`. If the call returns
+`false`, check for `Link::StopFailed` or an existing connection attempt.
+
+To advertise as a peripheral, call
 `port.start_midi(Pairing::OnRequest)` at startup and use
 `try_send()` and `try_receive()` directly on the returned `BleMidi`.
 Both roles consume the port. If startup fails or you drop the endpoint,
@@ -47,8 +65,16 @@ links. Check `encrypted()` on the MIDI endpoint for the current state.
 
 ## Using the MIDI codec with another host
 
-`fm1_bluetooth::midi` works with `default-features = false`. It reads
-and writes the I/O characteristic value, without ATT headers. Use
+For an application that already has a BLE host, use the codec without
+pulling in the FM-1 BSP.
+
+```toml
+[dependencies]
+fm1-bluetooth = { version = "0.3", default-features = false }
+```
+
+`fm1_bluetooth::midi` reads and writes the I/O characteristic value,
+without ATT headers. Use
 `MIDI_SERVICE` and `MIDI_IO` for discovery. Both UUIDs use wire order.
 
 Keep one `Encoder` and one `Decoder` per link. For each write or
@@ -87,7 +113,7 @@ For RTICX, call `hci::Controller::prepare(board.bluetooth)` during CPU0
 initialization, before starting audio or CPU1. This completes RF calibration
 before the first audio deadline. Move the resulting `PreparedController`
 into a CPU0 task and consume it with `into_controller()` there. The host
-and its borrows stay local to that task. The [RTICX monitor](../tools/ble-scan/README.md#rticx-audio-and-bluetooth)
+and its borrows stay local to that task. The [RTICX monitor][rticx]
 runs the encrypted MIDI client alongside panel scanning, audio output,
 and SPI1 display transfers.
 
@@ -107,7 +133,7 @@ TrouBLE's `ConnectConfig` filter list. With a single peer, TrouBLE sends
 a direct LE Create Connection command without programming a controller
 filter list. Supply the same scan timing as above and zero latency.
 The controller chooses the shortest requested connection interval.
-The [connection monitor](../tools/ble-scan/src/connect.rs) uses 11.25 ms
+The [connection monitor][connect] uses 11.25 ms
 and a two-second supervision timeout. It waits for the first successful
 radio exchange before reporting connection success on an open link.
 
@@ -137,7 +163,7 @@ distribution finishes. The host can then use ACL normally. Pairing
 failure or timeout ends the connection without an open fallback.
 
 Some peers start negotiating the ATT maximum transmission unit (MTU)
-before pairing. The [monitor](../tools/ble-scan/src/main.rs) opts into
+before pairing. The [monitor][central] opts into
 `require_encryption_with_att_mtu(247)` so the controller can answer that
 one request locally. The host then performs its own exchange over the
 encrypted link. Both must advertise the same receive limit (Bluetooth
@@ -168,15 +194,15 @@ across a gap. Controller-to-host flow control is unsupported.
 
 Without the BSP, create a `hci::SimulatedRadio`, claim it with
 `hci::Controller::simulated`, and supply the radio callbacks yourself.
-The [host tests](src/hci/tests/trouble.rs) drive the published TrouBLE
+The [host tests][host-tests] drive the published TrouBLE
 runner through discovery, cancellation, ATT MTU exchange, and reconnect.
-The [monitor](../tools/ble-scan/README.md) exercises the same controller
+The [monitor][scan] exercises the same controller
 on the board. Build it with `--features connect` for the ATT test.
 
 ## Receiving MIDI with TrouBLE
 
 The optional `trouble` feature enables `hci` and a
-[BLE-MIDI client](src/midi/trouble.rs) for TrouBLE 0.8. It also works
+[BLE-MIDI client][client] for TrouBLE 0.8. It also works
 with `default-features = false`. The application selects the peer.
 
 After connecting, create a `GattClient` and poll its `task()` alongside
@@ -192,13 +218,13 @@ one notification and delivers zero or more timestamped `Received` events.
 The return value indicates whether the BLE-MIDI header was valid. On
 disconnect, drop the listener and client and rediscover on the next link.
 
-The [MIDI input monitor](../tools/ble-scan/src/midi.rs) shows how to
+The [MIDI input monitor][input] shows how to
 handle a silent controller, a lost link, and ATT errors on open or
 encrypted connections. Use the built-in MIDI host to send as a central.
 
 ## Playing a MIDI instrument over TrouBLE
 
-Enable `trouble-peripheral` to expose the [MIDI GATT server](src/midi/peripheral.rs).
+Enable `trouble-peripheral` to expose the [MIDI GATT server][server].
 It works with `default-features = false` and accepts one unencrypted link.
 Advertise `midi::peripheral::ADV_DATA` and put the local name in the scan
 response. Create a fresh table for each connection with
@@ -211,7 +237,7 @@ handle discovery and subscription writes. When `io.should_notify(&conn)`
 is true, send encoded packets with `io.notify_raw`. Limit each value to
 the negotiated ATT MTU minus three bytes.
 
-The [wireless keyboard](../tools/ble-scan/src/peripheral.rs) shows both
+The [wireless keyboard][keyboard] shows both
 directions. Each new client must enable notifications before receiving
 keystrokes.
 
@@ -275,12 +301,12 @@ exchanges encrypted MIDI in both directions. It then corrupts a message
 integrity check (MIC) and verifies that the central closes the link
 without delivering the damaged message.
 
-The [TrouBLE peripheral test](src/hci/tests/trouble/peripheral.rs) drives
+The [TrouBLE peripheral test][peripheral-test] drives
 a simulated central through two connections. It checks the advertised
 UUID, discovery, writes with and without a response, notifications, and
 fresh subscription state on reconnect.
 
-The [encrypted TrouBLE regression test](src/hci/tests/trouble/pairing.rs)
+The [encrypted TrouBLE regression test][pairing-test]
 starts with the peer's early MTU and connection parameter requests. It
 checks the response bytes before allowing pairing to proceed. TrouBLE
 must wait for the encrypted ATT response even after the radio acknowledges
@@ -325,14 +351,29 @@ whole remains GPL-3.0-only. The WL82 driver, startup table, and calibration
 code now live in `fm1`. See the [BSP's Bluetooth sources][radio] for
 their attribution and license terms.
 
+[crate-badge]: https://img.shields.io/crates/v/fm1-bluetooth?logo=rust
+[crate]: https://crates.io/crates/fm1-bluetooth
+[docs-badge]: https://docs.rs/fm1-bluetooth/badge.svg
+[docs]: https://docs.rs/fm1-bluetooth/
 [ci-badge]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-bluetooth.yml/badge.svg?branch=main&event=push
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-bluetooth.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
-[bsp]: ../fm1/README.md#bluetooth-le-radio
-[module example]: src/midi.rs
-[monitor]: ../tools/ble-hercules/README.md
-[radio]: ../fm1/README.md#bluetooth-sources
+[bsp]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/fm1/README.md#bluetooth-le-radio
+[radio]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/fm1/README.md#bluetooth-sources
+[module example]: https://docs.rs/fm1-bluetooth/0.3.0/fm1_bluetooth/midi/
+[client]: https://docs.rs/fm1-bluetooth/0.3.0/fm1_bluetooth/midi/trouble/
+[server]: https://docs.rs/fm1-bluetooth/0.3.0/fm1_bluetooth/midi/peripheral/
+[host-tests]: https://docs.rs/crate/fm1-bluetooth/0.3.0/source/src/hci/tests/trouble.rs
+[peripheral-test]: https://docs.rs/crate/fm1-bluetooth/0.3.0/source/src/hci/tests/trouble/peripheral.rs
+[pairing-test]: https://docs.rs/crate/fm1-bluetooth/0.3.0/source/src/hci/tests/trouble/pairing.rs
+[monitor]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-hercules/README.md
+[scan]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/README.md
+[rticx]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/README.md#rticx-audio-and-bluetooth
+[connect]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/src/connect.rs
+[central]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/src/central.rs
+[input]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/src/midi.rs
+[keyboard]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/src/peripheral.rs
 [ble]: https://github.com/charlesvestal/fm1-base/tree/a62027dd80f663e1bec8e22662c8343872d76cb8/bt/ble
 [tests]: https://github.com/charlesvestal/fm1-base/tree/a62027dd80f663e1bec8e22662c8343872d76cb8/tests/bt
 [offer]: https://github.com/w0ts/optimist/commit/3274ce561fcf95c77fecdb1cbb6b838d1fbe7ee3

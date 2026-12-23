@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## 0.3.0 (2026-12-23)
+
+### Added
+
+- Initial release of the safe, `no_std` Bluetooth LE stack for `fm1` 0.3.1 or later in the 0.3 series.
+  The built-in host supports one BLE MIDI connection as a central or
+  peripheral, with optional LE Legacy Pairing.
+- Encode and decode timestamped BLE MIDI messages, including running
+  status and System Exclusive data. Disable default features to use the
+  codec or implement `Radio` without the FM-1 BSP.
+- Expose an experimental in-process `bt-hci` controller through `hci`.
+  The `hci-pairing` feature supports pairing as a central.
+- Use TrouBLE 0.8 with the optional `trouble` MIDI client or
+  `trouble-peripheral` GATT server.
