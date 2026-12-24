@@ -48,7 +48,7 @@ in, and when reuse is safe. Show where the BSP enforces each condition.
   `# Safety` and justify each operation locally. For fixed addresses,
   check alignment, width, and permissions. Avoid pointer operations that
   require an allocation when addressing hardware outside Rust allocations.
-  See [`vector_slot`](fm1/src/bluetooth/hardware/registers.rs). Volatile
+  See [`vector_slot`](fm1/src/bluetooth/registers.rs). Volatile
   access provides no mutual exclusion.
 - For nonzero linker symbols that only name a boundary or encode a count
   or offset, use `[u8; 0]` and take the raw address. An immutable `u8`

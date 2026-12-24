@@ -10,6 +10,35 @@ use crate::bluetooth::Handler;
 use crate::time::cycles;
 use core::ptr::read_volatile;
 
+unsafe extern "C" {
+    static isr_ble_event: u8;
+    static isr_ble_rx: u8;
+}
+
+/// # Safety
+/// Enter only from the CPU0 BLE event vector in `ble_entry.S` with the
+/// interrupted context saved and both BLE vectors unable to nest.
+#[cfg(fm1)]
+// SAFETY: This is the unique event entry point called by ble_entry.S.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ble_wl82_event_irq() {
+    // SAFETY: The event vector runs only after startup publishes ACTIVE.
+    // Both vectors are masked while the foreground borrows the radio.
+    unsafe { super::adapter::dispatch(false) }
+}
+
+/// # Safety
+/// Enter only from the CPU0 BLE RX vector in `ble_entry.S` with the
+/// interrupted context saved and both BLE vectors unable to nest.
+#[cfg(fm1)]
+// SAFETY: This is the unique RX entry point called by ble_entry.S.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ble_wl82_rx_irq() {
+    // SAFETY: The RX vector runs only after startup publishes ACTIVE.
+    // Both vectors are masked while the foreground borrows the radio.
+    unsafe { super::adapter::dispatch(true) }
+}
+
 /// # Safety
 /// CPU0 must have checked that both vectors are unused and kept
 /// interrupts disabled since the check.
@@ -18,10 +47,7 @@ pub(super) unsafe fn attach() {
     // ble_entry.S supplies the CPU0 handlers. Keep them masked until
     // startup finishes initializing the radio and publishes its storage.
     unsafe {
-        install_irqs(
-            &raw const super::isr_ble_event,
-            &raw const super::isr_ble_rx,
-        );
+        install_irqs(&raw const isr_ble_event, &raw const isr_ble_rx);
         IrqMask::MASKED.replace();
     }
 }

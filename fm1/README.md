@@ -1382,7 +1382,7 @@ and [USB host changes](https://github.com/substatica/flutter-fm1/blob/beta-usb-s
 
 ### Bluetooth sources
 
-The `bluetooth` feature includes the [WL82 driver](src/bluetooth/hardware/)
+The `bluetooth` feature includes the [WL82 driver](src/bluetooth/)
 translated from [`felucca-bsp`][ble-notice]. The [interrupt entry
 points](runtime/ble_entry.S) adapt [Henri David's WL82 code][ble-irq].
 See the [protocol stack's source history][ble-stack] for the relationship
