@@ -6,7 +6,12 @@ use super::tables::ble_rf_agc;
 use super::{Radio, sync_peripherals};
 use crate::registers::{read, write};
 use crate::time::{Timers, cycles, wait_cycles};
+use core::sync::atomic::{Ordering, compiler_fence};
 use wl82_pac::Interrupt::{self, BLE_EVENT, BLE_RX};
+
+pub(super) fn compiler_barrier() {
+    compiler_fence(Ordering::SeqCst);
+}
 
 #[allow(
     clippy::arithmetic_side_effects,

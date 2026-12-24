@@ -286,15 +286,19 @@ pub(super) unsafe fn dispatch(rx: bool) {
     }
 }
 
+#[cfg(fm1)]
+fn cpu1_active() -> bool {
+    crate::cpu1_hold::LIVE_REPLY.load(core::sync::atomic::Ordering::Relaxed) != 0
+}
+
 /// # Safety
 /// The port must be the sole CPU0 token issued by Board after timer setup.
 #[cfg(fm1)]
-pub(in crate::bluetooth) unsafe fn start<C: Handler>(
+pub(super) unsafe fn start<C: Handler>(
     port: crate::bluetooth::BluetoothPort,
     storage: &'static Storage<C>,
     init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
 ) -> Result<Foreground<C>, StartError> {
-    use super::cpu1_active;
     use super::registers::irqs_assigned;
     use super::rf::TRIMS;
 

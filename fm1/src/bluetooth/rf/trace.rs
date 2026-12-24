@@ -7,7 +7,7 @@ use crate::time::{Timers, cycles};
 use core::ptr::{read_volatile, write_volatile};
 
 #[repr(u8)]
-pub(in crate::bluetooth::hardware) enum Step {
+pub(in crate::bluetooth) enum Step {
     RfInit = 3,
     BasebandInit = 4,
     LinkStop = 7,
