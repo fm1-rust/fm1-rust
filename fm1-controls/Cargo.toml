@@ -17,5 +17,13 @@ heapless = { version = "0.9", default-features = false }
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 critical-section = { version = "1", features = ["std"] }
 
+[[example]]
+name = "button-lights"
+test = true
+
+[[example]]
+name = "button-panel"
+test = true
+
 [lints]
 workspace = true

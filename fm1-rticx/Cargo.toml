@@ -41,6 +41,10 @@ name = "rticx-trs-midi"
 required-features = ["midly"]
 
 [[example]]
+name = "rticx-lamp-cal"
+test = true
+
+[[example]]
 name = "rticx-controls"
 test = true
 

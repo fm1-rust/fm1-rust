@@ -310,6 +310,44 @@ pub struct Scan {
     pub(super) master_changed: bool,
 }
 impl Scan {
+    /// Simulate one debounced sweep from the sets of switches held before
+    /// and after it. This lets host tests exercise the same input handlers
+    /// as the device, including simultaneous edges. Other inputs are idle.
+    ///
+    /// ```
+    /// use fm1::panel::{Button, Scan, Switch};
+    ///
+    /// let home = Switch::Button(Button::Home);
+    /// let edit = Switch::Button(Button::Edit);
+    /// let scan = Scan::from_switches(&[home], &[home, edit]);
+    /// assert!(scan.chord_pressed(home, edit));
+    /// assert!(!scan.pressed(home));
+    /// ```
+    #[must_use]
+    pub fn from_switches(previous: &[Switch], current: &[Switch]) -> Self {
+        // Build each set once. Repeated switches describe the same closed
+        // contact. XOR marks precisely the positions that changed level.
+        fn columns(switches: &[Switch]) -> [u8; 11] {
+            let mut bits = [0; 11];
+            for switch in switches {
+                let (column, row) = switch.position();
+                bits[column] |= 1 << row;
+            }
+            bits
+        }
+
+        let held = columns(current);
+        let mut changed = columns(previous);
+        for (edges, now) in changed.iter_mut().zip(held) {
+            *edges ^= now;
+        }
+        Self {
+            held,
+            changed,
+            ..Self::default()
+        }
+    }
+
     /// Latest 10-bit PB1 battery-divider sample. Returns `None` before sampling
     /// is enabled, before the first result, or if the latest conversion missed
     /// its slot. Zero is a valid reading. Values are uncalibrated ADC counts.

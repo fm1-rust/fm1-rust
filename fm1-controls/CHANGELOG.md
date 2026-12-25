@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Register actions on a `buttons::FunctionButtons` page with `ButtonGroup`.
+  Each `FunctionButton` combines its input and lamp. Registration lights
+  the label steadily by default. Try the `button-panel` example for
+  blinking, pulsing, PLAY colors, and REC status.
+- Use `register_toggle` for a steady label when off and a selectable
+  animation when on. The default is a fast blink.
+- Use `pulse_on` and `LightTime::synced` to follow a master position
+  at whole, half, quarter, eighth, or sixteenth note intervals.
+- Drive lamp brightness with `LedPwm` and try the `button-lights` example.
+
 ## 0.3.0 (2026-12-23)
 
 ### Changed
