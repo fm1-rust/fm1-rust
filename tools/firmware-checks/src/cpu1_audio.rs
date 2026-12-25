@@ -45,14 +45,11 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
             writable: true,
         });
     }
-    // Advance TIMER4 across rollover while job 64 is held. The worker
-    // must sample the counter on both sides of the pause.
-    let timer = mem.data.len();
-    mem.data.push(Region {
-        start: 0x10804,
-        data: 0xffff_fff0_u32.to_le_bytes().to_vec(),
-        writable: false,
-    });
+    // CPU0 can hold the worker at any instruction, even inside an atomic
+    // helper. No path may strand the shared hardware lock. Before job 1
+    // CPU0 can still reject startup and TIMER4 is unavailable to CPU1.
+    mem.forbid_hw_lock = true;
+    mem.read_only = request..request + 576;
     let mut cpu = Cpu::new(symbol(elf, "fm1_cpu1_probe_word")?);
     cpu.core_id = 1;
     cpu.sp = stack.end;
@@ -73,6 +70,16 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
     // Leave CPU1 polling an empty slot before submitting the first job.
     spin(&mut cpu, &mut mem)?;
     assert_eq!(mem.read32(done), 0);
+    mem.read_only = 0..0;
+
+    // Advance TIMER4 across rollover while job 64 is held. The worker
+    // must sample the counter on both sides of the pause.
+    let timer = mem.data.len();
+    mem.data.push(Region {
+        start: 0x10804,
+        data: 0xffff_fff0_u32.to_le_bytes().to_vec(),
+        writable: false,
+    });
     for job in 1..=JOBS {
         let gate = if job == DELAYED { job } else { 0 };
         mem.write32(request + 4, gate);
@@ -128,6 +135,7 @@ fn spin(cpu: &mut Cpu, mem: &mut Memory) -> Result<()> {
 fn step(cpu: &mut Cpu, mem: &mut Memory) -> Result<()> {
     cpu.step(mem)
         .map_err(|e| format!("CPU1 at {:#x}: {e:?}", cpu.pc))?;
+    assert!(!cpu.ie, "CPU1 enabled interrupts at {:#x}", cpu.pc);
     Ok(())
 }
 

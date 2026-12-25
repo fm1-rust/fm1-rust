@@ -2,8 +2,15 @@
 //! Section five runs entirely from SRAM with CPU0 interrupts masked.
 //! Resolve the addresses and factory trims before entering that interval.
 
-use super::super::{restore_interrupts, save_interrupts, tables::ble_rf_addr};
+use super::super::tables::ble_rf_addr;
 use super::{Bus, Trace, Trims, fields::Fields};
+
+unsafe extern "C" {
+    #[link_name = "fm1_irq_save"]
+    fn save_interrupts() -> u32;
+    #[link_name = "fm1_set_icfg"]
+    fn restore_interrupts(saved: u32);
+}
 
 #[derive(Clone, Copy, Default)]
 struct Write {

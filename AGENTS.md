@@ -48,7 +48,7 @@ in, and when reuse is safe. Show where the BSP enforces each condition.
   `# Safety` and justify each operation locally. For fixed addresses,
   check alignment, width, and permissions. Avoid pointer operations that
   require an allocation when addressing hardware outside Rust allocations.
-  See [`vector_slot`](fm1/src/bluetooth/hardware/registers.rs). Volatile
+  See [`vector_slot`](fm1/src/bluetooth/registers.rs). Volatile
   access provides no mutual exclusion.
 - For nonzero linker symbols that only name a boundary or encode a count
   or offset, use `[u8; 0]` and take the raw address. An immutable `u8`
@@ -222,6 +222,24 @@ interrupted PC against the matching ELF.
   its event source and waker registration if it does not. If polls keep
   returning, follow the work through completion. For USB, check that the
   device saw the request and queued a reply, then verify host receipt.
+
+## Front-panel visibility
+
+A player must be able to read every available button in the dark.
+When using `fm1_controls::buttons::FunctionButtons`, register every
+available action, including modifiers and chords. Call
+`ButtonGroup::update` each sweep and index with `FunctionButtonId`
+to read each `FunctionButton`. Registration lights the button.
+A missing registration means no action and no light. Keep animations
+independent of input and never give a live binding a steady off state.
+OCT- and OCT+ use separate controls and follow the same visibility rule.
+
+Keep `ButtonLights` across page changes. Update it once per completed
+matrix sweep. Do not write a second set of button lamps over its output.
+Piano keys have separate musical feedback. Raw panel diagnostics can
+exercise individual lamps, including a fade to black without any action
+registered. Test page changes, both transport channels, and visibility
+through a full animation cycle.
 
 # BSP and protocol crates
 

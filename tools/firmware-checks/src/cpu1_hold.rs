@@ -1,4 +1,5 @@
 //! Exercise the linked CPU0 hold before the CRT and during worker startup.
+pub mod board;
 mod boot;
 
 use crate::{

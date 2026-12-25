@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Calibrate the labeled lamps with `rticx-lamp-cal`. Start in FADE at
+  5/128, adjust the minimum with OCT- and OCT+, and use SEL to hold it.
+
 ## 0.3.0 (2026-12-23)
 
 ### Added

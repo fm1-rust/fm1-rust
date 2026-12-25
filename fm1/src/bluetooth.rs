@@ -3,9 +3,53 @@
 //! The BSP owns the registers, DMA arena, and interrupt vectors 29 and 45.
 //! A [`Handler`] owns the state that interprets link packets. For the BLE MIDI
 //! central and peripheral, use the `fm1-bluetooth` crate with its `fm1` feature.
+//!
+//! The adapter serializes foreground access and interrupt callbacks. The
+//! baseband control block and DMA slots stay in the fixed WL82 memory window.
+//! See the BSP README for the origin of the translated radio code.
 
-mod hardware;
-pub use hardware::adapter::{Foreground, Radio, Storage};
+#![cfg_attr(
+    not(fm1),
+    allow(
+        dead_code,
+        reason = "Only the board installs the radio and interrupt handlers"
+    )
+)]
+
+mod adapter;
+mod advertising;
+mod baseband;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "Calibration reproduces the signed and unsigned arithmetic of the trim tables"
+)]
+mod calibration;
+mod connection;
+mod dma;
+mod initiating;
+mod interrupts;
+mod registers;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "RF program counters and field indices follow the fixed V15 table format"
+)]
+mod rf;
+mod scanning;
+mod state;
+#[allow(
+    non_upper_case_globals,
+    reason = "Keep the original names of the four imported RF tables"
+)]
+mod tables;
+
+use crate::registers::csync as sync_peripherals;
+pub use adapter::{Foreground, Radio, Storage};
+use registers::compiler_barrier;
+use state::Mode;
 
 /// The board's idle WL82. Starting the radio consumes the only port.
 /// Even after a failed start or shutdown, the radio stays reserved until reset.
@@ -91,7 +135,7 @@ impl BluetoothPort {
         {
             // SAFETY: Board issues exactly one CPU0 token after initializing
             // the timer. Passing it consumes the sole right to start the radio.
-            unsafe { hardware::adapter::start(self, storage, init) }
+            unsafe { adapter::start(self, storage, init) }
         }
         #[cfg(not(fm1))]
         {

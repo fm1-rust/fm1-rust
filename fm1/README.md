@@ -1131,6 +1131,23 @@ and restores the vectors, divider, PC limits and top-RAM protection before
 initializing the board. Both 1 KiB peer stacks and the two 32-byte mailbox
 lines belong to the probe for the lifetime of the image.
 
+For a persistent worker, choose one startup order in CPU0 initialization
+with interrupts masked. Use `cpu1::start()` before `Board::take()` for an
+early launch. If a peripheral needs the board clock while CPU1 is held,
+take the board first, finish setup (including Bluetooth calibration), then
+call `cpu1::start_with_timers(&board.timers)` before starting audio.
+The second path reads the running counter for the same 20 ms deadline.
+It leaves TIMER4 running even on failure. Either path requires the CPU1
+reset prefix and permits only one attempt per boot. Leave cache RAM
+unclaimed for a dual-core application.
+
+`cpu1::ready(challenge)` can return on CPU1 before CPU0 decides whether
+startup succeeded. Even a timeout can leave a worker stopped partway
+through its next operation. Keep the worker safe to stop throughout
+startup. For example, let CPU0 publish the first job with a release store
+only after `BootStatus::Passed` and let CPU1 wait for it with an acquire
+load. A failed launch does not return buffers or locks to CPU0.
+
 Persistent workers can place the user stack at ROM entry using the BSP's
 [CPU1 stack monitor](runtime/CPU1-STACK.md). A single push below the stack
 floor changed memory and raised an exception on both cores of a physical FM-1.
@@ -1212,13 +1229,13 @@ overstate free space. Keep the hardware stack monitor enabled.
 
 ## Use from another crate
 
-Add `fm1 = "0.3.1"` under `[dependencies]` in your application's
+Add `fm1 = "0.3.3"` under `[dependencies]` in your application's
 `Cargo.toml`, or create a new binary crate with the [published BSP][crate].
 
 ```sh
 cargo new --bin my-app
 cd my-app
-cargo add fm1@0.3.1
+cargo add fm1@0.3.3
 ```
 
 Keep the target specification in the application root so Cargo can load it
@@ -1226,7 +1243,7 @@ before building dependencies. The [blink example][blink-example] shows how
 to use `fm1::entry!` and supply a panic handler in `src/main.rs`.
 
 ```sh
-release=https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1/v0.3.1/fm1
+release=https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1/v0.3.3/fm1
 curl -fsSLo pi32v2-none.json "$release/targets/pi32v2-none.json"
 # For a new project, replace Cargo's generated main.rs with the blink example.
 curl -fsSLo src/main.rs "$release/examples/blink.rs"
@@ -1241,7 +1258,7 @@ startup code and linker script.
 (
   unset RUSTC RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
   cargo install --locked --git https://github.com/fm1-rust/fm1-rust \
-    --tag fm1/v0.3.1 --no-default-features fm1-cli
+    --tag fm1/v0.3.3 --no-default-features fm1-cli
 )
 export RUSTC_BOOTSTRAP=1
 export CARGO_TARGET_PI32V2_NONE_LINKER="$PI32V2_BIN/ld.lld"
@@ -1365,7 +1382,7 @@ and [USB host changes](https://github.com/substatica/flutter-fm1/blob/beta-usb-s
 
 ### Bluetooth sources
 
-The `bluetooth` feature includes the [WL82 driver](src/bluetooth/hardware/)
+The `bluetooth` feature includes the [WL82 driver](src/bluetooth/)
 translated from [`felucca-bsp`][ble-notice]. The [interrupt entry
 points](runtime/ble_entry.S) adapt [Henri David's WL82 code][ble-irq].
 See the [protocol stack's source history][ble-stack] for the relationship
@@ -1413,9 +1430,8 @@ intentionally submit to this crate under the [MIT License][mit].
 [ble-cal]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/fm1_rf_cal.h
 [blink-origin]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink-rust
 [c-blink]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink
-[blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/fm1/examples/blink.rs
-[rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-4
-[llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
+[blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.3/fm1/examples/blink.rs
+[rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-4llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
 [audio-clock]: https://github.com/fm1-rust/fm1-rust/blob/main/docs/audio-clock/README.md
 [flasher]: https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md
 [felucca]: https://github.com/hugelton/felucca-bsp/tree/2a5af3dfc8bccb92e37d48a3e7e0bf9a5827e51f/boards/fm1

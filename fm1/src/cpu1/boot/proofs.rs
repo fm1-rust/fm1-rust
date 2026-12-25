@@ -10,6 +10,7 @@ static HOLDS: AtomicU32 = AtomicU32::new(0);
 static VECTOR: AtomicU32 = AtomicU32::new(0);
 static EXPECTED: AtomicU32 = AtomicU32::new(0);
 static FIRST: AtomicU32 = AtomicU32::new(0);
+static TIMER_WRITES: AtomicU32 = AtomicU32::new(0);
 
 fn sample(addr: usize) -> u32 {
     if addr == EXCEPTION {
@@ -20,6 +21,11 @@ fn sample(addr: usize) -> u32 {
 }
 
 fn store(addr: usize, value: u32) {
+    // Count even a write of the previous value. Restoring the registers
+    // after a temporary stop cannot restore the lost crystal cycles.
+    if matches!(addr, T4_CON | T4_CNT | T4_PRD) {
+        TIMER_WRITES.fetch_add(1, Relaxed);
+    }
     if addr == EXCEPTION {
         VECTOR.store(value, Relaxed);
     }
@@ -67,13 +73,20 @@ extern "C" fn confirmed() -> core::ffi::c_int {
 #[kani::stub(super::context_ok, context)]
 #[kani::stub(super::limits::record, record)]
 fn cpu1_boot_and_shutdown() {
-    let persistent = kani::any();
+    let persistent: u32 = kani::any();
+    let board_clock = persistent != 0 && kani::any();
     let initial = kani::any();
     VECTOR.store(initial, Relaxed);
     FIRST.store(kani::any(), Relaxed);
 
-    // SAFETY: The model owns the entire register and peer state.
-    let result = unsafe { run(persistent) };
+    let result = if board_clock {
+        // SAFETY: The model owns the registers and peer with a running
+        // board clock and no cache mapping.
+        unsafe { launch(Mode::BoardWorker) }
+    } else {
+        // SAFETY: The early model owns the peer and all registers, including TIMER4.
+        unsafe { run(persistent) }
+    };
     if result == BootStatus::Passed {
         assert_eq!(FIRST.load(Relaxed), EXPECTED.load(Relaxed));
     }
@@ -91,6 +104,7 @@ fn cpu1_boot_and_shutdown() {
 
     // SAFETY: The model still owns CPU0, including on failed startup.
     unsafe { stop() };
+    assert_eq!(TIMER_WRITES.load(Relaxed), if board_clock { 0 } else { 5 });
     assert_eq!(HOLDS.load(Relaxed), 1);
     assert_eq!(LIVE_REPLY.load(Acquire), 0);
     assert_eq!(VECTOR.load(Relaxed), initial);

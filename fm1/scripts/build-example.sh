@@ -7,6 +7,7 @@ image=$example
 unset FM1_DMA_PROFILE
 case "$example" in
     blink|display) set -- ;;
+    button-lights|button-panel) package=fm1-controls; set -- ;;
     firmware-update)
         export FM1_PRODUCT_ID="${FM1_PRODUCT_ID:-FM-1_00000002}"
         : "${FM1_FELUCCA_BSP:?set FM1_FELUCCA_BSP to the local felucca-bsp checkout}"
@@ -28,7 +29,7 @@ case "$example" in
     copex-bench) package=pi32v2-copex; set -- ;;
     usb-window) set -- --features usb-window-probe,embedded-graphics ;;
     usb-log) package=fm1-rticx; set -- --features usb-log,rtt ;;
-    rticx-battery|rticx-blink|rticx-controls) package=fm1-rticx; set -- ;;
+    rticx-battery|rticx-blink|rticx-lamp-cal|rticx-controls) package=fm1-rticx; set -- ;;
     rticx-trs-midi) package=fm1-rticx; set -- --features midly ;;
     rticx-cpu1-audio) package=fm1-rticx; set -- --features audio,cpu1-probe,async-usb,usb-log,fm1-audio/dsp ;;
     rticx-cpu1-audio-portable)
@@ -48,7 +49,7 @@ case "$example" in
         package=fm1-rticx
         set -- --features audio,async-usb,usb-log,usb-dma-probe ;;
     rticx-timing) package=fm1-rticx; set -- --features audio,async-usb,usb-log ;;
-    *) echo "usage: $0 [blink|cpu1-probe|stack-test|display|graphics|firmware-update|flash-store[-cpu1]|tone|mix-bench|copex-bench|sd-card|usb-audio|usb-instrument|usb-serial|usb-export|usb-browser|usb-diagnostic|usb-window|usb-log|rticx-battery|rticx-blink|rticx-controls|rticx-cpu1-audio[-portable]|rticx-piano|rticx-tone|rticx-trs-midi|rticx-waveform|rticx-timing|rticx-dma-{midi,bulk,iso,stress}]" >&2; exit 2 ;;
+    *) echo "usage: $0 [blink|button-lights|button-panel|cpu1-probe|stack-test|display|graphics|firmware-update|flash-store[-cpu1]|tone|mix-bench|copex-bench|sd-card|usb-audio|usb-instrument|usb-serial|usb-export|usb-browser|usb-diagnostic|usb-window|usb-log|rticx-battery|rticx-blink|rticx-lamp-cal|rticx-controls|rticx-cpu1-audio[-portable]|rticx-piano|rticx-tone|rticx-trs-midi|rticx-waveform|rticx-timing|rticx-dma-{midi,bulk,iso,stress}]" >&2; exit 2 ;;
 esac
 : "${RUSTC:?set RUSTC to the patched pi32v2 rustc}"
 : "${PI32V2_BIN:?set PI32V2_BIN to the pi32v2 LLVM bin directory}"

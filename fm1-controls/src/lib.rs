@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+pub mod buttons;
+mod led_pwm;
 mod tap_hold;
 
 use core::{
@@ -13,6 +15,7 @@ use core::{
 use critical_section::Mutex;
 pub use fm1::panel::*;
 use heapless::Deque;
+pub use led_pwm::LedPwm;
 pub use tap_hold::{Gesture, TapHold};
 
 /// Apply signed encoder detents to a bounded position, moving `step` units
