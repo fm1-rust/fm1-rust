@@ -735,6 +735,8 @@ impl ButtonLights {
     /// Supply an independent unipolar Q15 envelope (0..=32767) for each
     /// modulated button. The callback runs once per participating button
     /// per sweep. Use a shared tick or a precomputed value for a common LFO.
+    /// After a sweep outside [`Animation::Modulated`], the next pulse starts
+    /// at the current level and retains any fractional brightness credit.
     pub fn apply_modulated(
         &mut self,
         buttons: &FunctionButtons,
@@ -756,7 +758,14 @@ impl ButtonLights {
         let mut pulses = [None; Beat::COUNT];
 
         for id in FunctionButtonId::ALL {
-            let on = match buttons[id].animation() {
+            let animation = buttons[id].animation();
+            let external = &mut self.external[id as usize];
+            // A hidden label or a different animation interrupts this
+            // button's pulse. Drop its remaining width before it returns.
+            if !matches!(animation, Some(Animation::Modulated)) {
+                external.unlatch();
+            }
+            let on = match animation {
                 None => false,
                 Some(Animation::Steady) => true,
                 Some(Animation::Blink(Rate::Slow)) => slow.blink,
@@ -775,8 +784,9 @@ impl ButtonLights {
                         })
                     }
                 },
-                Some(Animation::Modulated) => self.external[id as usize]
-                    .sample(LedPwm::scale_from_floor(self.floor, level(id))),
+                Some(Animation::Modulated) => {
+                    external.sample(LedPwm::scale_from_floor(self.floor, level(id)))
+                }
             };
 
             // PLAY's two channels share a binding. Replace both together

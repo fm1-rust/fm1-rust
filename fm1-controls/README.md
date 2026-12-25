@@ -188,6 +188,10 @@ unipolar Q15 sample per participating button through `apply_modulated`.
 The callback can use an existing LFO or beat clock. Do not advance a
 shared oscillator once per button.
 
+If a sweep hides the label or selects another animation, the old pulse
+ends. When modulation resumes, the first sweep samples the current level.
+The driver keeps the fractional credit it uses for low brightness levels.
+
 ```rust
 use fm1_controls::{Leds, buttons::*};
 use FunctionButtonId::{Fx, Sel};

@@ -300,6 +300,31 @@ fn external_modulation_obeys_the_calibrated_floor_and_is_independent() {
 }
 
 #[test]
+fn modulation_resamples_after_a_hidden_or_steady_sweep() {
+    let mut page = FunctionButtons::new();
+    page.register(Fx).modulate();
+    let mut steady = FunctionButtons::new();
+    steady.register(Fx);
+    let mut leds = Leds::default();
+
+    // Interrupt after only one of the four sweeps in a pulse. Neither
+    // the dark tail nor the lit tail should survive a different binding.
+    // At a floor of 16/128 each new pulse earns half a lit sweep, so
+    // two interrupted minimum pulses should still light the second one.
+    for other in [FunctionButtons::new(), steady] {
+        for (before, after, lit) in [(0, 32767, true), (32767, 0, false), (0, 0, true)] {
+            let mut lights = ButtonLights::with_floor(16).expect("valid floor");
+            lights.apply_modulated(&page, &mut leds, 0, |_| before);
+            assert_eq!(leds.is_on(Button::Fx), before != 0);
+            lights.apply(&other, &mut leds, 0);
+            assert_eq!(leds.is_on(Button::Fx), other[Fx].available());
+            lights.apply_modulated(&page, &mut leds, 0, |_| after);
+            assert_eq!(leds.is_on(Button::Fx), lit);
+        }
+    }
+}
+
+#[test]
 fn note_boundaries_follow_the_master_across_wrap() {
     // Give the period explicitly in Q16 quarter notes. Test the
     // waveform independently of the four-sweep output latch.

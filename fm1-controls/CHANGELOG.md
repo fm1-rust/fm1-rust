@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.1 (2026-12-25)
 
 ### Added
 
@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at whole, half, quarter, eighth, or sixteenth note intervals.
 - Use `Animation::Dim` for a label lit one sweep in six. Blink now
   spends equal time on and off, 320 ms or 640 ms per half-cycle.
+- Drive individual labels from an external envelope with `modulate`
+  and `apply_modulated`. Returning to a modulated label samples its
+  current level on the first sweep.
 - Drive lamp brightness with `LedPwm` and try the `button-lights` example.
 
 ## 0.3.0 (2026-12-23)
