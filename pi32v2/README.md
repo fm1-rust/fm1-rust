@@ -32,13 +32,15 @@ There is no implicit shift or rounding. Use `saturating_add_i32x2` and
 
 The default implementation is portable Rust. For the AC791N, include
 `--cfg pi32v2_dsp` in the target Rust flags to select packed instructions.
-Other pi32v2 cores may lack these instructions. This setting is independent
-of COPEX.
+Set it only when both the processor and the execution environment support
+these instructions. `dsp::USES_PACKED_INSTRUCTIONS` reports the selected
+backend. This setting is independent of COPEX.
 
 Run `./fm1/scripts/build-example.sh dsp-bench` to build the FM-1 check with
 packed instructions enabled. Each row shows the best of eight passes over
-128 pairs in 24 MHz timer ticks, including loads and stores. A red `ERR`
-gives the first mismatching pair's zero-based index. Press PLAY to exit.
+128 pairs in 24 MHz timer ticks, including loads and stores. Each pass
+times Rust and then packed arithmetic before comparing the outputs. A red
+`ERR` gives the first mismatching pair's zero-based index. Press PLAY to exit.
 
 ## COPEX
 
@@ -101,9 +103,10 @@ data in SRAM and `opt-level = "s"`:
 
 Build [`copex-bench`][bench] with `./fm1/scripts/build-example.sh copex-bench`.
 The LCD shows 24 MHz timer ticks for 256 calls, taking the best of eight
-runs. Each green row means both COPEX paths agreed with `libm` within
-`1e-6 * max(1, abs(reference))` on those inputs. The last rows show the
-core number and raw register values. Press PLAY to return to M-Flasher.
+runs. A green row means both COPEX paths agreed with `libm` within
+`1e-6 * max(1, abs(reference))` on every input in all eight runs. The last
+rows show the core number and raw register values. Press PLAY to return
+to M-Flasher.
 
 `copex` is for signals, control curves, and graphics. Use `libm` where the last
 bits matter. On other architectures, both sets of functions use `libm` within

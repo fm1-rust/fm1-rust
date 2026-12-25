@@ -20,6 +20,10 @@ mod backend;
 #[path = "dsp/scalar.rs"]
 mod backend;
 
+/// Whether this build uses the packed backend. This is a compile-time
+/// selection. It does not probe the processor.
+pub const USES_PACKED_INSTRUCTIONS: bool = backend::PACKED;
+
 /// Multiply corresponding signed halfwords, retaining both exact products.
 ///
 /// ```

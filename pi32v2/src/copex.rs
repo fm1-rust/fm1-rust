@@ -128,14 +128,16 @@ pub fn tanh(x: f32) -> f32 {
     1.0 - 2.0 / (unit::exp(x + x) + 1.0)
 }
 
-/// √x for x ≥ 0, within 3e-7 of the result.
+/// √x for positive normal inputs and +0, within 3e-7 of the result.
+/// Use [`full::sqrt`] for negative zero or subnormal inputs.
 #[inline]
 #[must_use]
 pub fn sqrt(x: f32) -> f32 {
     unit::gain_sqrt(x) * 1.207_497_1
 }
 
-/// √(x² + y²), within 3e-7 of the result, which must stay below 2e38.
+/// √(x² + y²) for normal inputs and +0, within 3e-7 of the result, which
+/// must stay below 2e38. Use [`full::hypot`] for negative zero or subnormals.
 #[inline]
 #[must_use]
 pub fn hypot(x: f32, y: f32) -> f32 {
@@ -145,7 +147,9 @@ pub fn hypot(x: f32, y: f32) -> f32 {
     unit::hypot_angle(x, y).0 * 0.607_252_9
 }
 
-/// The angle of the point (x, y) from -π to π, within 4e-7. (0, 0) gives 0.
+/// The angle of the point (x, y) from -π to π for normal inputs and +0,
+/// within 4e-7. (+0, +0) gives 0. Use [`full::atan2`] for negative zero
+/// or subnormal inputs.
 #[inline]
 #[must_use]
 pub fn atan2(y: f32, x: f32) -> f32 {

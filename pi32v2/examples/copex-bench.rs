@@ -23,16 +23,12 @@ struct Reading {
 
 #[inline(always)]
 fn timed(input: &[f32; CALLS], out: &mut [f32; CALLS], f: impl Fn(f32) -> f32) -> u32 {
-    let mut best = u32::MAX;
-    for _ in 0..8 {
-        let start = cycles();
-        for (y, &x) in out.iter_mut().zip(black_box(input)) {
-            *y = f(x);
-        }
-        black_box(&mut *out);
-        best = best.min(cycles().wrapping_sub(start));
+    let start = cycles();
+    for (y, &x) in out.iter_mut().zip(black_box(input)) {
+        *y = f(x);
     }
-    best
+    black_box(&mut *out);
+    cycles().wrapping_sub(start)
 }
 
 #[inline(always)]
@@ -45,22 +41,30 @@ fn compare(
 ) -> Reading {
     let mut want = [0.0; CALLS];
     let mut got = [0.0; CALLS];
+    // Use an absolute tolerance near zero and a relative one above unit
+    // magnitude. A NaN fails the comparison even when both paths return it.
     let close = |got: &[f32; CALLS], want: &[f32; CALLS]| {
         got.iter()
             .zip(want)
             .all(|(g, w)| (g - w).abs() <= 1e-6 * w.abs().max(1.0))
     };
-    let libm = timed(input, &mut want, libm);
-    let full = timed(input, &mut got, full);
-    let accurate = close(&got, &want);
-    let fast = timed(input, &mut got, fast);
-    Reading {
+    let mut best = Reading {
         name,
-        libm,
-        full,
-        fast,
-        accurate: accurate && close(&got, &want),
+        libm: u32::MAX,
+        full: u32::MAX,
+        fast: u32::MAX,
+        accurate: true,
+    };
+    for _ in 0..8 {
+        // Both paths share one output buffer. Check each against this
+        // pass's reference before reusing it, outside the timed intervals.
+        best.libm = best.libm.min(timed(input, &mut want, &libm));
+        best.full = best.full.min(timed(input, &mut got, &full));
+        best.accurate &= close(&got, &want);
+        best.fast = best.fast.min(timed(input, &mut got, &fast));
+        best.accurate &= close(&got, &want);
     }
+    best
 }
 
 #[inline(never)]
@@ -180,6 +184,26 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 fn results_agree_with_libm() {
     for r in measurements() {
         assert!(r.accurate, "{}", r.name);
+    }
+}
+
+#[test]
+fn catches_a_transient_mismatch_in_each_column() {
+    use core::cell::Cell;
+
+    // Inject one wrong sample on the first pass. All later passes agree.
+    let input = [0.0; CALLS];
+    for bad in 0..3 {
+        let first = Cell::new(true);
+        let sample = |column| {
+            if column == bad && first.replace(false) {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let result = compare("TEST", &input, |_| sample(0), |_| sample(1), |_| sample(2));
+        assert!(!result.accurate, "missed a mismatch in column {bad}");
     }
 }
 

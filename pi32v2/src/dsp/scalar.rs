@@ -1,4 +1,7 @@
 //! Portable definitions. The FM-1 benchmark also times these on the same inputs.
+#![forbid(unsafe_code)]
+
+pub(super) const PACKED: bool = false;
 
 #[inline(always)]
 #[allow(

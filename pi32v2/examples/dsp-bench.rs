@@ -13,9 +13,14 @@ use pi32v2::dsp;
 #[path = "../src/dsp/scalar.rs"]
 mod scalar;
 
-// A comparison between two scalar paths would give a misleading green screen.
-#[cfg(all(target_arch = "pi32v2", not(pi32v2_dsp)))]
-compile_error!("Build dsp-bench for AC791N with fm1/scripts/build-example.sh dsp-bench");
+// `cargo rustc --example ... -- --cfg pi32v2_dsp` can set the flag for
+// this example alone. Check the backend compiled into the library.
+const _: () = assert!(!scalar::PACKED);
+#[cfg(target_arch = "pi32v2")]
+const _: () = assert!(
+    dsp::USES_PACKED_INSTRUCTIONS,
+    "Build dsp-bench for AC791N with fm1/scripts/build-example.sh dsp-bench"
+);
 
 entry!(bench);
 
@@ -86,16 +91,12 @@ struct Reading {
 
 #[inline(always)]
 fn timed(input: &[Input; PAIRS], out: &mut Output, op: impl Fn(&Input) -> [i32; 2]) -> u32 {
-    let mut best = u32::MAX;
-    for _ in 0..8 {
-        let start = cycles();
-        for (dst, src) in out.iter_mut().zip(black_box(input)) {
-            *dst = op(src);
-        }
-        black_box(&*out);
-        best = best.min(cycles().wrapping_sub(start));
+    let start = cycles();
+    for (dst, src) in out.iter_mut().zip(black_box(input)) {
+        *dst = op(src);
     }
-    best
+    black_box(&*out);
+    cycles().wrapping_sub(start)
 }
 
 // Reuse the two output buffers for each operation. The LCD grid is in a
@@ -108,14 +109,20 @@ fn compare(
 ) -> Reading {
     let mut want = [[0; 2]; PAIRS];
     let mut got = [[0; 2]; PAIRS];
-    let rust = timed(input, &mut want, scalar);
-    let packed = timed(input, &mut got, dsp);
-    let mismatch = got.iter().zip(&want).position(|(a, b)| a != b);
-    Reading {
-        rust,
-        packed,
-        mismatch,
+    let mut best = Reading {
+        rust: u32::MAX,
+        packed: u32::MAX,
+        mismatch: None,
+    };
+    for _ in 0..8 {
+        best.rust = best.rust.min(timed(input, &mut want, &scalar));
+        best.packed = best.packed.min(timed(input, &mut got, &dsp));
+        // Keep the first failure before the next pass overwrites both buffers.
+        if best.mismatch.is_none() {
+            best.mismatch = got.iter().zip(&want).position(|(a, b)| a != b);
+        }
     }
+    best
 }
 
 #[inline(never)]
@@ -206,4 +213,14 @@ fn compares_every_lane() {
     input[127].rhs = [0, 1];
     let bad = compare(&input, |_| [0, 0], |i| i.rhs);
     assert_eq!(bad.mismatch, Some(127));
+}
+
+#[test]
+fn catches_a_transient_mismatch() {
+    use core::cell::Cell;
+
+    let input = [Input::default(); PAIRS];
+    let first = Cell::new(true);
+    let result = compare(&input, |_| [0, 0], |_| [0, i32::from(first.replace(false))]);
+    assert_eq!(result.mismatch, Some(0));
 }
