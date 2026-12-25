@@ -116,7 +116,7 @@ fn registration_keeps_real_edges_and_preserves_explicit_animation() {
 fn named_transport_controls_share_the_indexed_input_and_light() {
     let mut page = FunctionButtons::new();
     page.update(&Scan::from_switches(&[], &[Switch::Button(Button::Rec)]));
-    let (play, rec) = page.transport_mut();
+    let (mut play, mut rec) = page.transport_mut();
     play.set_color(PlayColor::Green);
     rec.set_recording(Recording::Armed);
     assert!(!play.available());
@@ -157,13 +157,68 @@ fn a_dark_blink_still_accepts_input_and_unbinding_clears_both_channels() {
             assert_eq!(leds.play(), PlayLedState::Green);
         }
     }
-    assert_eq!(dark, 10);
+    assert_eq!(dark, 64);
     lights.apply(&buttons, &mut leds, u32::MAX);
     assert_eq!(leds.play(), PlayLedState::Off);
     lights.apply(&buttons, &mut leds, 0);
     assert_eq!(leds.play(), PlayLedState::Green);
     lights.apply(&FunctionButtons::new(), &mut leds, 0);
     assert_eq!(leds.play(), PlayLedState::Off);
+}
+
+#[test]
+fn blink_halves_keep_their_duration_across_tick_wrap() {
+    let mut page = FunctionButtons::new();
+    page.register(Edit).blink(Rate::Fast);
+    page.register(Env).blink(Rate::Slow);
+    let mut lights = ButtonLights::default();
+    let mut leds = Leds::default();
+    for offset in 0..256_u32 {
+        let tick = offset.wrapping_sub(128);
+        lights.apply(&page, &mut leds, tick);
+        assert_eq!(leds.is_on(Button::Edit), offset % 64 < 32);
+        assert_eq!(leds.is_on(Button::Env), offset % 128 < 64);
+    }
+}
+
+#[test]
+fn dim_alternates_touch_phases_without_changing_binding_or_pulse_floor() {
+    let mut page = FunctionButtons::new();
+    page.register(Sel).dim();
+    page.register(Play).pulse_on(Beat::Quarter);
+    let mut lights = ButtonLights::with_floor(128).expect("full pulse floor");
+    let mut leds = Leds::default();
+    let mut pulses = [false; 24];
+    let key = Switch::Button(Button::Sel);
+    for (sweep, lit) in pulses.iter_mut().enumerate() {
+        let down = if sweep == 1 { &[key][..] } else { &[] };
+        page.update(&Scan::from_switches(&[], down));
+        page.register(Sel).dim();
+        lights.apply(&page, &mut leds, LightTime::synced(0, 32768));
+        assert_eq!(page[Sel].pressed(), sweep == 1);
+        assert!(leds.is_on(Button::Play));
+        *lit = leds.is_on(Button::Sel);
+        assert_eq!(*lit, sweep % 6 == 0);
+    }
+
+    // The dim clock can start in any touch phase. Even with both pressure
+    // rows held, every twelve consecutive sweeps must contain a lit slot.
+    for start in 0..4 {
+        for window in pulses.windows(12) {
+            assert!(
+                window
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &lit)| lit && (start + i) % 4 >= 2)
+            );
+        }
+    }
+    page.register(Sel).steady();
+    lights.apply(&page, &mut leds, 0);
+    assert!(leds.is_on(Button::Sel));
+    page.unregister(Sel);
+    lights.apply(&page, &mut leds, 0);
+    assert!(!leds.is_on(Button::Sel));
 }
 
 #[test]
