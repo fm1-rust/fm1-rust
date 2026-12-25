@@ -37,7 +37,7 @@ on screen, press **FX** to halve the output level and watch the trace shrink.
 | [`fm1-graphics`](fm1-graphics/) | Text grids and waveform plots over the BSP display | [![crates.io][fm1-graphics-version]][fm1-graphics-crate] | [![docs.rs][fm1-graphics-docs-badge]][fm1-graphics-docs] | [![Build status][fm1-graphics-build]][fm1-graphics-ci] |
 | [`fm1-rticx`](fm1-rticx/) | RTICX tasks and clocks for the FM-1 | [![crates.io][fm1-rticx-version]][fm1-rticx-crate] | [![docs.rs][fm1-rticx-docs-badge]][fm1-rticx-docs] | [![Build status][fm1-rticx-build]][fm1-rticx-ci] |
 | [`fm1-usb`](fm1-usb/) | Computer-side USB discovery, bidirectional MIDI, and log snapshots | [![crates.io][fm1-usb-version]][fm1-usb-crate] | [![docs.rs][fm1-usb-docs-badge]][fm1-usb-docs] | [![Build status][fm1-usb-build]][fm1-usb-ci] |
-| [`pi32v2`](pi32v2/) | CPU instructions, read-only register access, and fast `f32` math with the AC791N's CORDIC unit | Unreleased | [Guide](pi32v2/README.md) | [![Build status][pi32v2-build]][pi32v2-ci] |
+| [`pi32v2`](pi32v2/) | CPU instructions, read-only registers, two-lane integer DSP, and fast `f32` math with the AC791N's CORDIC unit | Unreleased | [Guide](pi32v2/README.md) | [![Build status][pi32v2-build]][pi32v2-ci] |
 | [`rticx-pi32v2`](rticx-pi32v2/) | RTICX runtime for AC791N CPU0 | [![crates.io][rticx-pi32v2-version]][rticx-pi32v2-crate] | [![docs.rs][rticx-pi32v2-docs-badge]][rticx-pi32v2-docs] | [![Build status][rticx-pi32v2-build]][rticx-pi32v2-ci] |
 | [`rticx-pi32v2-macro`](rticx-pi32v2-macro/) | Application macros for the pi32v2 runtime and FM-1 board crate | [![crates.io][macro-version]][macro-crate] | [![docs.rs][macro-docs-badge]][macro-docs] | [![Build status][macro-build]][macro-ci] |
 | [`wl82-hal`](wl82-hal/) | GPIO pins, SPI1 byte and DMA transfers, UART1 receive DMA, ALNK0 stereo output, TIMER2 alarm, TIMER4 counter, and TIMER5 periodic interrupts | [![crates.io][wl82-hal-version]][wl82-hal-crate] | [![docs.rs][wl82-hal-docs-badge]][wl82-hal-docs] | [![Build status][wl82-hal-build]][wl82-hal-ci] |
@@ -57,6 +57,7 @@ return to USB download mode on a physical FM-1.
 | [`graphics`](fm1/examples/graphics.rs) | RGB swatches with the label ST7789. Hold PLAY at startup for the framebuffer version of the card. |
 | [`tone`](fm1/examples/tone.rs) | A quiet, continuous square wave at about 441 Hz. |
 | [`copex-bench`](pi32v2/examples/copex-bench.rs) | Compare `libm`, compiler-rt, and inline COPEX math, then display the core number, interrupt configuration, and stack pointers. |
+| [`dsp-bench`](pi32v2/examples/dsp-bench.rs) | Check both lanes of five packed integer operations against portable Rust and compare their timings. |
 | [`sd-card`](fm1-fat32/README.md#microsd-card) | List and check a microSD card on the m-card adapter while drawing on the LCD. |
 | [`usb-check`](tools/usb-check/) | Switch among MIDI with stereo recording and logs, a serial console, a read-only disk, and a powered OTG stick check with optional WAV recording. |
 | [`usb-browser`](fm1-fat32/README.md#usb-browser) | Browse a FAT32 stick through a powered OTG adapter and view rekordbox ANLZ waveforms and beat grids. |

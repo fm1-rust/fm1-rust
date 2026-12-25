@@ -38,9 +38,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable test -p pi32v2 --all-features --locked
-      - run: cargo +stable test -p pi32v2 --all-features --locked --example copex-bench
+      - run: cargo +stable test -p pi32v2 --all-features --locked --examples
 
-  # Compiles the inline assembly and links the runtime functions.
+  # Build both native backends and link the COPEX runtime functions.
   firmware:
     uses: ./.github/workflows/pi32v2-firmware.yml
     with:

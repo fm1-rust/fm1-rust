@@ -21,6 +21,25 @@ The CPU instructions and register reads are available only on the target.
 See the [instruction reference][isa] and [CPU1 measurements][cpu1] for
 the AC791N register conventions.
 
+## Two-lane integer DSP
+
+`pi32v2::dsp` operates on pairs such as `[left, right]`. `mul_i16x2`
+returns two exact signed 32-bit products. `saturating_mac_i16x2` and
+`saturating_msub_i16x2` add or subtract those products from a pair of
+32-bit accumulators. Each lane saturates independently on each call.
+There is no implicit shift or rounding. Use `saturating_add_i32x2` and
+`saturating_sub_i32x2` for pairs of 32-bit values.
+
+The default implementation is portable Rust. For the AC791N, include
+`--cfg pi32v2_dsp` in the target Rust flags to select packed instructions.
+Other pi32v2 cores may lack these instructions. This setting is independent
+of COPEX.
+
+Run `./fm1/scripts/build-example.sh dsp-bench` to build the FM-1 check with
+packed instructions enabled. Each row shows the best of eight passes over
+128 pairs in 24 MHz timer ticks, including loads and stores. A red `ERR`
+gives the first mismatching pair's zero-based index. Press PLAY to exit.
+
 ## COPEX
 
 `pi32v2::copex` provides approximate `f32` math with the CORDIC instruction

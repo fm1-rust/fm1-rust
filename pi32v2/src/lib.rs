@@ -2,6 +2,8 @@
 #![no_std]
 #![cfg_attr(target_arch = "pi32v2", feature(asm_experimental_arch))]
 
+pub mod dsp;
+
 // Include the hardware API in hosted rustdoc without providing fake CPU state.
 #[cfg(any(target_arch = "pi32v2", doc))]
 pub mod asm;

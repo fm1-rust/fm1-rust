@@ -5,4 +5,5 @@ fn main() {
     println!(r#"cargo::rustc-check-cfg=cfg(target_arch, values("pi32v2"))"#);
     println!(r#"cargo::rustc-check-cfg=cfg(target_feature, values("copex"))"#);
     println!("cargo::rustc-check-cfg=cfg(pi32v2_legacy_copex)");
+    println!("cargo::rustc-check-cfg=cfg(pi32v2_dsp)");
 }

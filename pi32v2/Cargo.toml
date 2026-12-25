@@ -1,6 +1,6 @@
 [package]
 name = "pi32v2"
-description = "CPU instructions, register reads, and COPEX math for JieLi pi32v2"
+description = "CPU instructions, register reads, packed DSP, and COPEX math for JieLi pi32v2"
 version = "0.1.0-pre"
 edition = "2024"
 rust-version.workspace = true
