@@ -26,6 +26,7 @@ set, run the example builds from the workspace root.
 ./fm1/scripts/build-example.sh rticx-tone
 ./fm1/scripts/build-example.sh rticx-cpu1-audio
 ./fm1/scripts/build-example.sh rticx-controls
+./fm1/scripts/build-example.sh rticx-lamp-cal
 ./fm1/scripts/build-example.sh rticx-battery
 ./fm1/scripts/build-example.sh rticx-trs-midi
 ./fm1/scripts/build-example.sh rticx-piano
@@ -37,6 +38,23 @@ set, run the example builds from the workspace root.
 The script writes the `.fwsc` packages to `target/firmware/`. You can also
 download them from the `fm1-rticx-firmware` artifact on a successful
 [workflow run][ci].
+
+### Find the button brightness floor
+
+Run `rticx-lamp-cal` in the light where you play. The four controls stay
+lit while the other ten labels show the test brightness. The piano keys
+stay dark. No audio is generated.
+
+1. The app starts in FADE at 005 / 128. A three-second cycle takes the
+   ten test lamps from the selected minimum to full and back.
+2. Tap **OCT-** or **OCT+** to adjust by one. Hold either to repeat.
+   Each adjustment restarts the fade at its minimum. Zero allows full
+   darkness at the trough. At 128 the lamps stay at full duty.
+3. Press **SEL** for STEADY to hold the minimum, then again for FADE.
+   Check neighboring levels because fractional pulse widths can change
+   the visible flicker. Judge contrast over a whole fade.
+4. Note the number that looks good through the entire fade. Hold **HOME**
+   for two seconds to enter download mode. The setting lives in RAM only.
 
 ### Example tour
 

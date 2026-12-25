@@ -34,6 +34,172 @@ sweeps from an empty queue at the standard scan rate. Hold HOME to compare
 clockwise and counterclockwise detents on each knob with the number
 discarded when the queue filled.
 
+## Light every available button
+
+Use `buttons::FunctionButtons` for the twelve buttons to the right of the
+display, in the two rows listed in sections 3.2 and 3.3 of the
+[FM-1 manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/FM-1-manual.pdf).
+The scanner still owns the physical matrix. OCT- and OCT+ and the piano
+lamps keep their separate feedback.
+
+The opt-in `ButtonGroup` interface ties input to illumination. Each
+`FunctionButton` holds one debounced input and its requested animation.
+Register the actions available on the current page, including modifiers.
+A fresh registration lights the label steadily. Repeating it keeps any
+animation you chose. Unregistering turns the lamp off, suppresses input,
+and clears the animation.
+
+```rust
+use fm1_controls::{Leds, PlayColor, Scan, buttons::*};
+use FunctionButtonId::{Edit, Fx, Home, Play, Sel};
+
+let mut buttons = FunctionButtons::new();
+buttons.register(Home);
+buttons.register(Fx);
+buttons.register(Sel).pulse(Rate::Slow);
+buttons.register(Play).pulse(Rate::Fast);
+buttons.play_mut().set_color(PlayColor::Green);
+
+let mut lights = ButtonLights::default();
+let mut leds = Leds::default();
+
+// Repeat for each completed sweep with its 100 Hz tick.
+let (scan, tick) = (Scan::default(), 0);
+buttons.update(&scan);
+if buttons[Fx].is_down() {
+    buttons.register(Edit).blink(Rate::Fast);
+} else {
+    buttons.unregister(Edit);
+}
+let edit = buttons[Edit].pressed();
+lights.apply(&buttons, &mut leds, tick);
+assert!(!edit);
+```
+
+Call `update` before reading the page. It samples all twelve positions,
+so a newly visible button can join a chord on the same sweep. Holding
+a button across a page change does not generate a new press. Read
+`pressed()`, `is_down()`, and `released()` through the index, or use
+`buttons.chord_pressed(Fx, Edit)` for two registered buttons. These
+queries still work during a blink's dark interval.
+
+Keep one `ButtonLights` in the scanner across page changes. Call
+`lights.apply` once per completed sweep. Blink cuts the light for
+50 ms every 1.28 s or 640 ms. Pulse follows a raised cosine over
+2.56 s or 1.28 s. Lamps at the same rate share a clock. The built-in
+waveforms use integer arithmetic and need no audio engine.
+
+The pulse minimum defaults to 5/128 (3.9% duty), chosen on an FM-1
+during a three-second fade. Some flicker is visible near the minimum.
+Use `ButtonLights::with_floor` to choose a floor from 5 through 128.
+The calibration diagnostic can still reach zero.
+
+### Toggle an effect
+
+Register a toggle before its first sweep. A steady label means the
+effect is available and off. Each press flips the effect once, even
+during a blink. Choose an animation for the on state or leave the
+default fast blink.
+
+```rust
+use fm1_controls::{Scan, buttons::*};
+use FunctionButtonId::{Env, Fx, Glo};
+
+let mut buttons = FunctionButtons::new();
+buttons.register_toggle(Fx);
+buttons.register_toggle(Env).pulse(Rate::Slow);
+buttons.register_toggle(Glo).pulse_on(Beat::Quarter);
+
+buttons.set_on(Fx, true); // Load a preset without a press.
+buttons.update(&Scan::default());
+assert!(buttons[Fx].is_on());
+assert!(!buttons[Fx].is_down());
+```
+
+Keep the page between sweeps and call `update` once per scan.
+`is_on()` reads the latch. The physical edges, held level, and chord
+queries still work. Repeating `register_toggle` preserves the latch and
+animation. Switching to `register` or calling `unregister` clears both.
+When rebuilding a page, restore the effect's state with `set_on`.
+
+### Follow a master tempo
+
+Declare the pulse length on the button. Pass one position from the
+transport to the whole panel. Synchronized pulses peak on the beat and
+fade to the calibrated floor halfway through their period. The free
+rates still use the board tick.
+
+```rust
+use fm1_controls::{Leds, buttons::*};
+use FunctionButtonId::{Arp, Seq};
+
+let mut buttons = FunctionButtons::new();
+buttons.register(Seq).pulse_on(Beat::Quarter);
+buttons.register(Arp).pulse_on(Beat::Half);
+let mut lights = ButtonLights::default();
+let mut leds = Leds::default();
+
+// This example master has 32 ticks per quarter note. One tick
+// advances the Q16 position by 65536 / 32 = 2048 units.
+let (board_tick, musical_ticks) = (50, 32_u32);
+let time = LightTime::synced(board_tick, musical_ticks.wrapping_mul(2048));
+lights.apply(&buttons, &mut leds, time);
+```
+
+Use the master's running position, including its whole beat count.
+Multiplying the current tempo by total elapsed time would jump at a
+tempo change. Supply a plain board tick when stopped to keep the labels
+lit. To pause at a particular brightness, repeat the same position.
+The PWM driver samples a running envelope every four sweeps (4.4 ms).
+
+### Supply a custom envelope
+
+For an external LFO call `modulate()` on a registered button and supply a
+unipolar Q15 sample per participating button through `apply_modulated`.
+The callback can use an existing LFO or beat clock. Do not advance a
+shared oscillator once per button.
+
+```rust
+use fm1_controls::{Leds, buttons::*};
+use FunctionButtonId::{Fx, Sel};
+
+let mut buttons = FunctionButtons::new();
+buttons.register(Fx).modulate();
+buttons.register(Sel).modulate();
+let mut lights = ButtonLights::default();
+let mut leds = Leds::default();
+let level = 8192_u16;
+lights.apply_modulated(&buttons, &mut leds, 0, |id| {
+    if id == Fx { level } else { 32767 - level }
+});
+```
+
+Build `./fm1/scripts/build-example.sh button-panel` to test this in the
+dark. Tap LFO to cycle through steady, blink, and pulse. SEL changes
+its fade speed. FX blinks while EDIT is available. ENV toggles a slow
+pulse. GLO toggles a quarter-note pulse while the master is running.
+Hold EDIT to blink it. SEQ pulses on quarter notes. Tap it to cycle
+from 120 BPM to 60 BPM, stop, and restart. ARP alternates between half
+and eighth notes. PLAY switches between warm and green. REC cycles
+through ready, armed, and recording indications without capturing audio.
+Hold HOME for two seconds to return to download mode.
+
+## Fade the labeled lamps
+
+Run `./fm1/scripts/build-example.sh button-lights` from the workspace root.
+The app-only diagnostic in `target/firmware/button-lights.fwsc` fades all
+14 button lamps from dark to full and back in about three seconds. PLAY
+alternates green and warm on successive cycles. The piano keys stay dark.
+The demo has no actions, display, or audio. Hold REC while powering on to
+return to the bootloader.
+
+For a custom envelope, pass a unipolar Q15 sample to `LedPwm::sample`
+after each completed panel sweep. Keep one driver per independent envelope.
+Use the result for every lamp that follows the same curve. At 10,000 column
+updates per second, 11 columns and four sweeps per pulse give a carrier of
+about 227 Hz. The driver carries fractions between pulses. At very low
+brightness some periods are entirely dark, which can make flicker visible.
+
 ## Encoder steps
 
 Use `turn_bounded` to move a position between two stops. Keep the position
