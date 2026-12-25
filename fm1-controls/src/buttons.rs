@@ -118,9 +118,9 @@ impl From<FunctionButtonId> for Button {
 /// Timing at the board's 100 Hz logical tick rate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Rate {
-    /// One blink every 1.28 seconds or one fade every 2.56 seconds.
+    /// Blink for 640 ms per half-cycle or fade over 2.56 seconds.
     Slow,
-    /// One blink every 640 ms or one fade every 1.28 seconds.
+    /// Blink for 320 ms per half-cycle or fade over 1.28 seconds.
     Fast,
 }
 
@@ -203,7 +203,9 @@ pub enum Animation {
     /// Full brightness.
     #[default]
     Steady,
-    /// Interrupt a steady lamp for 50 ms at a time.
+    /// A dim label at one sixth of full duty.
+    Dim,
+    /// Alternate equal intervals of full light and darkness.
     Blink(Rate),
     /// Raised-cosine fade from the calibrated minimum to full duty and back.
     Pulse(Rate),
@@ -219,7 +221,12 @@ impl Animation {
         *self = Self::Steady;
     }
 
-    /// Select a rectangular envelope.
+    /// Keep a disabled setting visible without changing the pulse floor.
+    pub fn dim(&mut self) {
+        *self = Self::Dim;
+    }
+
+    /// Select a square wave with equal on and off intervals.
     pub fn blink(&mut self, rate: Rate) {
         *self = Self::Blink(rate);
     }
@@ -374,11 +381,6 @@ impl PlayStopButton {
     pub const fn color(&self) -> PlayColor {
         self.color
     }
-
-    /// Select PLAY or STOP without changing the binding or pulse.
-    pub fn set_color(&mut self, color: PlayColor) {
-        self.color = color;
-    }
 }
 
 impl Deref for PlayStopButton {
@@ -392,23 +394,47 @@ impl Deref for PlayStopButton {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RecButton(FunctionButton);
 
-impl RecButton {
+impl Deref for RecButton {
+    type Target = FunctionButton;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Read a transport button and change only its lamp feedback.
+///
+/// A mutable reference to the whole slot would also let a caller restore
+/// a press from an earlier sweep. Shared dereferencing keeps the button's
+/// queries available without exposing the slot for assignment.
+#[derive(Debug)]
+pub struct Feedback<'a, T> {
+    button: &'a mut T,
+}
+
+impl<T> Deref for Feedback<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.button
+    }
+}
+
+impl Feedback<'_, PlayStopButton> {
+    /// Select PLAY or STOP without changing the binding or pulse.
+    pub fn set_color(&mut self, color: PlayColor) {
+        self.button.color = color;
+    }
+}
+
+impl Feedback<'_, RecButton> {
     /// Show recorder status only when this page listens for REC.
     pub fn set_recording(&mut self, state: Recording) {
-        if self.0.available() {
-            self.0.animation = match state {
+        if self.available() {
+            self.button.0.animation = match state {
                 Recording::Idle => Animation::Steady,
                 Recording::Armed => Animation::Blink(Rate::Slow),
                 Recording::Recording => Animation::Blink(Rate::Fast),
             };
         }
-    }
-}
-
-impl Deref for RecButton {
-    type Target = FunctionButton;
-    fn deref(&self) -> &Self::Target {
-        &self.0
     }
 }
 
@@ -447,9 +473,19 @@ impl FunctionButtons {
         &self.play
     }
 
-    /// Choose a PLAY/STOP color.
-    pub fn play_mut(&mut self) -> &mut PlayStopButton {
-        &mut self.play
+    /// Choose a PLAY/STOP color without replacing the sampled switch.
+    ///
+    /// ```compile_fail,E0594
+    /// use fm1_controls::{Scan, buttons::{ButtonGroup, FunctionButtons}};
+    /// let mut page = FunctionButtons::new();
+    /// let previous = *page.play();
+    /// page.update(&Scan::default());
+    /// *page.play_mut() = previous;
+    /// ```
+    pub fn play_mut(&mut self) -> Feedback<'_, PlayStopButton> {
+        Feedback {
+            button: &mut self.play,
+        }
     }
 
     /// Read REC and its indication.
@@ -458,14 +494,36 @@ impl FunctionButtons {
         &self.rec
     }
 
-    /// Choose a recorder indication.
-    pub fn rec_mut(&mut self) -> &mut RecButton {
-        &mut self.rec
+    /// Choose a recorder indication without resetting its registration.
+    ///
+    /// ```compile_fail,E0594
+    /// use fm1_controls::buttons::{FunctionButtons, RecButton};
+    /// let mut page = FunctionButtons::new();
+    /// *page.rec_mut() = RecButton::default();
+    /// ```
+    pub fn rec_mut(&mut self) -> Feedback<'_, RecButton> {
+        Feedback {
+            button: &mut self.rec,
+        }
     }
 
-    /// Borrow both transport buttons for one update.
-    pub fn transport_mut(&mut self) -> (&mut PlayStopButton, &mut RecButton) {
-        (&mut self.play, &mut self.rec)
+    /// Borrow both lamps for one update while keeping both inputs read-only.
+    ///
+    /// ```compile_fail,E0594
+    /// use fm1_controls::buttons::FunctionButtons;
+    /// let mut page = FunctionButtons::new();
+    /// let (play, _) = page.transport_mut();
+    /// *play = *FunctionButtons::new().play();
+    /// ```
+    pub fn transport_mut(&mut self) -> (Feedback<'_, PlayStopButton>, Feedback<'_, RecButton>) {
+        (
+            Feedback {
+                button: &mut self.play,
+            },
+            Feedback {
+                button: &mut self.rec,
+            },
+        )
     }
 
     /// Restore a toggle from application state without creating a press.
@@ -550,7 +608,7 @@ impl ButtonGroup for FunctionButtons {
     }
 }
 
-/// One sweep's rectangular and raised-cosine outputs for one rate.
+/// One sweep's square-wave and raised-cosine outputs for one rate.
 struct Waveforms {
     blink: bool,
     pulse: bool,
@@ -558,15 +616,15 @@ struct Waveforms {
 
 impl Rate {
     fn sample(self, pwm: &mut LedPwm, tick: u32, floor: u8) -> Waveforms {
-        // The 100 Hz board tick gives a 1.28 s or 0.64 s rectangle.
-        // A five-tick gap is 50 ms at either rate. The two levels are
-        // exactly off and full, so the gate needs no fractional PWM.
-        let period = match self {
-            Self::Slow => 128_u8,
-            Self::Fast => 64_u8,
+        // At 100 Hz each tick is 10 ms. Bit 5 changes every 32 ticks
+        // (320 ms), bit 6 every 64 (640 ms). Both start lit and keep
+        // equal halves across tick wrap, even if a sweep arrives late.
+        let half_period = match self {
+            Self::Slow => 64_u8,
+            Self::Fast => 32_u8,
         };
         let t = tick.to_le_bytes()[0];
-        let blink = t & period.wrapping_sub(1) < period.wrapping_sub(5);
+        let blink = t & half_period == 0;
 
         // A smooth rise and fall take twice the blink period. One turn
         // is 65536 phase units, so 256 ticks require steps of 256 and
@@ -584,12 +642,42 @@ impl Rate {
     }
 }
 
+/// Sweep clock for [`Animation::Dim`]. [`ButtonLights`] normally owns it.
+/// If another task supplies lamp images asynchronously, keep this clock
+/// with the scanner so reusing an image never stretches a dim pulse.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DimPwm(u8);
+
+impl DimPwm {
+    /// Advance once per physical sweep and share the result across dim lamps.
+    #[inline]
+    #[must_use]
+    pub fn sample(&mut self) -> bool {
+        // One lit slot every six 1.1 ms sweeps gives 6.6 ms between
+        // pulses (about 152 Hz). A sustained 5/128 fade minimum would
+        // average only 36 pulses per second and can visibly flicker.
+        //
+        // A held pressure key can blank its column in phase 0 or 1 of
+        // the four-sweep touch scan. Six modulo four is two, so requests
+        // alternate between opposite phases. Even if both pressure keys
+        // share the column, at least one request in each pair survives.
+        let lit = self.0 == 0;
+        self.0 = if self.0 == 5 {
+            0
+        } else {
+            self.0.wrapping_add(1)
+        };
+        lit
+    }
+}
+
 /// Scanner-owned brightness history. Keep this when replacing a page.
 /// One PWM clock per built-in rate keeps matching labels in phase.
 /// Each external envelope gets its own fractional pulse accumulator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ButtonLights {
     floor: u8,
+    dim: DimPwm,
     slow: LedPwm,
     fast: LedPwm,
     synced: [LedPwm; Beat::COUNT],
@@ -603,7 +691,7 @@ impl Default for ButtonLights {
 }
 
 impl ButtonLights {
-    /// Minimum duty for active labels in lit sweeps per 128. The FM-1
+    /// Minimum pulse and modulation floor in lit sweeps per 128. The FM-1
     /// fade test found 5/128 low enough for contrast while still readable.
     /// Some flicker can be visible near the bottom of the fade.
     pub const MIN_FLOOR: u8 = 5;
@@ -614,6 +702,7 @@ impl ButtonLights {
     const fn new(floor: u8) -> Self {
         Self {
             floor,
+            dim: DimPwm(0),
             slow: LedPwm::new(),
             fast: LedPwm::new(),
             synced: [LedPwm::new(); Beat::COUNT],
@@ -621,7 +710,8 @@ impl ButtonLights {
         }
     }
 
-    /// Use a minimum from [`Self::MIN_FLOOR`] through 128 inclusive.
+    /// Set the pulse and modulation floor from [`Self::MIN_FLOOR`] through
+    /// 128 inclusive. [`Animation::Dim`] has its own fixed duty.
     /// The calibration diagnostic can still use the full range via [`LedPwm`].
     #[must_use]
     pub const fn with_floor(floor: u8) -> Option<Self> {
@@ -659,6 +749,8 @@ impl ButtonLights {
         let slow = Rate::Slow.sample(&mut self.slow, tick, self.floor);
         let fast = Rate::Fast.sample(&mut self.fast, tick, self.floor);
 
+        let dim = self.dim.sample();
+
         // Sample only requested divisions and advance each PWM driver
         // once per sweep, even when all twelve labels follow one beat.
         let mut pulses = [None; Beat::COUNT];
@@ -669,6 +761,7 @@ impl ButtonLights {
                 Some(Animation::Steady) => true,
                 Some(Animation::Blink(Rate::Slow)) => slow.blink,
                 Some(Animation::Blink(Rate::Fast)) => fast.blink,
+                Some(Animation::Dim) => dim,
                 Some(Animation::Pulse(Rate::Slow)) => slow.pulse,
                 Some(Animation::Pulse(Rate::Fast)) => fast.pulse,
                 Some(Animation::PulseOn(beat)) => match quarters_q16 {

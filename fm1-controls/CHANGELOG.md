@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   animation when on. The default is a fast blink.
 - Use `pulse_on` and `LightTime::synced` to follow a master position
   at whole, half, quarter, eighth, or sixteenth note intervals.
+- Use `Animation::Dim` for a label lit one sweep in six. Blink now
+  spends equal time on and off, 320 ms or 640 ms per half-cycle.
 - Drive lamp brightness with `LedPwm` and try the `button-lights` example.
 
 ## 0.3.0 (2026-12-23)

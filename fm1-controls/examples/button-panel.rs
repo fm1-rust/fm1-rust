@@ -122,7 +122,7 @@ impl Demo {
         if page[Lfo].pressed() {
             let light = page.register(Lfo);
             match light {
-                Animation::Steady => light.blink(Rate::Fast),
+                Animation::Steady | Animation::Dim => light.blink(Rate::Fast),
                 Animation::Blink(_) => light.pulse(Rate::Slow),
                 Animation::Pulse(_) | Animation::PulseOn(_) | Animation::Modulated => {
                     light.steady()
@@ -154,7 +154,7 @@ impl Demo {
             page.register(Edit).steady();
         }
 
-        let (play, rec) = page.transport_mut();
+        let (mut play, mut rec) = page.transport_mut();
         if play.pressed() {
             play.set_color(match play.color() {
                 PlayColor::Green => PlayColor::Amber,

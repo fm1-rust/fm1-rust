@@ -83,11 +83,40 @@ a button across a page change does not generate a new press. Read
 `buttons.chord_pressed(Fx, Edit)` for two registered buttons. These
 queries still work during a blink's dark interval.
 
+Use `play_mut()` and `rec_mut()` to change transport feedback. These
+handles also expose the button's read-only queries. Updating a lamp
+cannot replace the sampled input or the button's registration. To
+borrow both lamps together, bind each handle with `mut`.
+
+```rust
+use fm1_controls::{PlayColor, buttons::*};
+
+let mut buttons = FunctionButtons::new();
+buttons.register(FunctionButtonId::Play);
+buttons.register(FunctionButtonId::Rec);
+let (mut play, mut rec) = buttons.transport_mut();
+play.set_color(PlayColor::Green);
+rec.set_recording(Recording::Armed);
+assert!(play.available() && rec.available());
+```
+
 Keep one `ButtonLights` in the scanner across page changes. Call
-`lights.apply` once per completed sweep. Blink cuts the light for
-50 ms every 1.28 s or 640 ms. Pulse follows a raised cosine over
+`lights.apply` once per completed sweep. Blink alternates equal
+intervals of light and darkness. Each half lasts 320 ms at
+`Rate::Fast` or 640 ms at `Rate::Slow`. Pulse follows a raised cosine over
 2.56 s or 1.28 s. Lamps at the same rate share a clock. The built-in
 waveforms use integer arithmetic and need no audio engine.
+
+Use `buttons.register(Sel).dim()` to show a setting that is off but
+can still be turned on. Call `steady()` for full brightness when on.
+Dim requests one lit sweep in six (16.7% duty), independently of the
+pulse floor. At 1.1 ms per sweep the pulses are 6.6 ms apart. They
+alternate between opposite phases of the four-sweep touch scan.
+Even when two pressure keys share the column, they can suppress
+at most one of every two consecutive requests.
+If a scanner repeats images from a slower task, send the dim setting
+with the image and sample one scanner-owned `DimPwm` per sweep for
+all dim lamps, even when the image has not changed.
 
 The pulse minimum defaults to 5/128 (3.9% duty), chosen on an FM-1
 during a three-second fade. Some flicker is visible near the minimum.
