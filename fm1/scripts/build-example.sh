@@ -26,7 +26,7 @@ case "$example" in
     usb-serial) set -- --features usb-embassy,usb-log ;;
     usb-export) set -- --features usb-embassy ;;
     mix-bench) package=fm1-audio; set -- ;;
-    copex-bench) package=pi32v2-copex; set -- ;;
+    copex-bench) package=pi32v2; set -- ;;
     usb-window) set -- --features usb-window-probe,embedded-graphics ;;
     usb-log) package=fm1-rticx; set -- --features usb-log,rtt ;;
     rticx-battery|rticx-blink|rticx-lamp-cal|rticx-controls) package=fm1-rticx; set -- ;;
@@ -67,6 +67,8 @@ export CARGO_TARGET_PI32V2_NONE_LINKER="$root/scripts/pi32v2-ld.sh"
 # Keep CI's target checks separate from the host packager's flags.
 export RUSTFLAGS="${PI32V2_RUSTFLAGS:-${CARGO_BUILD_RUSTFLAGS:-} -Dlinker-messages} -C link-arg=-Tfm1.ld"
 case "$example" in
+    # pi32v2 Rust 1.100.1-4 predates target_feature="copex". The FM-1 target selects ac791n.
+    copex-bench) RUSTFLAGS="$RUSTFLAGS --cfg pi32v2_legacy_copex" ;;
     stack-test) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tstack-test.x -C llvm-args=-pi32v2-large-program=true" ;;
     sd-card|usb-browser|usb-diagnostic|usb-instrument|usb-serial|usb-export) RUSTFLAGS="$RUSTFLAGS -C link-arg=-T$root/../fm1-fat32/examples/usb-browser/stack.x" ;;
     firmware-update|flash-store*) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tfm1-storage.x -C link-arg=--emit-relocs" ;;

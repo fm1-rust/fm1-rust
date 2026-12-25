@@ -11,9 +11,10 @@
 
 macro_rules! runtime {
     ($($(#[$doc:meta])* $name:ident($($arg:ident),+) = $copex:ident, $libm:ident;)+) => {
-        #[cfg(copex)]
-        // SAFETY: compiler-rt defines each of these as a C function of floats
-        // that returns a float. They access no memory and accept every argument.
+        #[cfg(target_arch = "pi32v2")]
+        // SAFETY: pi32v2 compiler-rt exports these non-unwinding C functions
+        // with one or two f32 arguments and an f32 result. All inputs are
+        // accepted by value. The parent module requires a CPU with COPEX.
         unsafe extern "C" {
             $(safe fn $copex($($arg: f32),+) -> f32;)+
         }
@@ -23,9 +24,9 @@ macro_rules! runtime {
             #[inline]
             #[must_use]
             pub fn $name($($arg: f32),+) -> f32 {
-                #[cfg(copex)]
+                #[cfg(target_arch = "pi32v2")]
                 return $copex($($arg),+);
-                #[cfg(not(copex))]
+                #[cfg(not(target_arch = "pi32v2"))]
                 libm::$libm($($arg),+)
             }
         )+
@@ -34,7 +35,7 @@ macro_rules! runtime {
 
 runtime! {
     /// sin(x). Near a zero other than x = 0, the error is about 2e-7 absolute.
-    /// It grows with |x|, as in [`crate::sin`].
+    /// It grows with |x|, as in [`crate::copex::sin`].
     sin(x) = __copex_sinf, sinf;
     /// cos(x), with the error of [`sin`] near every zero.
     cos(x) = __copex_cosf, cosf;

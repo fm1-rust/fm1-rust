@@ -1,6 +1,7 @@
-#![doc = include_str!("../README.md")]
-#![cfg_attr(not(test), no_std)]
-#![cfg_attr(copex, feature(asm_experimental_arch))]
+//! Approximate single-precision math using the AC791N CORDIC unit.
+//!
+//! Use these inline functions for finite signals within their documented
+//! ranges. Use [`full`] for arbitrary inputs. Host builds use `libm`.
 
 pub mod full;
 mod unit;

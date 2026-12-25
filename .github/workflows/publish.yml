@@ -13,7 +13,7 @@ on:
       - 'fm1-graphics/v*'
       - 'fm1-rticx/v*'
       - 'fm1-usb/v*'
-      - 'pi32v2-copex/v*'
+      - 'pi32v2/v*'
       - 'rticx-pi32v2-macro/v*'
       - 'rticx-pi32v2/v*'
       - 'wl82-hal/v*'
@@ -72,7 +72,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/pi32v2-firmware.yml
     with:
-      package: ${{ contains(fromJSON('["fm1","fm1-bluetooth","fm1-fat32","pi32v2-copex"]'), needs.verify.outputs.package) && needs.verify.outputs.package || 'fm1-rticx' }}
+      package: ${{ contains(fromJSON('["fm1","fm1-bluetooth","fm1-fat32","pi32v2"]'), needs.verify.outputs.package) && needs.verify.outputs.package || 'fm1-rticx' }}
       archive: ${{ needs.verify.outputs.package }}
 
   publish:

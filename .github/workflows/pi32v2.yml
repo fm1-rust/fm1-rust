@@ -1,21 +1,21 @@
-name: pi32v2-copex
+name: pi32v2
 
 on:
   pull_request:
-    paths: &pi32v2-copex-paths
-      - 'pi32v2-copex/**'
+    paths: &pi32v2-paths
+      - 'pi32v2/**'
       - 'fm1/**'
       - 'fm1-graphics/**'
       - Cargo.toml
       - Cargo.lock
       - '.cargo/**'
       - .github/scripts/build-firmware.sh
-      - .github/workflows/pi32v2-copex.yml
+      - .github/workflows/pi32v2.yml
       - .github/workflows/pi32v2-build.yml
       - .github/workflows/pi32v2-firmware.yml
   push:
     branches: [main]
-    paths: *pi32v2-copex-paths
+    paths: *pi32v2-paths
   workflow_dispatch:
 
 permissions:
@@ -37,10 +37,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
-      - run: cargo +stable test -p pi32v2-copex --all-features --locked
+      - run: cargo +stable test -p pi32v2 --all-features --locked
+      - run: cargo +stable test -p pi32v2 --all-features --locked --example copex-bench
 
   # Compiles the inline assembly and links the runtime functions.
   firmware:
     uses: ./.github/workflows/pi32v2-firmware.yml
     with:
-      package: pi32v2-copex
+      package: pi32v2

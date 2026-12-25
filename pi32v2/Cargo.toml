@@ -1,13 +1,13 @@
 [package]
-name = "pi32v2-copex"
-description = "Fast approximate f32 math with the AC791N's CORDIC instruction"
+name = "pi32v2"
+description = "CPU instructions, register reads, and COPEX math for JieLi pi32v2"
 version = "0.1.0-pre"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT"
 repository = "https://github.com/fm1-rust/fm1-rust"
 keywords = ["pi32v2", "ac791n", "cordic", "math", "dsp"]
-categories = ["embedded", "mathematics", "no-std::no-alloc"]
+categories = ["embedded", "hardware-support", "mathematics", "no-std::no-alloc"]
 
 [target.'cfg(not(target_arch = "pi32v2"))'.dependencies]
 libm = "0.2"
