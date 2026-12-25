@@ -1431,7 +1431,8 @@ intentionally submit to this crate under the [MIT License][mit].
 [blink-origin]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink-rust
 [c-blink]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink
 [blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.3/fm1/examples/blink.rs
-[rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-4llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
+[rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-4
+[llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
 [audio-clock]: https://github.com/fm1-rust/fm1-rust/blob/main/docs/audio-clock/README.md
 [flasher]: https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md
 [felucca]: https://github.com/hugelton/felucca-bsp/tree/2a5af3dfc8bccb92e37d48a3e7e0bf9a5827e51f/boards/fm1
