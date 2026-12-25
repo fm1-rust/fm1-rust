@@ -2,13 +2,14 @@
 
 pub use imp::{cos_sin_pi, exp, gain_sqrt, hypot_angle, ln};
 
-#[cfg(copex)]
+#[cfg(target_arch = "pi32v2")]
 mod imp {
     use core::arch::asm;
 
     #[inline(always)]
     fn copex<const MODE: u32>(mut x: f32, mut y: f32) -> (f32, f32) {
-        // SAFETY: Every mode used below only computes r0 and r1 from r0 and r1.
+        // SAFETY: The parent module requires a CPU with COPEX. Modes 16, 17,
+        // 22, 23, and 24 only compute r0 and r1 from the initialized pair.
         // The instruction leaves memory, the stack, and the flags alone, and its
         // result does not depend on earlier uses.
         unsafe {
@@ -51,7 +52,7 @@ mod imp {
     }
 }
 
-#[cfg(not(copex))]
+#[cfg(not(target_arch = "pi32v2"))]
 mod imp {
     use core::{f32::consts::FRAC_1_PI, f64::consts::PI};
 

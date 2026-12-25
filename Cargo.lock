@@ -1445,7 +1445,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pi32v2-copex"
+name = "pi32v2"
 version = "0.1.0-pre"
 dependencies = [
  "fm1",

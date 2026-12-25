@@ -6,7 +6,7 @@
 use core::hint::black_box;
 use fm1::{Board, display::SpiClock, enter_download_mode, entry, time::cycles};
 use fm1_graphics::{TextGrid, palette};
-use pi32v2_copex::{self as fast, full};
+use pi32v2::copex::{self as fast, full};
 
 entry!(bench);
 
@@ -110,23 +110,63 @@ fn show(mut board: Board, results: [Reading; 8]) -> ! {
     let mut lcd = board.display.init_with_clock(SpiClock::Div1).expect("LCD");
     let mut grid = TextGrid::new();
     grid.invalidate();
-    grid.text(0, 0, "256 CALLS / 24 MHZ", palette::WHITE);
-    grid.text(0, 2, "       LIBM FULL FAST", palette::CYAN);
-    for (r, row) in results.into_iter().zip(3..) {
-        grid.text(0, row, r.name, palette::WHITE);
-        grid.number(5, row, 6, r.libm, palette::MUTED);
-        if r.accurate {
-            grid.number(12, row, 4, r.full, palette::GREEN);
-            grid.number(17, row, 4, r.fast, palette::GREEN);
-        } else {
-            grid.text(12, row, "FAIL", palette::RED);
-        }
-    }
-    grid.text(0, 13, "PLAY TO EXIT", palette::MUTED);
+    timings(&mut grid, results);
+    #[cfg(target_arch = "pi32v2")]
+    cpu(&mut grid);
+    grid.text(0, 14, "PLAY TO EXIT", palette::MUTED);
     grid.paint(&mut lcd).expect("write timings");
     lcd.flush().expect("finish display transfer");
     while !board.panel.button().is_pressed() {}
     enter_download_mode()
+}
+
+fn timings(grid: &mut TextGrid, results: [Reading; 8]) {
+    grid.text(0, 0, "256 CALLS / 24 MHZ", palette::WHITE);
+    grid.text(0, 1, "      LIBM FULL FAST", palette::CYAN);
+    for (r, row) in results.into_iter().zip(2..) {
+        grid.text(0, row, r.name, palette::WHITE);
+        // Borrow the gap before FULL when a slow LIBM run needs six digits.
+        let width = if r.libm >= 100_000 { 6 } else { 5 };
+        grid.number(5, row, width, r.libm, palette::MUTED);
+        if r.accurate {
+            grid.number(11, row, 4, r.full, palette::GREEN);
+            grid.number(16, row, 4, r.fast, palette::GREEN);
+        } else {
+            grid.text(11, row, "FAIL", palette::RED);
+        }
+    }
+}
+
+#[cfg(target_arch = "pi32v2")]
+fn cpu(grid: &mut TextGrid) {
+    use pi32v2::{asm, register};
+
+    // Exercise the instructions outside the timed loops. The polling demo
+    // has no interrupt set up to wake the core from IDLE.
+    asm::nop();
+    asm::csync();
+    asm::ssync();
+    grid.text(0, 10, "CPU    ICFG", palette::CYAN);
+    grid.number(3, 10, 1, register::cnum(), palette::WHITE);
+    grid.text(12, 10, hex(register::icfg()), palette::WHITE);
+    for (row, name, value) in [
+        (11, "SP", register::sp()),
+        (12, "USP", register::usp()),
+        (13, "SSP", register::ssp()),
+    ] {
+        grid.text(0, row, name, palette::CYAN);
+        grid.text(4, row, hex(value), palette::WHITE);
+    }
+}
+
+#[cfg(any(target_arch = "pi32v2", test))]
+fn hex(mut value: u32) -> [u8; 8] {
+    let mut digits = [0; 8];
+    for digit in digits.iter_mut().rev() {
+        *digit = b"0123456789ABCDEF"[(value & 15) as usize];
+        value >>= 4;
+    }
+    digits
 }
 
 #[cfg(target_os = "none")]
@@ -141,4 +181,37 @@ fn results_agree_with_libm() {
     for r in measurements() {
         assert!(r.accurate, "{}", r.name);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn timings_fit_the_lcd() {
+    let reading = Reading {
+        name: "ATAN2",
+        libm: 12345,
+        full: 6789,
+        fast: 1234,
+        accurate: true,
+    };
+    let mut grid = TextGrid::new();
+    grid.invalidate();
+    let mut results = [reading; 8];
+    results[1].libm = 123_456;
+    timings(&mut grid, results);
+    let pending = grid.pending().expect("redraw");
+    let mut bytes = pending.cells().skip(TextGrid::COLUMNS).map(|cell| cell.ch);
+    for row in [
+        b"      LIBM FULL FAST",
+        b"ATAN212345 6789 1234",
+        b"ATAN21234566789 1234",
+    ] {
+        assert_eq!(row.len(), TextGrid::COLUMNS);
+        assert!(
+            bytes
+                .by_ref()
+                .take(TextGrid::COLUMNS)
+                .eq(row.iter().copied())
+        );
+    }
+    assert_eq!(hex(0x01c7_c000), *b"01C7C000");
 }

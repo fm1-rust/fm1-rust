@@ -1,7 +1,7 @@
 //! The ranges and errors in the documentation, against f64 results. A host
 //! checks the scaling, clamps, and special cases around the instruction.
 use core::f64::consts::PI;
-use pi32v2_copex as fast;
+use pi32v2::copex as fast;
 
 const HALF_TURN: f32 = core::f32::consts::PI;
 

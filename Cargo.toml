@@ -11,7 +11,7 @@ members = [
     "fm1-graphics",
     "fm1-rticx",
     "fm1-usb",
-    "pi32v2-copex",
+    "pi32v2",
     "rticx-pi32v2",
     "rticx-pi32v2-macro",
     "wl82-hal",
@@ -26,7 +26,7 @@ default-members = [
     "fm1-controls",
     "fm1-graphics",
     "fm1-rticx",
-    "pi32v2-copex",
+    "pi32v2",
     "rticx-pi32v2",
     "rticx-pi32v2-macro",
 ]
