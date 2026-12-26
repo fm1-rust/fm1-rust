@@ -57,7 +57,7 @@ fn begin(radio: &mut Radio) -> u32 {
     radio.state.in_ble_irq = true;
     radio.state.reconfigured = false;
     let start = cycles();
-    radio.rf.interrupt();
+    radio.trace.interrupt();
     start
 }
 

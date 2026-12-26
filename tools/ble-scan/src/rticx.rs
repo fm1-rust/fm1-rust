@@ -230,7 +230,7 @@ mod app {
         grid.text(0, 0, b"RTICX / BLE TEST D  ", palette::CYAN);
         grid.text(0, 1, b"STARTING RADIO", palette::AMBER);
         grid.paint(&mut lcd).expect("boot status");
-        let (port, link) = match Controller::prepare(board.bluetooth) {
+        let (port, link) = match Controller::prepare(board.radio.bluetooth()) {
             Ok(port) => (Some(port), Link::initial("STARTING HOST", palette::CYAN)),
             Err(err) => (None, Link::initial(start_error::message(err), palette::RED)),
         };

@@ -172,6 +172,10 @@ pub fn cycles() -> u32 {
     }
 }
 pub(crate) fn wait_cycles(span: u32) {
+    // The host timer can advance by a full millisecond per read. Record
+    // the requested ticks before that rounding hides short settling delays.
+    #[cfg(all(test, feature = "bluetooth"))]
+    crate::test_board::record_wait(span);
     let start = cycles();
     while cycles().wrapping_sub(start) < span {}
 }

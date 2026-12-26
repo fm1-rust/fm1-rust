@@ -61,7 +61,7 @@ from starting. Move the board fields into their tasks. For example,
 `board.display` owns SPI1 and `board.timers` owns TIMER4 and TIMER5.
 `board.timer2` is an independent [WL82 HAL](../wl82-hal/) handle. Move
 it into an alarm before or after moving `board.timers`. With `bluetooth`
-enabled, `board.bluetooth` owns the BLE baseband and RNG.
+enabled, `board.radio` owns WL82 startup, the BLE baseband, and the RNG.
 
 The HAL programs TIMER4 and TIMER5. The BSP sets the crystal frequency,
 routes interrupts, and keeps a 100 Hz clock. With an external runtime,
@@ -110,7 +110,7 @@ queries return `None` on the host.
 | `board.headphones` | Read the raw PB5 jack switch with `is_inserted()` or `InputPin`. |
 | `board.take_power()` | Read the 5 V detector, charger and boot reset flags. Arm or feed the watchdog and reboot the instrument. For battery level, enable PB1 sampling on either panel scanner. |
 | `board.trs_midi.into_rx()` | Receive raw MIDI bytes from the TRS input. Optional features provide a `midly` event adapter and blocking `embedded-io` reads. |
-| `board.bluetooth` | With the `bluetooth` feature, start the WL82 radio once per boot. |
+| `board.radio` | With the `bluetooth` feature, select Bluetooth once per boot with `board.radio.bluetooth()`. |
 | `board.take_storage()` | With `flash-storage`, save and restore independent byte records. The default layout holds two records of up to 3,584 bytes each. |
 | `board.take_cache_ram()` | Use 1 to 7 of the eight 4 KiB data-cache ways as extra SRAM with `into_words(ways)`. Each word is tested first. For CPU0 only, with CPU1 held. Large constant tables in flash become slower to read. |
 | `board.take_usb()` | Claim USB0 once for a USB device or a USB drive host. |
@@ -416,9 +416,14 @@ The FM-1's PLAY button returns to download mode.
 
 ### Bluetooth LE radio
 
-The `bluetooth` feature exposes the WL82 radio through `fm1::bluetooth`.
-The BSP handles calibration, DMA, and CPU0 interrupts 29 and 45. Protocol
+The `bluetooth` feature gives the board one `fm1::radio::RadioPort`.
+Call `board.radio.bluetooth()` to consume it and obtain a
+`fm1::bluetooth::BluetoothPort`. Selection leaves the hardware idle.
+When you call `BluetoothPort::start`, `fm1::radio` runs the V15 program,
+measures the trims, and enables the radio path. `fm1::bluetooth` sets up
+the modem, baseband, DMA, and CPU0 interrupts 29 and 45. Protocol
 implementations supply a `Handler` and use `Storage` for its state.
+
 To use TrouBLE, enable `trouble` or `trouble-peripheral` in
 [`fm1-bluetooth`][ble-stack]. Its [in-process HCI controller](../fm1-bluetooth/README.md#using-another-host-over-hci)
 connects the radio to `trouble-host` through `bt-hci`. The BSP itself
@@ -500,16 +505,18 @@ previous encoder so they run without RF hardware.
 
 For BLE MIDI, add [`fm1-bluetooth`][ble-stack] with its default `fm1`
 feature. This enables `fm1/bluetooth` and provides the `BluetoothExt`
-trait for `board.bluetooth`.
-Call any `board.take_*` methods you need before moving `board.bluetooth`,
+trait for the selected `BluetoothPort`.
+Call any `board.take_*` methods you need before moving `board.radio`,
 since those methods borrow the whole board. Start the radio on CPU0 before
 launching CPU1 or streaming audio. Startup consumes the only Bluetooth port.
 The radio stays reserved until reset, even if startup fails or you drop
 the running handle.
 
-Run `cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth`
-on the host. Use the [Hercules monitor][ble-monitor] to check MIDI input,
-encryption, and reconnection on the FM-1.
+Run `cargo test --locked -p fm1 --features bluetooth` on the host.
+Use the [Hercules monitor][ble-monitor] and [RTICX waveform](../tools/ble-scan/README.md#rticx-audio-and-bluetooth)
+to check MIDI input, encryption, and reconnection on the FM-1. Use the
+[wireless MIDI keyboard](../tools/ble-scan/README.md#wireless-midi-keyboard)
+to check reconnection in the peripheral role.
 
 #### Checking startup and drivers with Kani
 
@@ -1426,7 +1433,8 @@ and [USB host changes](https://github.com/substatica/flutter-fm1/blob/beta-usb-s
 
 ### Bluetooth sources
 
-The `bluetooth` feature includes the [WL82 driver](src/bluetooth/)
+The `bluetooth` feature includes [WL82 startup](src/radio/) and the
+[Bluetooth driver](src/bluetooth/)
 translated from [`felucca-bsp`][ble-notice]. The [interrupt entry
 points](runtime/ble_entry.S) adapt [Henri David's WL82 code][ble-irq].
 See the [protocol stack's source history][ble-stack] for the relationship

@@ -7,7 +7,7 @@ use crate::time::{Timers, cycles};
 use core::ptr::{read_volatile, write_volatile};
 
 #[repr(u8)]
-pub(in crate::bluetooth) enum Step {
+pub(crate) enum Step {
     RfInit = 3,
     BasebandInit = 4,
     LinkStop = 7,
@@ -18,7 +18,7 @@ pub(in crate::bluetooth) enum Step {
 
 #[derive(Default)]
 #[repr(C)]
-pub(super) struct Trace {
+pub(crate) struct Trace {
     now: u32,
     irqs: u32,
     prev: u32,
@@ -56,7 +56,7 @@ impl Stats {
 }
 
 impl Trace {
-    pub(super) fn step(&mut self, step: Step) {
+    pub(crate) fn step(&mut self, step: Step) {
         let index = step as u8;
         let now = 0xb100_0000 | (u32::from(index) << 16) | (load(&self.now) & 0xffff);
         store(&mut self.now, now);
@@ -71,12 +71,12 @@ impl Trace {
         store(&mut self.now, now);
     }
 
-    pub(super) fn interrupt(&mut self) {
+    pub(crate) fn interrupt(&mut self) {
         let count = load(&self.irqs).wrapping_add(1);
         store(&mut self.irqs, count);
     }
 
-    pub(super) fn stop(&mut self, value: u32) {
+    pub(crate) fn stop(&mut self, value: u32) {
         store(&mut self.stop, value);
     }
 

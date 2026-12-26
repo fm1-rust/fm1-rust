@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
-//! WL82 clocks, interrupt vectors, and baseband register access.
+//! WL82 Bluetooth modem, interrupt vectors, and baseband register access.
 
-use super::rf::{Rf, Trims};
-use super::tables::ble_rf_agc;
+use super::agc::AGC;
 use super::{Radio, sync_peripherals};
+pub(super) use crate::radio::{CYCLES_PER_US, elapsed_us};
 use crate::registers::{read, write};
-use crate::time::{Timers, cycles, wait_cycles};
+use crate::time::cycles;
 use core::sync::atomic::{Ordering, compiler_fence};
 use wl82_pac::Interrupt::{self, BLE_EVENT, BLE_RX};
 
@@ -84,19 +84,6 @@ impl IrqMask {
             Self(previous)
         })
     }
-}
-
-pub(super) const CYCLES_PER_US: u32 = Timers::CRYSTAL_HZ / 1_000_000;
-
-// The radio uses the free-running crystal counter even when the panel
-// changes the TIMER5 interrupt rate. Subtract before rounding so a wrap
-// between samples still yields the correct elapsed time.
-pub(super) fn elapsed_us(start: u32) -> u32 {
-    cycles().wrapping_sub(start) / CYCLES_PER_US
-}
-
-pub(super) fn delay_us(us: u32) {
-    wait_cycles(us.wrapping_mul(CYCLES_PER_US));
 }
 
 // One CPU0 radio owns one hardware link. The command word places the
@@ -316,30 +303,13 @@ const _: () = assert!(align_of::<PllTable>() == 32);
 #[cfg_attr(fm1, unsafe(link_section = ".fm1_radio"))]
 static mut PLL: PllTable = PllTable([[0; 3]; 81]);
 
-/// Finish the V15 program with the clock switch, PLL table, and AGC load.
+/// Install the Bluetooth PLL, gain table, and measured modem corrections.
 ///
 /// # Safety
 /// CPU0 must own the idle radio with both BLE vectors masked and have
 /// exclusive access to `PLL` until its address is published. Keep the table
 /// in DMA-accessible SRAM and leave it unchanged while the radio can read it.
-pub(super) unsafe fn start_rf(clock: &mut crate::bluetooth::RfClock, rf: &mut Rf, trims: &Trims) {
-    use crate::registers::{read, write};
-
-    if rf.ran() {
-        return;
-    }
-    rf.run(trims);
-    rf.section(14);
-    clock.select();
-
-    // These are separate transitions. Allow 100 us to settle after each.
-    delay_us(100);
-    write(0x14000, read(0x14000) | (1 << 7));
-    delay_us(100);
-    write(0x14000, (read(0x14000) & !(0x1f << 16)) | (0xc << 16));
-    delay_us(100);
-    write(0x14000, read(0x14000) | 1);
-    delay_us(100);
+pub(super) unsafe fn start_modem(rf: &crate::radio::Rf) {
     write(0x2fc40, read(0x2fc40) | (1 << 10));
     write(0x20000, 0xc000_0000);
     write(0x2fc40, 0xffff);
@@ -359,7 +329,7 @@ pub(super) unsafe fn start_rf(clock: &mut crate::bluetooth::RfClock, rf: &mut Rf
     write(0x2fc88, crate::registers::bus_address(pll));
 
     write(0x2fd98, 0);
-    for &gain in &ble_rf_agc {
+    for &gain in &AGC {
         write(0x2fd9c, gain);
     }
     write(0x2fc20, 0);
@@ -388,7 +358,6 @@ pub(super) unsafe fn start_rf(clock: &mut crate::bluetooth::RfClock, rf: &mut Rf
     write(0x2fc98, 0x0236_0236);
     write(0x2fc9c, 0x3636_0008);
     write(0x2fca0, 0x3636);
-    rf.section(15);
 }
 
 /// # Safety
@@ -434,6 +403,105 @@ pub(super) unsafe fn start_baseband(radio: &mut Radio, base: u32, size: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bluetooth_modem_settles_and_publishes_the_pll_after_path_selection() {
+        use crate::radio::{Rf, Startup, Trace};
+        use crate::test_board::RadioEvent::{WaitCycles, Write};
+
+        // Keep all cases in one test so the runner cannot start two
+        // concurrent users of the DMA table. None selects reset trims.
+        let run = |detector: Option<bool>| {
+            // Poison every word before each run so neither reset zeros nor
+            // a previous initialization can conceal a skipped store.
+            // SAFETY: This test is the only host user of PLL. At this point
+            // there are no live table borrows and no DMA or interrupt users.
+            unsafe { PLL = PllTable([[u32::MAX; 3]; 81]) };
+            let check_pll = |address| {
+                assert_eq!(address, crate::registers::bus_address(&raw const PLL));
+                // SAFETY: The model calls us synchronously at publication,
+                // after the exclusive fill and before any further writes.
+                // Copy the initialized entries without borrowing the static.
+                let entries = unsafe { PLL.0 };
+                for (channel, entry) in (0u8..).zip(entries) {
+                    let first = u32::from_le_bytes([channel, channel, 0, 0]);
+                    assert_eq!(entry, [first, 0, 0], "PLL channel {channel}");
+                }
+            };
+            let events =
+                crate::test_board::record_radio_start(detector == Some(true), check_pll, || {
+                    let modem = |rf: &Rf| {
+                        // SAFETY: Only this test touches PLL on the host.
+                        // The register model has no interrupt or DMA readers.
+                        unsafe { start_modem(rf) };
+                    };
+                    let startup = Startup::new();
+                    if let Some(ready) = detector {
+                        let calibrated = startup.configure(&mut Trace::default(), modem);
+                        assert_eq!(calibrated, ready);
+                    } else {
+                        modem(&startup.enable_uncalibrated_path());
+                    }
+                });
+
+            // At 24 MHz each 100 us wait is 2,400 crystal ticks. Pin the
+            // four gaps individually, including the one before modem setup.
+            let path = events
+                .iter()
+                .position(|event| matches!(event, Write(0x10010, _)))
+                .expect("RF clock selection");
+            let sequence = [
+                Write(0x10010, 0x5aa5_3fff),
+                WaitCycles(2_400),
+                Write(0x14000, 0xa51f_0380),
+                WaitCycles(2_400),
+                Write(0x14000, 0xa50c_0380),
+                WaitCycles(2_400),
+                Write(0x14000, 0xa50c_0381),
+                WaitCycles(2_400),
+                Write(0x2fc40, 0x400),
+            ];
+            assert_eq!(events[path..].first_chunk(), Some(&sequence));
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, Write(0x2fc88, _)))
+            );
+            events
+        };
+
+        // Miri checks the unsafe table fill and publication on the short
+        // path. Interpreting all the V15 polls exceeds the CI time limit.
+        run(None);
+        if cfg!(miri) {
+            return;
+        }
+
+        // Reference traces from start_rf on 849fe51, with wait_cycles
+        // requests interleaved with writes. Failed calibration must still
+        // finish the path transitions, PLL setup, and modem corrections.
+        let crc = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
+        for (ready, count, expected) in [(true, 44_943, 0x8d1b_b2a6), (false, 135_501, 0xbb6a_a869)]
+        {
+            let events = run(Some(ready));
+            assert_eq!(events.len(), count);
+
+            // Encode each event as two little-endian words. An unaligned
+            // address cannot name a WL82 register, so use all ones for a
+            // wait. Normalize the independently checked PLL pointer.
+            let mut digest = crc.digest();
+            for event in events {
+                let (address, value) = match event {
+                    WaitCycles(span) => (u32::MAX, span),
+                    Write(0x2fc88, _) => (0x2fc88, 0),
+                    Write(addr, word) => (u32::try_from(addr).expect("WL82 address"), word),
+                };
+                digest.update(&address.to_le_bytes());
+                digest.update(&value.to_le_bytes());
+            }
+            assert_eq!(digest.finalize(), expected);
+        }
+    }
 
     #[test]
     fn stop_waits_for_idle_across_timer_wrap() {

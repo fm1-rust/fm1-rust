@@ -9,10 +9,10 @@ use super::adapter::{Device, Radio};
 use super::baseband::{BB, Stop, open, set_priority, set_window, stop as stop_link, write_address};
 use super::dma::{Report, prepare_rx, release_rx, rx_pdu, rx_ready, wipe_rx, write_payload};
 use super::registers::elapsed_us;
-use super::rf::Step;
 use super::state::{Advertising, AdvertisingRx};
 use super::{Mode, sync_peripherals};
 use crate::bluetooth::Handler;
+use crate::radio::Step;
 use crate::registers::ssync;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -46,7 +46,7 @@ fn program(radio: &mut Radio) {
         if !open(radio) {
             return;
         }
-        radio.rf.step(Step::AdvertisingSetup);
+        radio.trace.step(Step::AdvertisingSetup);
         set_priority(26);
         write_volatile(&raw mut BB.block.cb.crcword[0], 0x5555);
         write_volatile(&raw mut BB.block.cb.crcword[1], 0x55);
@@ -81,7 +81,7 @@ fn program(radio: &mut Radio) {
         radio.link.start_discovery();
         radio.state.mode = Mode::Advertising;
         radio.state.reconfigured = true;
-        radio.rf.step(Step::AdvertisingStarted);
+        radio.trace.step(Step::AdvertisingStarted);
     }
 }
 

@@ -92,7 +92,7 @@ fn run(mut board: Board) -> ! {
         exit.error(&mut board.panel, &mut lcd, message);
     }
     line(&mut lcd, 62, "02 START WL82", Rgb565::CYAN);
-    let controller = match Controller::start(board.bluetooth) {
+    let controller = match Controller::start(board.radio.bluetooth()) {
         Ok(controller) => controller,
         Err(error) => {
             exit.error(&mut board.panel, &mut lcd, start_error::message(error));

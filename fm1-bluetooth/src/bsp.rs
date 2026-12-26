@@ -61,9 +61,9 @@ pub struct BleMidi {
     foreground: device::Foreground,
 }
 
-/// Start BLE MIDI using the [`BluetoothPort`] supplied by the FM-1 board.
-/// Either role consumes the `bluetooth` field of [`fm1::Board`]. A failed
-/// start or a dropped endpoint leaves the radio reserved until reset.
+/// Start BLE MIDI with the [`BluetoothPort`] from `board.radio.bluetooth()`.
+/// Either role consumes the port. A failed start or a dropped endpoint
+/// leaves the radio reserved until reset.
 ///
 /// Start from CPU0 before the audio worker. The radio owns CPU0 interrupts
 /// 29 and 45 at priority 2.
@@ -159,7 +159,10 @@ fn central_api_links_on_a_host_without_interrupt_stubs() {
     // Even though Board::take returns None on a host, the linker must be
     // able to resolve the caller without the pi32v2 runtime archive.
     let link = fm1::Board::take().map(|board| {
-        let mut central = board.bluetooth.start_midi_central(Pairing::OnRequest)?;
+        let mut central = board
+            .radio
+            .bluetooth()
+            .start_midi_central(Pairing::OnRequest)?;
         if let Some(report) = central.try_scan() {
             let _ = central.connect(report.peer);
         }

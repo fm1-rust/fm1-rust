@@ -54,7 +54,7 @@ jobs:
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features trouble-peripheral --locked
       - run: cargo +stable test -p fm1-bluetooth --locked
       - run: cargo +stable test -p fm1-bluetooth --all-features --locked
-      - run: cargo +stable test -p fm1 --features bluetooth --lib --locked -- bluetooth
+      - run: cargo +stable test -p fm1 --features bluetooth --locked
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features connect
       - run: cargo +stable test --manifest-path tools/ble-scan/Cargo.toml --locked --features midi

@@ -18,46 +18,30 @@
 
 mod adapter;
 mod advertising;
+mod agc;
 mod baseband;
-#[allow(
-    clippy::arithmetic_side_effects,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    reason = "Calibration reproduces the signed and unsigned arithmetic of the trim tables"
-)]
-mod calibration;
 mod connection;
 mod dma;
 mod initiating;
 mod interrupts;
 mod registers;
-#[allow(
-    clippy::arithmetic_side_effects,
-    clippy::cast_possible_truncation,
-    reason = "RF program counters and field indices follow the fixed V15 table format"
-)]
-mod rf;
 mod scanning;
 mod state;
-#[allow(
-    non_upper_case_globals,
-    reason = "Keep the original names of the four imported RF tables"
-)]
-mod tables;
 
 use crate::registers::csync as sync_peripherals;
 pub use adapter::{Foreground, Radio, Storage};
 use registers::compiler_barrier;
 use state::Mode;
 
-/// The board's idle WL82. Starting the radio consumes the only port.
+/// Bluetooth access selected with [`crate::radio::RadioPort::bluetooth`].
+/// Starting the radio consumes the only port.
 /// Even after a failed start or shutdown, the radio stays reserved until reset.
 ///
 /// ```compile_fail,E0382
 /// fn use_twice(board: fm1::Board) {
-///     let first = board.bluetooth;
-///     let second = board.bluetooth;
+///     let port = board.radio.bluetooth();
+///     let first = port;
+///     let second = port;
 /// }
 /// ```
 ///
@@ -65,42 +49,7 @@ use state::Mode;
 /// fn require_send<T: Send>() {}
 /// require_send::<fm1::bluetooth::BluetoothPort>();
 /// ```
-pub struct BluetoothPort {
-    pub(super) core: crate::Token,
-    // Keep the original result even after the public Board fields are moved.
-    pub(super) supply_setup: crate::power::SupplySetup,
-    #[cfg(fm1)]
-    pub(super) baseband: wl82_pac::Baseband,
-    #[cfg(fm1)]
-    pub(super) clock: RfClock,
-    #[cfg(fm1)]
-    pub(super) rng: wl82_pac::Rng,
-}
-
-// The PAC block includes controls for other peripherals. Only the RF
-// selector is available to the radio. All CLK_CON1 users go through
-// the interrupt-masked register update in the BSP.
-pub(super) struct RfClock {
-    #[cfg(fm1)]
-    registers: wl82_pac::Clock,
-}
-
-impl RfClock {
-    #[cfg(fm1)]
-    pub(super) fn new(registers: wl82_pac::Clock) -> Self {
-        Self { registers }
-    }
-
-    fn select(&mut self) {
-        #[cfg(fm1)]
-        let addr = self.registers.clk_con1().as_ptr().addr();
-        #[cfg(not(fm1))]
-        let addr = 0x10010;
-        // Preserve the observed WL82 RF startup sequence. The meaning
-        // of the other three settings of bits 15:14 is unverified.
-        crate::registers::clear(addr, 3 << 14);
-    }
-}
+pub struct BluetoothPort(pub(crate) crate::radio::RadioPort);
 
 impl core::fmt::Debug for BluetoothPort {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -126,7 +75,8 @@ impl BluetoothPort {
         storage: &'static Storage<C>,
         init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
     ) -> Result<Foreground<C>, StartError> {
-        match self.supply_setup {
+        let Self(port) = self;
+        match port.supply_setup {
             crate::power::SupplySetup::Complete { .. } => {}
             crate::power::SupplySetup::Failed(error) => return Err(StartError::SupplySetup(error)),
             crate::power::SupplySetup::Unavailable => return Err(StartError::Unavailable),
@@ -135,11 +85,11 @@ impl BluetoothPort {
         {
             // SAFETY: Board issues exactly one CPU0 token after initializing
             // the timer. Passing it consumes the sole right to start the radio.
-            unsafe { adapter::start(self, storage, init) }
+            unsafe { adapter::start(port, storage, init) }
         }
         #[cfg(not(fm1))]
         {
-            let _ = (self.core, storage, init);
+            let _ = (port.startup, storage, init);
             Err(StartError::Unavailable)
         }
     }
@@ -275,14 +225,6 @@ mod tests {
 
     struct Idle;
 
-    #[test]
-    fn rf_clock_preserves_uart_usb_and_other_clock_fields() {
-        use crate::registers::{read, write};
-        write(0x10010, 0x5aa5_ffff);
-        RfClock {}.select();
-        assert_eq!(read(0x10010), 0x5aa5_3fff);
-    }
-
     impl Handler for Idle {
         fn stop(&mut self, _: &mut Radio) {}
         fn advertisement(&mut self, _: &mut Radio, _: &[u8], _: u16) {}
@@ -316,7 +258,8 @@ mod tests {
         board.supply_setup = SupplySetup::Complete { attempts: 1 };
         let mut initialized = false;
         let result = board
-            .bluetooth
+            .radio
+            .bluetooth()
             .start(&STORAGE, |_, _, _| initialized = true);
         assert_eq!(
             result.expect_err("failed supply setup must block startup"),
@@ -330,7 +273,7 @@ mod tests {
         static STORAGE: Storage<Idle> = Storage::new(Idle);
         let mut initialized = false;
         let board = crate::Board::init();
-        let port = board.bluetooth;
+        let port = board.radio.bluetooth();
         let result = port.start(&STORAGE, |_, _, _| initialized = true);
         assert!(matches!(result, Err(StartError::Unavailable)));
         assert!(!initialized);

@@ -28,13 +28,15 @@ advertise the FM-1 as a peripheral. To use TrouBLE instead, see
 [Using another host over HCI](#using-another-host-over-hci).
 
 The `BluetoothExt` trait adds both startup methods to the BSP's
-`BluetoothPort`. Choose a role and pairing policy during CPU0 startup,
+`BluetoothPort`. In this checkout, select the port once with
+`board.radio.bluetooth()`. For the published `fm1` 0.3.3 API, use
+`board.bluetooth`. Choose a role and pairing policy on CPU0
 before launching CPU1. For example, start a central with proactive pairing.
 
 ```rust
 use fm1_bluetooth::{BluetoothExt, Pairing};
 
-let port = board.bluetooth;
+let port = board.radio.bluetooth();
 let mut central = port
     .start_midi_central(Pairing::Proactive)
     .expect("WL82 startup failed");
@@ -98,8 +100,9 @@ controller for legacy LE scanning, advertising, and one connection in
 either role. It runs in process. Choose one owner for the radio at
 startup. Connections are open by default.
 
-With the default `fm1` feature, call `hci::Controller::start(board.bluetooth)`
-on CPU0. With [TrouBLE 0.8](https://docs.rs/trouble-host/0.8.0/trouble_host/),
+With the default `fm1` feature, pass the selected Bluetooth port to
+`hci::Controller::start(port)` on CPU0.
+With [TrouBLE 0.8](https://docs.rs/trouble-host/0.8.0/trouble_host/),
 pass the controller's `address()` to `Address::random` before moving
 the controller into `trouble_host::new`. Call `set_random_address` on
 the builder. Keep the host runner alive across connections. The executor
@@ -109,7 +112,7 @@ If the radio fails to stop, a pending HCI read wakes with
 `hci::Error::StopFailed`. Radio commands, including HCI Reset, report
 Hardware Failure. Reset the FM-1 before starting another connection.
 
-For RTICX, call `hci::Controller::prepare(board.bluetooth)` during CPU0
+For RTICX, call `hci::Controller::prepare(port)` during CPU0
 initialization, before starting audio or CPU1. This completes RF calibration
 before the first audio deadline. Move the resulting `PreparedController`
 into a CPU0 task and consume it with `into_controller()` there. The host
