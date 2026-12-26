@@ -9,6 +9,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - '.cargo/**'
+      - .github/workflows/pi32v2-build.yml
       - .github/workflows/wl82-hal.yml
   push:
     branches: [main]
@@ -38,6 +39,13 @@ jobs:
       - run: cargo +stable test --locked -p wl82-hal
       - run: cargo +stable doc --locked -p wl82-hal --no-deps
       - run: cargo +stable test --locked --manifest-path tools/ccm-check/Cargo.toml
+
+  ccm-firmware:
+    uses: ./.github/workflows/pi32v2-build.yml
+    with:
+      script: tools/ccm-check/build.sh
+      artifact-name: ccm-check
+      artifact-path: tools/ccm-check/target/firmware/ccm-check.fwsc
 
   kani:
     name: Kani - ALNK0, GPIO, SPI1, UART1, and crystal timers
