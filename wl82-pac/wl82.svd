@@ -888,5 +888,81 @@
         </register>
       </registers>
     </peripheral>
+    <!-- WL82.h (0617f4cc, lines 109-124), high-speed bus group 0x12.
+         Restrict accesses to the directions used by the SDK drivers.
+         CON bit and reset semantics are unspecified. See README.md. -->
+    <peripheral>
+      <name>AES</name>
+      <description>AES block engine</description>
+      <baseAddress>0x41200</baseAddress>
+      <registers>
+        <register>
+          <name>CON</name>
+          <description>AES control and status</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>DATIN</name>
+          <description>Input port for successive block words</description>
+          <addressOffset>0x04</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>KEY</name>
+          <description>Input port for successive key words</description>
+          <addressOffset>0x08</addressOffset>
+          <access>write-only</access>
+        </register>
+        <register>
+          <name>ENCRES0</name>
+          <description>Encryption result word 0</description>
+          <addressOffset>0x0c</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>ENCRES1</name>
+          <description>Encryption result word 1</description>
+          <addressOffset>0x10</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>ENCRES2</name>
+          <description>Encryption result word 2</description>
+          <addressOffset>0x14</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>ENCRES3</name>
+          <description>Encryption result word 3</description>
+          <addressOffset>0x18</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>DECRES0</name>
+          <description>Decryption result word 0</description>
+          <addressOffset>0x1c</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>DECRES1</name>
+          <description>Decryption result word 1</description>
+          <addressOffset>0x20</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>DECRES2</name>
+          <description>Decryption result word 2</description>
+          <addressOffset>0x24</addressOffset>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>DECRES3</name>
+          <description>Decryption result word 3</description>
+          <addressOffset>0x28</addressOffset>
+          <access>read-only</access>
+        </register>
+      </registers>
+    </peripheral>
   </peripherals>
 </device>

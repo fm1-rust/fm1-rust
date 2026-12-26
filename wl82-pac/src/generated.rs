@@ -4232,6 +4232,342 @@ pub mod fft {
         }
     }
 }
+impl core::ops::Deref for Aes {
+    type Target = aes::RegisterBlock;
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        const BLOCK: aes::RegisterBlock =
+            unsafe { aes::RegisterBlock::from_ptr(Aes::PTR.cast_mut()) };
+        &BLOCK
+    }
+}
+#[doc = "AES block engine"]
+pub type Aes = crate::Periph<AesSpec>;
+pub struct AesSpec;
+impl crate::PeripheralSpec for AesSpec {
+    type RB = aes::RegisterBlock;
+    const ADDRESS: usize = 0x0004_1200;
+    const NAME: &'static str = "Aes";
+}
+#[doc = "AES block engine"]
+pub mod aes {
+    #[doc = "Register block"]
+    #[repr(transparent)]
+    #[derive(Debug)]
+    pub struct RegisterBlock {
+        ptr: *mut u8,
+    }
+    impl RegisterBlock {
+        #[doc = r" # Safety"]
+        #[doc = r""]
+        #[doc = r" The caller must own the described registers and ensure that"]
+        #[doc = r" their addresses, alignment and access modes match the SVD"]
+        #[doc = r" for the lifetime of this block and its borrowed views."]
+        #[inline(always)]
+        pub(crate) const unsafe fn from_ptr(ptr: *mut u8) -> Self {
+            Self { ptr }
+        }
+        #[doc = "0x00 - AES control and status"]
+        #[inline(always)]
+        pub const fn con(&self) -> crate::generic::RegRef<'_, Con> {
+            let ptr = self.ptr.wrapping_add(0);
+            crate::generic::RegRef::new(self, unsafe { Con::from_ptr(ptr) })
+        }
+        #[doc = "0x04 - Input port for successive block words"]
+        #[inline(always)]
+        pub const fn datin(&self) -> crate::generic::RegRef<'_, Datin> {
+            let ptr = self.ptr.wrapping_add(4);
+            crate::generic::RegRef::new(self, unsafe { Datin::from_ptr(ptr) })
+        }
+        #[doc = "0x08 - Input port for successive key words"]
+        #[inline(always)]
+        pub const fn key(&self) -> crate::generic::RegRef<'_, Key> {
+            let ptr = self.ptr.wrapping_add(8);
+            crate::generic::RegRef::new(self, unsafe { Key::from_ptr(ptr) })
+        }
+        #[doc = "0x0c - Encryption result word 0"]
+        #[inline(always)]
+        pub const fn encres0(&self) -> crate::generic::RegRef<'_, Encres0> {
+            let ptr = self.ptr.wrapping_add(12);
+            crate::generic::RegRef::new(self, unsafe { Encres0::from_ptr(ptr) })
+        }
+        #[doc = "0x10 - Encryption result word 1"]
+        #[inline(always)]
+        pub const fn encres1(&self) -> crate::generic::RegRef<'_, Encres1> {
+            let ptr = self.ptr.wrapping_add(16);
+            crate::generic::RegRef::new(self, unsafe { Encres1::from_ptr(ptr) })
+        }
+        #[doc = "0x14 - Encryption result word 2"]
+        #[inline(always)]
+        pub const fn encres2(&self) -> crate::generic::RegRef<'_, Encres2> {
+            let ptr = self.ptr.wrapping_add(20);
+            crate::generic::RegRef::new(self, unsafe { Encres2::from_ptr(ptr) })
+        }
+        #[doc = "0x18 - Encryption result word 3"]
+        #[inline(always)]
+        pub const fn encres3(&self) -> crate::generic::RegRef<'_, Encres3> {
+            let ptr = self.ptr.wrapping_add(24);
+            crate::generic::RegRef::new(self, unsafe { Encres3::from_ptr(ptr) })
+        }
+        #[doc = "0x1c - Decryption result word 0"]
+        #[inline(always)]
+        pub const fn decres0(&self) -> crate::generic::RegRef<'_, Decres0> {
+            let ptr = self.ptr.wrapping_add(28);
+            crate::generic::RegRef::new(self, unsafe { Decres0::from_ptr(ptr) })
+        }
+        #[doc = "0x20 - Decryption result word 1"]
+        #[inline(always)]
+        pub const fn decres1(&self) -> crate::generic::RegRef<'_, Decres1> {
+            let ptr = self.ptr.wrapping_add(32);
+            crate::generic::RegRef::new(self, unsafe { Decres1::from_ptr(ptr) })
+        }
+        #[doc = "0x24 - Decryption result word 2"]
+        #[inline(always)]
+        pub const fn decres2(&self) -> crate::generic::RegRef<'_, Decres2> {
+            let ptr = self.ptr.wrapping_add(36);
+            crate::generic::RegRef::new(self, unsafe { Decres2::from_ptr(ptr) })
+        }
+        #[doc = "0x28 - Decryption result word 3"]
+        #[inline(always)]
+        pub const fn decres3(&self) -> crate::generic::RegRef<'_, Decres3> {
+            let ptr = self.ptr.wrapping_add(40);
+            crate::generic::RegRef::new(self, unsafe { Decres3::from_ptr(ptr) })
+        }
+    }
+    #[doc = "CON (rw) register accessor: AES control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con`] module"]
+    #[doc(alias = "CON")]
+    pub type Con = crate::Reg<con::ConSpec>;
+    #[doc = "AES control and status"]
+    pub mod con {
+        #[doc = "Register `CON` reader"]
+        pub type R = crate::R<ConSpec>;
+        #[doc = "Register `CON` writer"]
+        pub type W = crate::W<ConSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "AES control and status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct ConSpec;
+        impl crate::RegisterSpec for ConSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`con::R`](R) reader structure"]
+        impl crate::Readable for ConSpec {}
+        #[doc = "`write(|w| ..)` method takes [`con::W`](W) writer structure"]
+        impl crate::Writable for ConSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "DATIN (w) register accessor: Input port for successive block words\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`datin::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@datin`] module"]
+    #[doc(alias = "DATIN")]
+    pub type Datin = crate::Reg<datin::DatinSpec>;
+    #[doc = "Input port for successive block words"]
+    pub mod datin {
+        #[doc = "Register `DATIN` writer"]
+        pub type W = crate::W<DatinSpec>;
+        impl core::fmt::Debug for crate::generic::Reg<DatinSpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "Input port for successive block words\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`datin::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct DatinSpec;
+        impl crate::RegisterSpec for DatinSpec {
+            type Ux = u32;
+        }
+        #[doc = "`write(|w| ..)` method takes [`datin::W`](W) writer structure"]
+        impl crate::Writable for DatinSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "KEY (w) register accessor: Input port for successive key words\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`key::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@key`] module"]
+    #[doc(alias = "KEY")]
+    pub type Key = crate::Reg<key::KeySpec>;
+    #[doc = "Input port for successive key words"]
+    pub mod key {
+        #[doc = "Register `KEY` writer"]
+        pub type W = crate::W<KeySpec>;
+        impl core::fmt::Debug for crate::generic::Reg<KeySpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "Input port for successive key words\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`key::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct KeySpec;
+        impl crate::RegisterSpec for KeySpec {
+            type Ux = u32;
+        }
+        #[doc = "`write(|w| ..)` method takes [`key::W`](W) writer structure"]
+        impl crate::Writable for KeySpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "ENCRES0 (r) register accessor: Encryption result word 0\n\nYou can [`read`](crate::Reg::read) this register and get [`encres0::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@encres0`] module"]
+    #[doc(alias = "ENCRES0")]
+    pub type Encres0 = crate::Reg<encres0::Encres0Spec>;
+    #[doc = "Encryption result word 0"]
+    pub mod encres0 {
+        #[doc = "Register `ENCRES0` reader"]
+        pub type R = crate::R<Encres0Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Encryption result word 0\n\nYou can [`read`](crate::Reg::read) this register and get [`encres0::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Encres0Spec;
+        impl crate::RegisterSpec for Encres0Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`encres0::R`](R) reader structure"]
+        impl crate::Readable for Encres0Spec {}
+    }
+    #[doc = "ENCRES1 (r) register accessor: Encryption result word 1\n\nYou can [`read`](crate::Reg::read) this register and get [`encres1::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@encres1`] module"]
+    #[doc(alias = "ENCRES1")]
+    pub type Encres1 = crate::Reg<encres1::Encres1Spec>;
+    #[doc = "Encryption result word 1"]
+    pub mod encres1 {
+        #[doc = "Register `ENCRES1` reader"]
+        pub type R = crate::R<Encres1Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Encryption result word 1\n\nYou can [`read`](crate::Reg::read) this register and get [`encres1::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Encres1Spec;
+        impl crate::RegisterSpec for Encres1Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`encres1::R`](R) reader structure"]
+        impl crate::Readable for Encres1Spec {}
+    }
+    #[doc = "ENCRES2 (r) register accessor: Encryption result word 2\n\nYou can [`read`](crate::Reg::read) this register and get [`encres2::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@encres2`] module"]
+    #[doc(alias = "ENCRES2")]
+    pub type Encres2 = crate::Reg<encres2::Encres2Spec>;
+    #[doc = "Encryption result word 2"]
+    pub mod encres2 {
+        #[doc = "Register `ENCRES2` reader"]
+        pub type R = crate::R<Encres2Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Encryption result word 2\n\nYou can [`read`](crate::Reg::read) this register and get [`encres2::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Encres2Spec;
+        impl crate::RegisterSpec for Encres2Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`encres2::R`](R) reader structure"]
+        impl crate::Readable for Encres2Spec {}
+    }
+    #[doc = "ENCRES3 (r) register accessor: Encryption result word 3\n\nYou can [`read`](crate::Reg::read) this register and get [`encres3::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@encres3`] module"]
+    #[doc(alias = "ENCRES3")]
+    pub type Encres3 = crate::Reg<encres3::Encres3Spec>;
+    #[doc = "Encryption result word 3"]
+    pub mod encres3 {
+        #[doc = "Register `ENCRES3` reader"]
+        pub type R = crate::R<Encres3Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Encryption result word 3\n\nYou can [`read`](crate::Reg::read) this register and get [`encres3::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Encres3Spec;
+        impl crate::RegisterSpec for Encres3Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`encres3::R`](R) reader structure"]
+        impl crate::Readable for Encres3Spec {}
+    }
+    #[doc = "DECRES0 (r) register accessor: Decryption result word 0\n\nYou can [`read`](crate::Reg::read) this register and get [`decres0::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@decres0`] module"]
+    #[doc(alias = "DECRES0")]
+    pub type Decres0 = crate::Reg<decres0::Decres0Spec>;
+    #[doc = "Decryption result word 0"]
+    pub mod decres0 {
+        #[doc = "Register `DECRES0` reader"]
+        pub type R = crate::R<Decres0Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Decryption result word 0\n\nYou can [`read`](crate::Reg::read) this register and get [`decres0::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Decres0Spec;
+        impl crate::RegisterSpec for Decres0Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`decres0::R`](R) reader structure"]
+        impl crate::Readable for Decres0Spec {}
+    }
+    #[doc = "DECRES1 (r) register accessor: Decryption result word 1\n\nYou can [`read`](crate::Reg::read) this register and get [`decres1::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@decres1`] module"]
+    #[doc(alias = "DECRES1")]
+    pub type Decres1 = crate::Reg<decres1::Decres1Spec>;
+    #[doc = "Decryption result word 1"]
+    pub mod decres1 {
+        #[doc = "Register `DECRES1` reader"]
+        pub type R = crate::R<Decres1Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Decryption result word 1\n\nYou can [`read`](crate::Reg::read) this register and get [`decres1::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Decres1Spec;
+        impl crate::RegisterSpec for Decres1Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`decres1::R`](R) reader structure"]
+        impl crate::Readable for Decres1Spec {}
+    }
+    #[doc = "DECRES2 (r) register accessor: Decryption result word 2\n\nYou can [`read`](crate::Reg::read) this register and get [`decres2::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@decres2`] module"]
+    #[doc(alias = "DECRES2")]
+    pub type Decres2 = crate::Reg<decres2::Decres2Spec>;
+    #[doc = "Decryption result word 2"]
+    pub mod decres2 {
+        #[doc = "Register `DECRES2` reader"]
+        pub type R = crate::R<Decres2Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Decryption result word 2\n\nYou can [`read`](crate::Reg::read) this register and get [`decres2::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Decres2Spec;
+        impl crate::RegisterSpec for Decres2Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`decres2::R`](R) reader structure"]
+        impl crate::Readable for Decres2Spec {}
+    }
+    #[doc = "DECRES3 (r) register accessor: Decryption result word 3\n\nYou can [`read`](crate::Reg::read) this register and get [`decres3::R`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@decres3`] module"]
+    #[doc(alias = "DECRES3")]
+    pub type Decres3 = crate::Reg<decres3::Decres3Spec>;
+    #[doc = "Decryption result word 3"]
+    pub mod decres3 {
+        #[doc = "Register `DECRES3` reader"]
+        pub type R = crate::R<Decres3Spec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        #[doc = "Decryption result word 3\n\nYou can [`read`](crate::Reg::read) this register and get [`decres3::R`](R). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct Decres3Spec;
+        impl crate::RegisterSpec for Decres3Spec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`decres3::R`](R) reader structure"]
+        impl crate::Readable for Decres3Spec {}
+    }
+}
 #[doc = r" All the peripherals."]
 #[allow(non_snake_case)]
 #[non_exhaustive]
@@ -4294,6 +4630,8 @@ pub struct Peripherals {
     pub dcp: Dcp,
     #[doc = "FFT"]
     pub fft: Fft,
+    #[doc = "AES"]
+    pub aes: Aes,
 }
 impl Peripherals {
     #[doc = r" # Safety"]
@@ -4332,6 +4670,7 @@ impl Peripherals {
             dma: unsafe { Dma::steal() },
             dcp: unsafe { Dcp::steal() },
             fft: unsafe { Fft::steal() },
+            aes: unsafe { Aes::steal() },
         }
     }
 }

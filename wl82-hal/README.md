@@ -11,6 +11,41 @@ chooses the peripheral and configures clocks, pins, and interrupt routing.
 On other architectures, use the `simulated` constructors with a register
 model to test driver logic without accessing the device.
 
+## AES-128
+
+Give [`aes::Aes128`] the PAC's AES handle, a free-running counter, and
+a timeout in counter ticks. The board must leave the engine idle and
+clocked. Prepare one key for the whole operation. The returned handle
+borrows the engine, so another caller cannot change its key between blocks.
+
+```rust
+use core::num::NonZeroU32;
+use wl82_hal::aes::{Aes128, Error};
+
+fn forward_blocks(
+    port: wl82_pac::Aes, now: fn() -> u32, timeout: NonZeroU32,
+    key: &[u8; 16], blocks: &mut [[u8; 16]],
+) -> Result<(), Error> {
+    let mut aes = Aes128::new(port, now, timeout);
+    let mut prepared = aes.prepare(key)?;
+    for block in blocks {
+        *block = prepared.encrypt(block)?;
+    }
+    Ok(())
+}
+```
+
+This primitive computes the forward AES permutation in conventional
+byte order. Use an authenticated mode for messages. The standalone
+[`ccm-check` diagnostic][ccm-check] exercises RustCrypto CCM in both
+directions with public test data. The HAL has no cipher dependency.
+
+Stale completion flags and timeouts leave the handle faulted until reset.
+Discard the entire operation on failure, including earlier outputs.
+Dropping the handle does not erase the hardware key.
+
+[ccm-check]: https://github.com/fm1-rust/fm1-rust/tree/main/tools/ccm-check
+
 ## GPIO
 
 Split a PAC bank once. Each line can move independently and stays on
