@@ -329,6 +329,90 @@ source on EP4 IN that can run alongside MIDI. Both drivers reserve 184 bytes
 and send 176 or 180 bytes per audio packet. The synchronous MIDI API and
 firmware updater continue to use the existing driver.
 
+### USB role detection
+
+One image can use USB0 as a [drive host](#usb-drive-host) or a MIDI
+device for [Firmware Hub updates](#firmware-hub-updates). The roles
+share one controller. Either peer can arrive after boot, and unplugging
+it lets the application choose again without restarting the board.
+Fixed-role applications can continue to use the port directly.
+
+Enable `usb-host` for the experimental probe. It disconnects any pull-up
+left by the loader and selects the 48 MHz PLL used by both USB drivers.
+The PHY checks both data lines and looks for an
+external D+ pull-down while the USB protocol engine stays in reset.
+Keep TIMER4 running and call `poll` on CPU0 at least every 5 ms. An empty
+port stays pending indefinitely. Scan the panel and service other tasks
+between calls.
+
+```rust
+# #[cfg(feature = "usb-host")]
+fn observe(
+    port: fm1::usb::UsbPort,
+    mut service: impl FnMut(),
+) -> (fm1::usb::UsbPort, fm1::usb::Attachment) {
+    let mut probe = port.probe();
+    loop {
+        if let Some(observed) = probe.poll() {
+            return (probe.into_port(), observed);
+        }
+        service();
+    }
+}
+```
+
+Allow 25 ms for the pads to settle, then 100 ms of matching samples per
+change. Each change is reported once. `into_port` removes the pull-downs
+while retaining the USB0 claim. Dropping the probe detaches USB0 and
+releases the claim.
+
+| Observation | Suggested action |
+| --- | --- |
+| `FullSpeed` (D+ high) | Try the storage host. Enumeration determines whether the peer is a supported drive. |
+| `None` | Keep polling. An empty socket at boot or an unchanged signal needs no action. |
+| `Detached` | The previous peer is gone. Keep polling for either role. |
+| `HostPullDown` (both low with an external D+ pull-down) | Try MIDI device mode. A computer must configure the device before the choice is final. |
+| `LowSpeed` (D- high) | Stay detached. The storage driver needs a full-speed device. |
+| `Unstable` | Keep polling the same probe. Check `is_unstable()` for recovery. A fault alone never signals removal. |
+
+**Leaving host mode.** For a mounted drive, check the Embassy port's
+`disconnected().await` between operations. Handle I/O failure during a
+transfer, too. Discard the pending operation, files, volume, and bus
+before calling `host.into_port().probe()`. For a single read, use
+`host.into_port().probe_after(Attachment::FullSpeed)` to wait for a
+change without repeatedly mounting the same drive. A different signal
+can qualify even if the empty interval was brief. Two sticks with the
+same signal need an observable removal or a manual rescan.
+
+**Leaving device mode.** A charger can also present a pull-down. Bound
+every unconfigured interval, including after a bus reset or
+`SET_CONFIGURATION(0)`. Without configuration the driver cannot infer
+removal from silent frames alone. Call
+`midi.poll_for_disconnect()` in place of `midi.poll()` about every
+millisecond. A gap over 5 ms restarts the 100 ms removal check during
+suspend. On removal, controller failure, or configuration timeout,
+discard queued messages and resume with `midi.into_port().probe()`.
+While configured, a pause in USB frames can mean suspend. During suspend
+the detector tests whether the host still pulls D- low. Keep servicing
+MIDI so the same computer can resume.
+
+The MIDI session number changes on reconfiguration and suspend, even
+across driver replacements. A retained updater or log can therefore
+discard partial requests and busy replies on the next active poll.
+Discard application queues on session changes, too. The 32-bit sequence
+wraps. Never retain session state across a full cycle or a reboot.
+The synchronous audio capture writer can outlive the device. Changing
+roles drops its stream, so a new capture device needs another static
+buffer. The Embassy audio source can instead borrow a FIFO per session.
+
+Finish writes before a planned removal. A cancelled write has an unknown
+outcome. Keep USB0 dedicated to the updater throughout an installation.
+
+The probe supplies no VBUS and establishes no DMA bounds. Follow the
+selected driver's safety contract. Verify the pad readings on your board
+with the [USB role diagnostic](https://github.com/fm1-rust/fm1-rust/tree/main/tools/usb-check#usb-role-detection)
+before relying on automatic selection. Keep a manual way to reach the updater.
+
 ### USB drive host
 
 Enable `usb-host` to read a USB drive on CPU0. The same `usb::UsbPort`
@@ -357,7 +441,9 @@ Read the safety contract on `UsbPort::into_storage_host` before enabling
 the host. A 64-byte USB packet limit alone cannot establish DMA bounds.
 The port owner must qualify the board and attached devices, including reset
 and disconnect behavior. The driver uses separate permanent buffers for
-control and bulk DMA. No peripheral receives a pointer into a caller's slice.
+control and bulk DMA. EP0 shares one buffer for both directions. Its TX
+reads must retire before the next RX or CPU reuse, even across a reset.
+No peripheral receives a pointer into a caller's slice.
 
 Leave USB0 interrupts masked, keep TIMER4 running, and schedule the polled
 host below time-critical tasks. Obtain a new `host.embassy_port()` and
@@ -530,7 +616,7 @@ Run the same bounded checks as CI from the workspace root on Linux.
 ```sh
 cargo +stable install --locked kani-verifier --version 0.68.0
 cargo kani setup
-cargo kani -p fm1 --lib --features audio,bluetooth,firmware-update,cpu1-probe -Z stubbing --output-format terse -j 2
+cargo kani -p fm1 --lib --features audio,bluetooth,firmware-update,cpu1-probe,usb-host,usb-log -Z stubbing --output-format terse -j 2
 ```
 
 The startup harnesses run sequentially with modeled register accesses.
@@ -552,6 +638,17 @@ success or a stall at any of the eight submissions. Host tests also
 exercise the final UTF-8 conversion.
 These checks cannot establish bus timing, DMA coherence, or behavior
 under concurrent execution.
+
+The USB proofs model one CPU, successful controller accesses, and
+sampled line levels. They check detach ordering, debounce across timer
+wrap, recovery from detector faults, and removal during suspend before
+and after configuration. The session proofs keep the updater and log
+alive through a driver replacement, reset, or suspend without an idle
+poll. They check the install gate, partial SysEx requests, and busy
+replies, including a counter crossing zero. The tests exercise the full
+control requests. The proofs model the configuration decision and
+use fixed identity and log replies. Hardware qualification still has
+to establish pad behavior and when the last DMA access retires.
 
 The radio harnesses check trim list construction and use (including a
 damaged length or ID), the V15 section five batch, analog register access

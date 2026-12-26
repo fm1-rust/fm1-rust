@@ -20,6 +20,18 @@ mod controller;
 pub mod embassy;
 #[cfg(feature = "usb-embassy")]
 pub mod export;
+#[cfg(any(
+    all(test, feature = "usb-host", feature = "usb-embassy"),
+    all(kani, feature = "usb-host")
+))]
+pub(crate) mod fixtures;
+#[cfg(all(
+    kani,
+    feature = "usb-host",
+    feature = "firmware-update",
+    feature = "usb-log"
+))]
+mod proofs;
 #[cfg(all(feature = "usb-embassy", feature = "usb-audio-capture"))]
 pub mod stream;
 #[cfg(feature = "usb-audio-capture")]
@@ -31,6 +43,8 @@ pub use copied::{CopyFault, CopyFaultKind, CopyStatus, copy_fault, copy_fault_st
 mod status;
 mod sysex;
 pub use sysex::{SysEx, SysExPackets, SysExTx};
+#[cfg(feature = "usb-host")]
+mod unplug;
 #[cfg(feature = "firmware-update")]
 pub mod update;
 #[cfg(feature = "usb-window-probe")]
@@ -46,6 +60,7 @@ use crate::time::{Timers, cycles};
 pub use crate::usb::{RegisterTimeout, UsbPort};
 use control::{Control, Interface, Reply};
 use controller::{CSR0, INDEX, rd, wr};
+use core::sync::atomic::{AtomicU32, Ordering};
 #[cfg(feature = "usb-log")]
 pub use log::{InvalidLogLine, UsbLog};
 
@@ -57,6 +72,16 @@ pub const MAX_EVENTS: usize = controller::MAX_PACKET / 4;
 /// Caller-owned storage for events copied by [`MidiDevice::receive`].
 /// USB0 writes to a separate DMA staging area maintained by the driver.
 pub type PacketBuffer = [EventPacket; MAX_EVENTS];
+
+// Services can outlive the driver and miss every poll while USB0 hosts a
+// drive. Allocate from one sequence for the whole boot, even if the port
+// was dropped and reclaimed. The USB0 claim serializes owners, so the
+// counter only supplies identity and need not publish any buffer contents.
+static EPOCH: AtomicU32 = AtomicU32::new(0);
+
+fn next_epoch() -> u32 {
+    EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
 
 /// Device descriptors supplied by the firmware. Strings use up to 31 UTF-16 code units each.
 #[derive(Clone, Copy, Debug)]
@@ -190,6 +215,9 @@ impl UsbPort {
     /// Start USB MIDI and a class-compliant 44.1 kHz, 16-bit stereo audio input.
     /// Give the writer to the audio producer and service the device after each USB0
     /// interrupt (or poll faster than once per millisecond while capturing).
+    /// Switching roles drops the capture stream. The writer can outlive USB0,
+    /// so a later capture device needs another static buffer. For repeated
+    /// capture sessions with a borrowed FIFO, see the Embassy `stream` module.
     ///
     /// # Safety
     /// Uphold the board and DMA contract of [`Self::into_midi_with_dma_copy`].
@@ -319,7 +347,7 @@ impl MidiDevice {
         controller::sync_tx();
         buffers.init();
         Self {
-            _port: port,
+            port: Some(port),
             buffers,
             #[cfg(feature = "usb-dma-probe")]
             probe: None,
@@ -339,6 +367,8 @@ impl MidiDevice {
             frame: 0,
             frame_sample: 0,
             frame_changed: 0,
+            #[cfg(feature = "usb-host")]
+            unplug: unplug::Detector::default(),
         }
     }
 }
@@ -347,7 +377,9 @@ impl MidiDevice {
 /// manages the endpoint buffers. Dropping the handle detaches the device.
 #[derive(Debug)]
 pub struct MidiDevice {
-    _port: UsbPort,
+    // Only the consuming handoff can take this claim. Keep Drop active
+    // so the controller always detaches before another role can start.
+    port: Option<UsbPort>,
     buffers: controller::Buffers,
     #[cfg(feature = "usb-dma-probe")]
     probe: Option<dma_probe::Probe>,
@@ -367,9 +399,28 @@ pub struct MidiDevice {
     frame: u16,
     frame_sample: u32,
     frame_changed: u32,
+    #[cfg(feature = "usb-host")]
+    unplug: unplug::Detector,
 }
 
 impl MidiDevice {
+    /// Detach MIDI and return the still claimed USB0 port. For example,
+    /// resume `UsbPort::probe` with the `usb-host` feature if a possible
+    /// host never configured MIDI.
+    /// Stop servicing USB interrupts before changing roles.
+    ///
+    /// This has the same DMA lifetime requirements as dropping the device.
+    /// It does not clear a copy fault or permit changing the MIDI DMA mode.
+    #[must_use]
+    #[allow(
+        clippy::missing_panics_doc,
+        reason = "Only this consuming method can take the port from a live MIDI device."
+    )]
+    pub fn into_port(mut self) -> UsbPort {
+        // The return value keeps the port claimed while Drop runs.
+        self.port.take().expect("live MIDI device owns USB0")
+    }
+
     /// Read the on-board display values without a host transaction.
     #[cfg(feature = "usb-dma-probe")]
     #[must_use]
@@ -429,6 +480,10 @@ impl MidiDevice {
     /// Identifies the current active host configuration. A reset, suspend or
     /// detected disconnect invalidates it. Release notes and discard queued
     /// events from the previous session when this value changes.
+    ///
+    /// Session numbers span driver replacements within a boot. Compare for
+    /// equality only. Discard retained state before a full cycle of 2^32
+    /// configuration and suspend transitions, or before restarting the board.
     #[must_use]
     pub fn session(&self) -> Option<u32> {
         (self.interface.configured && !self.suspended).then_some(self.epoch)
@@ -495,6 +550,8 @@ impl MidiDevice {
     }
 
     fn bus_reset(&mut self) {
+        #[cfg(feature = "usb-host")]
+        self.unplug.stop();
         #[cfg(feature = "usb-audio-capture")]
         if let Some(s) = &mut self.capture {
             s.select(false);
@@ -605,6 +662,10 @@ impl MidiDevice {
     }
 
     fn suspend(&mut self, suspended: bool) -> controller::Result<()> {
+        #[cfg(feature = "usb-host")]
+        if !suspended {
+            self.unplug.stop();
+        }
         #[cfg(feature = "usb-audio-capture")]
         if self.suspended != suspended
             && let Some(s) = &mut self.capture
@@ -618,7 +679,7 @@ impl MidiDevice {
             if let Some(p) = &mut self.probe {
                 p.cancel()?;
             }
-            self.epoch = self.epoch.wrapping_add(1);
+            self.epoch = next_epoch();
         }
         self.suspended = suspended;
         Ok(())
@@ -736,8 +797,10 @@ impl MidiDevice {
                     configured,
                     ..Interface::default()
                 };
-                self.epoch = self.epoch.wrapping_add(1);
+                self.epoch = next_epoch();
                 self.rx_pending = false;
+                #[cfg(feature = "usb-host")]
+                self.unplug.stop();
                 self.suspended = false;
                 self.frame = controller::frame_number()?;
                 self.frame_changed = now;
@@ -822,5 +885,6 @@ impl Drop for MidiDevice {
         // Disabling USB0 requests detach. The activation contract also
         // covers outstanding writes before a later owner can reuse the buffers.
         controller::detach();
+        controller::sync_tx();
     }
 }

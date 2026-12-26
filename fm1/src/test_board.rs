@@ -19,7 +19,11 @@ pub(crate) struct Chip {
     regs: BTreeMap<usize, u32>,
     timer2_writes: Vec<(usize, u32)>,
     ticks: u32,
+    /// Override the TIMER4 increment when one driver poll reads it many times.
+    pub(crate) timer_step: Option<u32>,
     usb_reply: Option<u8>,
+    #[cfg(feature = "usb-host")]
+    usb_trace: Option<Vec<(usize, u32)>>,
     #[cfg(feature = "usb-embassy")]
     usb_device: Option<usb_device::Sie>,
     p33_output: Vec<u8>,
@@ -94,6 +98,9 @@ mod async_display;
 #[cfg(feature = "usb-embassy")]
 pub(crate) mod usb_device;
 
+#[cfg(feature = "usb-host")]
+mod usb_probe;
+
 #[cfg(feature = "embedded-graphics")]
 mod graphics;
 
@@ -135,7 +142,7 @@ pub(crate) fn read(addr: usize) -> u32 {
             // Resolve the 100 us ramp steps in the supply model. Other
             // fixtures use a millisecond per TIMER4 sample.
             let step = if chip.p33_regs.is_some() { 240 } else { 24_000 };
-            chip.ticks = chip.ticks.wrapping_add(step);
+            chip.ticks = chip.ticks.wrapping_add(chip.timer_step.unwrap_or(step));
             // Complete an outstanding SIE read while a millisecond elapses in an ISR.
             if chip.regs.get(&0x11804).is_some_and(|v| v & 0x4000 != 0)
                 && let Some(value) = chip.usb_reply.take()
@@ -217,6 +224,10 @@ pub(crate) fn record_wait(span: u32) {
 
 pub(crate) fn write(addr: usize, mut value: u32) {
     CHIP.with_borrow_mut(|chip| {
+        #[cfg(feature = "usb-host")]
+        if let Some(trace) = &mut chip.usb_trace {
+            trace.push((addr, value));
+        }
         #[cfg(feature = "bluetooth")]
         if let Some(trace) = &mut chip.radio_trace {
             if addr == 0x2fc88 {

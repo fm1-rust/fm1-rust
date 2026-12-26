@@ -122,7 +122,10 @@ impl Default for Diagnostics {
 
 /// Exclusive use of USB0 for storage on CPU0.
 #[derive(Debug)]
-pub struct StorageHost(UsbPort);
+pub struct StorageHost {
+    _detach: usb::Detach,
+    port: UsbPort,
+}
 
 impl UsbPort {
     /// Reserve USB0 for storage. The first Embassy attachment starts the PHY.
@@ -131,23 +134,44 @@ impl UsbPort {
     /// Use only with a qualified board and USB setup. Across all transfers,
     /// resets, disconnections, and replacements, USB0 must confine each RX
     /// write, including any trailer, to the 2 KiB at the programmed address.
-    /// USB0 must confine EP1 TX reads to its 68-byte buffer and finish them
-    /// before the CPU reuses it. Completion followed by SSYNC must hand RX
-    /// exclusively to CPU0 until release. Resetting the controller must stop
-    /// all pending accesses before reuse. Keep USB0 interrupts masked.
+    /// EP0 TX reads must stay inside the shared 2 KiB control buffer and
+    /// EP1 TX reads inside the 68-byte output buffer. Each TX read must
+    /// retire before CPU reuse or a subsequent RX targeting the same bytes,
+    /// including the transition from SETUP to control IN on EP0. USB0 must
+    /// leave the buffers alone while the CPU prepares a packet, until
+    /// publication. Completion followed by SSYNC must hand RX exclusively
+    /// to CPU0 until release. An explicit terminal stall or transfer error
+    /// must also retire the failed packet's DMA before recovery can reuse
+    /// either buffer. Resetting the controller must stop all pending
+    /// accesses before reuse. Keep USB0 interrupts masked.
     /// The AC791N does not enforce these conditions for arbitrary peripherals.
     #[must_use]
     pub unsafe fn into_storage_host(self) -> StorageHost {
-        StorageHost(self)
+        StorageHost {
+            _detach: usb::Detach,
+            port: self,
+        }
     }
 }
 
-impl Drop for StorageHost {
-    fn drop(&mut self) {
-        // Also stop the PHY if a borrower forgot a disk or connect future.
-        // The UsbPort field releases the claim after the controller stops.
-        usb::detach();
-        crate::registers::csync();
+impl StorageHost {
+    /// Stop the controller and recover the still claimed USB0 port.
+    /// Finish any writes and discard the borrowed bus, volume, and file
+    /// handles first. Cancellation does not establish that a write landed.
+    /// The original DMA and reset requirements still apply.
+    ///
+    /// A live bus cannot cross the handoff.
+    ///
+    /// ```compile_fail,E0505
+    /// fn change(mut host: fm1::usb_host::StorageHost) {
+    ///     let bus = host.embassy_port();
+    ///     let port = host.into_port();
+    ///     drop(bus);
+    /// }
+    /// ```
+    #[must_use]
+    pub fn into_port(self) -> UsbPort {
+        self.port
     }
 }
 

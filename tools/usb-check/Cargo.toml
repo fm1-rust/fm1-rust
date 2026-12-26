@@ -8,6 +8,13 @@ publish = false
 
 [workspace]
 
+[features]
+role = ["fm1/firmware-update"]
+
+[[example]]
+name = "usb-role"
+required-features = ["role"]
+
 [dependencies]
 embassy-futures = "0.1.2"
 embassy-usb = "0.7.0"

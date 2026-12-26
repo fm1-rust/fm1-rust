@@ -35,6 +35,7 @@ done
 
 if [[ $package == fm1-fat32 ]]; then
     FM1_OUT="${FM1_OUT:-$PWD/target/firmware}" ./tools/usb-check/build.sh
+    FM1_OUT="${FM1_OUT:-$PWD/target/firmware}" ./tools/usb-check/build.sh --role
 fi
 
 if [[ $package == fm1 ]]; then

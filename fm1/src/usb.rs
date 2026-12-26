@@ -13,6 +13,13 @@ use crate::{
 };
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "usb-host")]
+mod probe;
+#[cfg(feature = "usb-host")]
+pub use probe::{Attachment, LineState, UsbProbe};
+#[cfg(all(kani, feature = "usb-host"))]
+mod proofs;
+
 /// Idle USB0 port. Consume it to select the controller's role.
 #[derive(Debug)]
 pub struct UsbPort(Token);
@@ -32,6 +39,21 @@ impl Board {
 impl Drop for UsbPort {
     fn drop(&mut self) {
         CLAIMED.store(false, Ordering::Release);
+    }
+}
+
+/// First field of a detector or host. Fields drop in declaration order,
+/// so both cancellation and moving the port out stop USB0 before another
+/// owner can use it. DMA retirement still requires the driver's contract.
+#[cfg(feature = "usb-host")]
+#[derive(Debug)]
+pub(crate) struct Detach;
+
+#[cfg(feature = "usb-host")]
+impl Drop for Detach {
+    fn drop(&mut self) {
+        detach();
+        csync();
     }
 }
 

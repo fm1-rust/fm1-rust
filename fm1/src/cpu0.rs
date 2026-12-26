@@ -60,6 +60,9 @@ peripherals!(
     QualifiedMidiPort,
     UsbPort
 );
+// The probe owns the idle port and its pad settings. It borrows no other task state.
+#[cfg(feature = "usb-host")]
+impl Peripheral for crate::usb::UsbProbe {}
 #[cfg(feature = "flash-storage")]
 impl Peripheral for crate::storage::StoragePort {}
 #[cfg(feature = "midly")]
