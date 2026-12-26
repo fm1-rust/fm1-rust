@@ -1,5 +1,9 @@
-//! Assemble the FM-1 mixer with the same LLVM tools as the BSP.
+//! Build the optional resampling filters and native FM-1 mixer.
 use std::{env, io, path::PathBuf, process::Command};
+
+#[cfg(feature = "resample")]
+#[path = "build/filter.rs"]
+mod filter;
 
 fn run(command: &mut Command) -> io::Result<()> {
     let status = command.status()?;
@@ -11,8 +15,12 @@ fn run(command: &mut Command) -> io::Result<()> {
 }
 
 fn main() -> Result<(), Box<dyn core::error::Error>> {
+    #[cfg(feature = "resample")]
+    filter::generate(&PathBuf::from(env::var_os("OUT_DIR").ok_or("no OUT_DIR")?))?;
+
     println!("cargo::rustc-check-cfg=cfg(fm1_dsp)");
     println!("cargo::rerun-if-changed=src/mix/kernels.S");
+    println!("cargo::rerun-if-changed=src/resample/kernels.S");
     println!("cargo::rerun-if-env-changed=PI32V2_BIN");
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("pi32v2")
         || env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("none")
@@ -22,22 +30,24 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     }
     let bin = PathBuf::from(env::var_os("PI32V2_BIN").ok_or("set PI32V2_BIN as for fm1")?);
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
-    let object = out.join("kernels.o");
-    run(Command::new(bin.join("clang"))
-        .args([
-            "--target=pi32v2",
-            "-mcpu=ac791n",
-            "-c",
-            "src/mix/kernels.S",
-            "-o",
-        ])
-        .arg(&object))?;
-    run(Command::new(bin.join("llvm-ar"))
-        .arg("crs")
-        .arg(out.join("libfm1_audio_mix.a"))
-        .arg(object))?;
+    let mut archive = Command::new(bin.join("llvm-ar"));
+    archive.arg("crs").arg(out.join("libfm1_audio_kernels.a"));
+    for module in [
+        "mix",
+        #[cfg(feature = "resample")]
+        "resample",
+    ] {
+        let object = out.join(format!("{module}.o"));
+        run(Command::new(bin.join("clang"))
+            .args(["--target=pi32v2", "-mcpu=ac791n", "-c"])
+            .arg(format!("src/{module}/kernels.S"))
+            .arg("-o")
+            .arg(&object))?;
+        archive.arg(object);
+    }
+    run(&mut archive)?;
     println!("cargo::rustc-cfg=fm1_dsp");
     println!("cargo::rustc-link-search=native={}", out.display());
-    println!("cargo::rustc-link-lib=static=fm1_audio_mix");
+    println!("cargo::rustc-link-lib=static=fm1_audio_kernels");
     Ok(())
 }

@@ -72,9 +72,11 @@ if [[ $package == fm1-rticx ]]; then
     for image in rticx-cpu1-audio rticx-cpu1-audio-portable; do
         ./fm1/scripts/host-tool.sh checks cpu1-audio "${FM1_OUT:-target/firmware}/$image.elf"
     done
-    # Exercise the native mixer from a downstream firmware binary.
+    # Exercise the native mixer and FIR kernels in linked firmware.
     ./fm1/scripts/build-example.sh mix-bench
     ./fm1/scripts/host-tool.sh checks mixer "${FM1_OUT:-target/firmware}/mix-bench.elf"
+    ./fm1/scripts/build-example.sh resample-bench
+    ./fm1/scripts/host-tool.sh checks fir "${FM1_OUT:-target/firmware}/resample-bench.elf"
     for profile in midi bulk iso stress; do
         ./fm1/scripts/build-example.sh "rticx-dma-$profile"
     done

@@ -806,6 +806,7 @@ version = "0.3.0"
 dependencies = [
  "fm1",
  "fm1-graphics",
+ "pi32v2",
 ]
 
 [[package]]

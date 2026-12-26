@@ -131,6 +131,95 @@ again when `Output::render` returns and pass both timestamps to
 `Stats::record_with_refill` at the end of service. The RTICX waveform and
 piano examples display these measurements while HOME is held.
 
+### Playing files at other rates
+
+Enable the `resample` feature for allocation-free conversion from PCM16
+to Q23. Keep one `resample::Stereo` or `resample::Mono` per source. Create
+it when the decoder reports the rate. Keep it across packets, reset on
+seek, and create a new one when the track's rate changes.
+
+Choose the destination clock before decoding. `Target::Fm1` follows the
+nominal DAC rate. A deck that already corrects for that clock should
+instead use `Target::File44100` and treat the resulting stream as exactly
+44,100 Hz. At 48 kHz input, these ratios are 125/136 and 147/160
+respectively. The remainder carries across calls so fractional input
+positions never drift at block boundaries.
+
+```rust
+# #[cfg(feature = "resample")]
+# fn example() -> Result<(), fm1_audio::resample::Error> {
+use fm1_audio::{OUTPUT_FRAMES, resample::{Stereo, Target}};
+
+let mut deck = Stereo::new(48_000, Target::Fm1)?;
+let decoded = [[0_i16; 2]; 192];
+let mut block = [[0_i32; 2]; OUTPUT_FRAMES];
+let step = deck.process(&decoded, &mut block)?;
+let remaining = &decoded[step.consumed..];
+let ready = &block[..step.produced];
+assert_eq!((remaining.len(), ready.len()), (21, 128));
+# Ok(())
+# }
+# #[cfg(feature = "resample")]
+# example().expect("convert a full block");
+```
+
+The first 128 outputs need 171 inputs here, including 32 frames of
+lookahead. Later blocks need 139 or 140. Ask `deck.input_needed(n)`
+before reserving ring space. A short slice can prime the filter without
+producing output. Keep the unconsumed suffix, refill, and continue.
+At EOF, call `finish` with nonempty output until it returns zero.
+Never drain between decoder packets. Mix the produced prefix with
+`mix::stereo_q23`. Apply MASTER and clip only after mixing.
+
+The filter accepts 8,000 through 44,100 Hz, 48,000 Hz, 88,200 Hz, and
+96,000 Hz. Exact 44.1 to 44.1 kHz uses a lossless shift. Other conversions
+use a Kaiser-windowed sinc with 32 input frames of lookahead, or 64 at
+the two highest rates. All five coefficient banks together occupy
+56,576 bytes of flash. One stereo history occupies 1,024 bytes of RAM.
+With the default `dsp` feature the AC791N computes both adjacent filter
+rows in one pass over stereo history. The portable path implements the
+same fixed-point operations. Mono uses the portable path on both targets.
+
+#### Frequency response
+
+The filter trades some top-octave bandwidth for alias rejection. At the
+four rates below the design passband ends at 18.5 kHz and the stopband
+begins at 22.05 kHz. Lower input rates scale both edges by the input rate
+divided by 44,100. These are mean gains of the quantized software filter
+over 2,500 DAC frames, measured with a sine and cosine pair at 24,000
+PCM16 units of peak amplitude. The analog output is outside this test.
+
+| Input to `Target::Fm1` | 18 kHz | 20 kHz |
+| --- | ---: | ---: |
+| 44.1 kHz | -0.005 dB | -3.31 dB |
+| 48 kHz | -0.002 dB | -3.48 dB |
+| 88.2 kHz | -0.001 dB | -3.30 dB |
+| 96 kHz | -0.003 dB | -3.48 dB |
+
+#### Measuring conversion cost
+
+Run `./fm1/scripts/build-example.sh resample-bench` for a silent test.
+Each row checks asymmetric stereo samples including the drained tail,
+then measures the slowest of 20 steady 128-frame blocks in 24 MHz ticks.
+That spans all 2,500 phases at 44.1 kHz. Amber means conversion alone
+took at least one DAC block. Green still needs a margin for decoding,
+mixing, interrupts, and the DMA copy. Prepare blocks outside the audio ISR.
+
+#### JL_SRC
+
+`resample::jl_src::JlSrc` schedules one stereo job at a time on a
+caller-supplied `Controller`. Keep an independent `jl_src::Stream` per
+deck. Submit input and output slices, then poll the transfer from the
+producer. The controller stages PCM16 and filter memory in its own
+storage. Completion reports input consumed and output produced, in
+frames. `Controller::validate` can reject an unsupported rate before
+launch without interrupting the other deck. A failed launch, uncertain
+completion, or abandoned transfer blocks reuse of that engine.
+
+The current BSP has no live JL_SRC controller. The device's DMA bounds,
+clock setup, and idle acknowledgement still need verification. The
+software converter and benchmark leave that peripheral disabled.
+
 ## License
 
 Licensed under the [MIT License][mit].

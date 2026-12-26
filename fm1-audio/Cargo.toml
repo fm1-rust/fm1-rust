@@ -12,12 +12,19 @@ categories = ["embedded", "multimedia::audio", "no-std"]
 [features]
 default = ["dsp"]
 dsp = []
+resample = ["dep:pi32v2"]
 
 [dependencies]
 fm1 = { workspace = true, features = ["audio"] }
+pi32v2 = { version = "0.3.0", path = "../pi32v2", optional = true }
 
 [dev-dependencies]
 fm1-graphics.workspace = true
+
+[[example]]
+name = "resample-bench"
+required-features = ["resample"]
+test = true
 
 [lints]
 workspace = true
