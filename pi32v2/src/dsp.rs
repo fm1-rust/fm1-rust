@@ -16,6 +16,11 @@
 mod dot;
 pub use dot::wrapping_dot_i32;
 
+mod pair;
+pub use pair::{
+    I16x2, saturating_dot_i16x2, saturating_dot_i16x2_rev, saturating_dot_i16x2_scalar,
+};
+
 #[cfg(all(target_arch = "pi32v2", pi32v2_dsp))]
 #[path = "dsp/packed.rs"]
 mod backend;
