@@ -32,11 +32,8 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
     let mut archive = Command::new(bin.join("llvm-ar"));
     archive.arg("crs").arg(out.join("libfm1_audio_kernels.a"));
-    for module in [
-        "mix",
-        #[cfg(feature = "resample")]
-        "resample",
-    ] {
+    {
+        let module = "mix";
         let object = out.join(format!("{module}.o"));
         run(Command::new(bin.join("clang"))
             .args(["--target=pi32v2", "-mcpu=ac791n", "-c"])
