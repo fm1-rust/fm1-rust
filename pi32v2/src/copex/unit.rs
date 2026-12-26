@@ -8,10 +8,15 @@ mod imp {
 
     #[inline(always)]
     fn copex<const MODE: u32>(mut x: f32, mut y: f32) -> (f32, f32) {
-        // SAFETY: The parent module requires a CPU with COPEX. Modes 16, 17,
-        // 22, 23, and 24 only compute r0 and r1 from the initialized pair.
-        // The instruction leaves memory, the stack, and the flags alone, and its
-        // result does not depend on earlier uses.
+        // The hardware uses MODE & 31. Modes 15 and 31 depend on prior
+        // instructions, which would violate `pure`. Admit only reviewed modes.
+        const { assert!(matches!(MODE, 16 | 17 | 22..=24)) };
+
+        // SAFETY: The parent module requires a CPU with COPEX. For the modes
+        // checked above, copex.ppi finishes with both outputs determined by
+        // the initialized register pair alone. It changes only r0 and r1,
+        // preserving flags and accessing neither memory nor the stack.
+        // https://github.com/jvitkauskas/pi32v2-isa/blob/252f224d3f35598d65120ec32558a6cc2166785e/isa/pi32v2.toml#L17773
         unsafe {
             asm!(
                 "r1_r0 = copex(r1_r0) ({mode})",

@@ -2,9 +2,17 @@
 //! The assembler names the high lane first. In `r1_r0`, lane zero lives
 //! in r0 and lane one in r1. The Rust operands describe each word separately.
 //!
+//! The board build asserts AC791N packed instruction support via `pi32v2_dsp`.
+//! For `pure` we rely on the register forms below completing for every word
+//! pattern, producing deterministic results from just their operands and
+//! changing only the destination pair. The report records unchanged PSR
+//! bits for all five forms, including the two-lane accumulates.
+//!
 //! [DSP hardware report]: https://github.com/jvitkauskas/pi32v2-isa/blob/252f224d3f35598d65120ec32558a6cc2166785e/hw/report-r.md
 
 use core::arch::asm;
+
+pub(super) const PACKED: bool = true;
 
 #[inline(always)]
 fn pack([lo, hi]: [i16; 2]) -> u32 {
