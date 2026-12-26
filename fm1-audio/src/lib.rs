@@ -4,6 +4,8 @@
 #![doc = include_str!("../README.md")]
 
 pub mod mix;
+#[cfg(feature = "resample")]
+pub mod resample;
 mod timing;
 pub use timing::{DeadlineReport, MissCause, OutputHealth};
 

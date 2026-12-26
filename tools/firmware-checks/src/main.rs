@@ -30,7 +30,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [check, path] = args.as_slice() else {
         return Err(
-            "usage: fm1-firmware-checks storage|checkpoint|mixer|critical-section|loader-identity|cpu1-audio|cpu1-hold|cpu1-stack|cpu1-board|board-claim ELF".into(),
+            "usage: fm1-firmware-checks storage|checkpoint|mixer|fir|critical-section|loader-identity|cpu1-audio|cpu1-hold|cpu1-stack|cpu1-board|board-claim ELF".into(),
         );
     };
     let bytes = fs::read(path)?;
@@ -39,6 +39,7 @@ fn main() -> Result<()> {
         Some("storage") => storage::image(&elf),
         Some("checkpoint") => storage::checkpoint(&elf),
         Some("mixer") => mixer::check(&elf),
+        Some("fir") => mixer::fir(&elf),
         Some("critical-section") => critical_section::check(&elf),
         Some("loader-identity") => loader_identity::check(&elf),
         Some("cpu1-audio") => cpu1_audio::check(&elf),

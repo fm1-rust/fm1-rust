@@ -24,7 +24,7 @@ enum Kernel {
     Planar23,
 }
 
-// The packed AC791N operations and halfword move used by kernels.S are absent from fm1-core.
+// The mixer and FIR kernels use packed AC791N operations absent from fm1-core.
 // The operands come from the linked instruction. Both lanes read their sources
 // before either destination is written, including when a source aliases it.
 fn step(cpu: &mut Cpu, mem: &mut Memory) -> Result<()> {
@@ -52,6 +52,19 @@ fn step(cpu: &mut Cpu, mem: &mut Memory) -> Result<()> {
             cpu.regs[d..d + 2].copy_from_slice(&pair);
             true
         }
+        // Both lanes accumulate a signed halfword product. The low and
+        // high broadcast forms select one coefficient for both channels.
+        0x000a_e571 | 0x000a_e57d => {
+            let samples = cpu.regs[a];
+            let shift = if op & 0xc == 0 { 0 } else { 16 };
+            let weight = i32::from((cpu.regs[b] >> shift) as i16);
+            for ch in 0..2 {
+                let sample = i32::from((samples >> (16 * ch)) as i16);
+                let acc = &mut cpu.regs[d + ch];
+                *acc = (*acc as i32).saturating_add(sample * weight) as u32;
+            }
+            true
+        }
         _ if op & 0x00ff_ffff == 0x0080_e068 => {
             cpu.regs[d] = (cpu.regs[d] & 0xffff) | (cpu.regs[b] << 16);
             true
@@ -60,7 +73,7 @@ fn step(cpu: &mut Cpu, mem: &mut Memory) -> Result<()> {
     };
     mem.modeled_pc = modeled.then_some(cpu.pc);
     cpu.step(mem)
-        .map_err(|e| format!("mixer at {:#x}, instruction {op:#010x}: {e:?}", cpu.pc).into())
+        .map_err(|e| format!("audio at {:#x}, instruction {op:#010x}: {e:?}", cpu.pc).into())
 }
 
 fn case(
@@ -157,6 +170,28 @@ fn case(
             writable: false,
         });
     }
+    let packed = u32::from(gains[0] as u16) | (u32::from(gains[1] as u16) << 16);
+    let args = [
+        dest,
+        src,
+        frames as u32,
+        if planar { right } else { packed },
+    ];
+    run(mem, entry, args, frames, rng)?;
+    assert_eq!(
+        mem.data[0].data, expected,
+        "{frames} frames, offset {offset}, gains {gains:?}"
+    );
+    Ok(())
+}
+
+fn run(
+    mem: &mut Memory,
+    entry: u32,
+    args: [u32; 4],
+    frames: usize,
+    rng: &mut Samples,
+) -> Result<()> {
     mem.data.push(Region {
         start: STACK - 64,
         data: vec![0; 64],
@@ -165,13 +200,7 @@ fn case(
     let mut cpu = Cpu::new(entry);
     cpu.sp = STACK;
     cpu.rets = RETURN;
-    let packed = u32::from(gains[0] as u16) | (u32::from(gains[1] as u16) << 16);
-    cpu.regs[..4].copy_from_slice(&[
-        dest,
-        src,
-        frames as u32,
-        if planar { right } else { packed },
-    ]);
+    cpu.regs[..4].copy_from_slice(&args);
     let saved: [u32; 12] = core::array::from_fn(|_| rng.next());
     cpu.regs[4..].copy_from_slice(&saved);
     for _ in 0..128 + 32 * frames {
@@ -180,13 +209,9 @@ fn case(
         }
         step(&mut cpu, mem)?;
     }
-    assert_eq!(cpu.pc, RETURN, "mixer exceeded instruction budget");
+    assert_eq!(cpu.pc, RETURN, "audio kernel exceeded instruction budget");
     assert_eq!(cpu.sp, STACK);
     assert_eq!(cpu.regs[4..], saved);
-    assert_eq!(
-        mem.data[0].data, expected,
-        "{frames} frames, offset {offset}, gains {gains:?}"
-    );
     Ok(())
 }
 
@@ -213,5 +238,77 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
         }
     }
     println!("Checked {cases} mixer cases against scalar arithmetic");
+    Ok(())
+}
+
+pub fn fir(elf: &Elf<'_>) -> Result<()> {
+    let mut mem = Memory::new(elf)?;
+    let mut rng = Samples(0x7c14ab);
+    let mut cases = 0;
+    for (name, taps, rows, offset) in [
+        ("single", 64, 1, 0),
+        ("single", 64, 1, 2),
+        ("pair", 64, 2, 0),
+        ("pair", 128, 2, 0),
+        ("reverse", 64, 2, 0),
+        ("reverse", 128, 2, 0),
+    ] {
+        let entry = symbol(elf, &format!("fm1_audio_fir_v1_{name}"))?;
+        let reverse = name == "reverse";
+        let src = 0x2_0000;
+        let table = 0x2_8000 + offset;
+        let dest = 0x3_0000;
+
+        // The paired table interleaves two phases per tap. Reading it
+        // backwards reverses both tap order and phase order. One extreme
+        // weight per row plus 127 small ones keeps the absolute weight
+        // sum below 65536, so even full-scale PCM cannot saturate.
+        let mut pcm: Vec<i16> = (0..2 * taps).map(|_| rng.next() as i16).collect();
+        pcm[..2].copy_from_slice(&[i16::MIN, i16::MAX]);
+        let mut weights: Vec<i16> = (0..rows * taps)
+            .map(|_| (rng.next() & 511) as i16 - 256)
+            .collect();
+        weights[..rows].copy_from_slice(&[i16::MIN, i16::MAX][..rows]);
+        let mut expected = Vec::new();
+        for row in 0..rows {
+            for ch in 0..2 {
+                let mut sum = 0i32;
+                for tap in 0..taps {
+                    sum += i32::from(pcm[tap * 2 + ch]) * i32::from(weights[tap * rows + row]);
+                }
+                expected.extend(sum.to_le_bytes());
+            }
+        }
+
+        // Map exactly the promised bytes, so an extra load before or
+        // after either slice fails even if it never contributes to a sum.
+        let mut first = table;
+        if reverse {
+            weights.reverse();
+            first += 4 * (taps as u32 - 1);
+        }
+        mem.data.clear();
+        for (start, data) in [(src, pcm), (table, weights)] {
+            mem.data.push(Region {
+                start,
+                data: data.into_iter().flat_map(i16::to_le_bytes).collect(),
+                writable: false,
+            });
+        }
+        mem.write_only = dest..dest + expected.len() as u32;
+        mem.data.push(Region {
+            start: dest,
+            data: expected.iter().map(|b| !b).collect(),
+            writable: true,
+        });
+        let args = [src, first, dest, taps as u32 / 16];
+        run(&mut mem, entry, args, taps, &mut rng)?;
+        assert_eq!(
+            mem.data[2].data, expected,
+            "{name}, {taps} taps, offset {offset}"
+        );
+        cases += 1;
+    }
+    println!("Checked {cases} stereo FIR cases against scalar arithmetic");
     Ok(())
 }

@@ -5,6 +5,7 @@ on:
     paths: &fm1-audio-paths
       - 'fm1-audio/**'
       - 'fm1/**'
+      - 'pi32v2/**'
       - Cargo.toml
       - Cargo.lock
       - '.cargo/**'
@@ -35,3 +36,4 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable test -p fm1-audio --all-features --locked
+      - run: cargo +stable test -p fm1-audio --no-default-features --locked

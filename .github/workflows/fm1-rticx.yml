@@ -8,6 +8,7 @@ on:
       - 'fm1-cli/**'
       - 'tools/firmware-checks/**'
       - 'fm1-audio/**'
+      - 'pi32v2/**'
       - 'fm1-controls/**'
       - 'fm1-graphics/**'
       - 'rticx-pi32v2/**'
