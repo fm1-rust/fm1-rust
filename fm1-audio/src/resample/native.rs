@@ -8,7 +8,8 @@ const _: () = {
 
 // SAFETY: These C ABI leaf functions save and restore r4 through r9 and
 // the stack, retain no pointers, and neither call out nor access peripherals.
-// A positive group count executes exactly that many 16-tap repeats.
+// Each group covers exactly 16 taps, including the eight iterations
+// over two taps each in the word kernels. All return after the last store.
 unsafe extern "C" {
     /// # Safety
     /// For the duration of the call provide 16 * groups initialized, readable,
@@ -33,10 +34,21 @@ unsafe extern "C" {
     );
 
     /// # Safety
-    /// For this call provide 64 initialized, readable, word-aligned frames
-    /// and 64 readable i16 weights in forward order. Provide an exclusive
-    /// disjoint stereo output and pass exactly four groups.
-    fn fm1_audio_fir_v1_single(
+    /// For the duration of the call provide 64 readable stereo frames
+    /// and 64 initialized i16 coefficients, both starting on four-byte
+    /// boundaries. Provide an exclusive, disjoint stereo output. Pass
+    /// four groups, each reading 16 frames and eight coefficient words.
+    fn fm1_audio_fir_v1_words(
+        samples: *const [i16; 2],
+        weights: *const i16,
+        out: *mut [i32; 2],
+        groups: usize,
+    );
+
+    /// # Safety
+    /// As for words, except samples points at the last of the 64 stereo
+    /// frames. The kernel reads the frames backwards and weights forwards.
+    fn fm1_audio_fir_v1_words_reverse(
         samples: *const [i16; 2],
         weights: *const i16,
         out: *mut [i32; 2],
@@ -44,14 +56,26 @@ unsafe extern "C" {
     );
 }
 
-pub(super) fn single(samples: &[[i16; 2]], weights: &[i16; 64]) -> [i32; 2] {
+#[inline(always)]
+pub(super) fn words(samples: &[[i16; 2]], weights: &[i16; 64], reverse: bool) -> [i32; 2] {
     assert_eq!(samples.len(), 64);
     assert!(samples.as_ptr().cast::<u32>().is_aligned());
+    assert!(weights.as_ptr().cast::<u32>().is_aligned());
     let mut out = [0; 2];
-    // SAFETY: Both borrows cover the four groups of 16 reads, with word
-    // alignment checked above and halfword alignment from the weight type.
-    // The fresh local is exclusive and covers the one stereo store.
-    unsafe { fm1_audio_fir_v1_single(samples.as_ptr(), weights.as_ptr(), &mut out, 4) };
+    if reverse {
+        let last = samples.as_ptr_range().end.wrapping_sub(1);
+        // SAFETY: The pointer keeps the slice's provenance. With four-byte
+        // stride and aligned base, frames 63 through 0 are all aligned.
+        // Four groups read exactly those frames and 32 aligned words from
+        // the contiguous i16 array. Both borrows last through the single
+        // stereo store into the exclusive, disjoint local.
+        unsafe { fm1_audio_fir_v1_words_reverse(last, weights.as_ptr(), &mut out, 4) };
+    } else {
+        // SAFETY: The checks and array type give four-byte-aligned, live
+        // inputs covering four groups of 16 frames and eight coefficient
+        // words each. The fresh local exclusively receives the stereo sum.
+        unsafe { fm1_audio_fir_v1_words(samples.as_ptr(), weights.as_ptr(), &mut out, 4) };
+    }
     out
 }
 

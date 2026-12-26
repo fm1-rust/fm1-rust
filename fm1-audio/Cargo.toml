@@ -13,6 +13,7 @@ categories = ["embedded", "multimedia::audio", "no-std"]
 default = ["dsp"]
 dsp = []
 resample = ["dep:pi32v2"]
+resample-dac-ram = ["resample", "dsp"]
 
 [dependencies]
 fm1 = { workspace = true, features = ["audio"] }

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The default `dsp` feature fuses stereo filter rows on AC791N. The
   silent `resample-bench` checks both channels, the drained tail, and
   block timing over a full 44.1 kHz clock correction cycle.
+- Fold both 48 kHz coefficient banks, saving 17,408 bytes of flash.
+  AC791N stereo loads two taps per word. Enable `resample-dac-ram` to
+  place the shared 8,064-byte DAC bank in SRAM on the FM-1.
 - Submit stereo PCM16 jobs to a supplied JL_SRC controller through
   `resample::jl_src`. Controllers can reject unsupported rates before
   reserving the engine. The BSP hardware driver is still pending.

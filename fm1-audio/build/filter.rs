@@ -91,14 +91,38 @@ fn row<const N: usize>(cutoff: f64, phase: f64) -> [i16; N] {
     taps
 }
 
-fn exact(out: &mut impl Write, name: &str, cutoff: f64, phases: u16) -> io::Result<()> {
-    // An exact rational schedule visits only phases 0 through P - 1.
-    writeln!(out, "static {name}: [[i16; 64]; {phases}] = [")?;
-    for r in 0..phases {
-        let taps = row::<64>(cutoff, f64::from(r) / f64::from(phases));
-        writeln!(out, "    {taps:?},")?;
+fn exact(out: &mut impl Write, cutoff: f64) -> io::Result<()> {
+    // For either clock the input advances by D/P frames per output.
+    // The reduced ratios have odd P, so each nonzero delay p/P pairs
+    // with 1-p/P. Replacing tap k with 63-k at the same time negates
+    // k-31-p/P. The windowed sinc is even. Check the equality after
+    // quantization because the correction to unity can break a tie.
+    let zero = row::<64>(cutoff, 0.0);
+    for (name, phases, first) in [("BOARD", 125_u16, 0), ("FILE", 147, 1)] {
+        let rows: Vec<_> = (0..phases)
+            .map(|p| row::<64>(cutoff, f64::from(p) / f64::from(phases)))
+            .collect();
+        assert_eq!(rows[0], zero);
+        for (a, b) in rows[1..].iter().zip(rows[1..].iter().rev()) {
+            assert!(a.iter().eq(b.iter().rev()), "{name} phase reflection");
+        }
+
+        // Delay zero has no partner. Keep it once in the DAC bank,
+        // followed by 62 more DAC rows. The file bank adds 73 rows.
+        let kept = &rows[first..=rows.len() / 2];
+        writeln!(
+            out,
+            "const {name}_TAPS: [[i16; 64]; {}] = {kept:?};",
+            kept.len()
+        )?;
+
+        // The host oracle uses the original rows and forward tap order.
+        writeln!(
+            out,
+            "#[cfg(test)] static {name}_FULL: [[i16; 64]; {phases}] = {rows:?};"
+        )?;
     }
-    writeln!(out, "];")
+    Ok(())
 }
 
 #[allow(
@@ -144,8 +168,7 @@ pub(super) fn generate(out_dir: &Path) -> io::Result<()> {
     // use the lower stopband edge. At 48 kHz the two reduced ratios
     // 147/160 and 125/136 give the exact phase counts.
     const EDGES: f64 = 18_500.0 + 22_050.0;
-    exact(&mut out, "FILE_48", EDGES / 48_000.0, 147)?;
-    exact(&mut out, "BOARD_48", EDGES / 48_000.0, 125)?;
+    exact(&mut out, EDGES / 48_000.0)?;
 
     // For upsampling, scale both edges with the input's Nyquist limit.
     // For double-rate sources, double the tap count to maintain roughly

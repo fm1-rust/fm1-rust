@@ -241,22 +241,66 @@ pub fn check(elf: &Elf<'_>) -> Result<()> {
     Ok(())
 }
 
-pub fn fir(elf: &Elf<'_>) -> Result<()> {
+fn banks(elf: &Elf<'_>, dac_in_ram: bool) -> Result<()> {
+    // Only initialized data is copied into SRAM at startup. An address
+    // in BSS would be readable but contain zeros instead of Q14 taps.
+    let flash = 0x0200_0120..0x0208_f000;
+    let data = symbol(elf, "__data_start")?..symbol(elf, "__data_end")?;
+    assert!(data.start >= 0x01c0_0000 && data.end <= 0x01c7_c000);
+    let dac = if dac_in_ram { &data } else { &flash };
+
+    // The odd phase counts leave 62 and 73 mirrored pairs. Only the DAC
+    // bank stores their common phase zero. Each row has 64 signed taps.
+    let (symbols, names) = elf.symbol_table()?.ok_or("missing ELF symbols")?;
+    for (name, rows, region) in [("BOARD_48", 63, dac), ("FILE_48", 73, &flash)] {
+        // Match private objects without depending on the Rust crate hash
+        // or any suffix added by LTO. Reject duplicate banks.
+        let mut matches = symbols.iter().filter(|s| {
+            s.st_symtype() == elf::abi::STT_OBJECT
+                && names.get(s.st_name as usize).is_ok_and(|n| {
+                    n.contains("fm1_audio") && n.contains("resample") && n.contains(name)
+                })
+        });
+        let bank = matches.next().ok_or_else(|| format!("missing {name}"))?;
+        assert!(matches.next().is_none(), "duplicate {name}");
+        assert_eq!(bank.st_size, rows * 64 * 2, "unexpected {name} size");
+        let start = u32::try_from(bank.st_value)?;
+        assert!(start.is_multiple_of(4), "unaligned {name}");
+        assert!(
+            region.contains(&start) && bank.st_size <= u64::from(region.end - start),
+            "{name} at {start:#x} outside {region:#x?}"
+        );
+    }
+    Ok(())
+}
+
+pub fn fir(elf: &Elf<'_>, dac_in_ram: bool) -> Result<()> {
+    #[derive(Clone, Copy, Debug)]
+    enum Signal {
+        Asymmetric,
+        FullScale,
+        WorstCase,
+    }
+    use Signal::*;
+    banks(elf, dac_in_ram)?;
     let mut mem = Memory::new(elf)?;
     let mut rng = Samples(0x7c14ab);
-    let mut cases = 0;
-    for (name, taps, rows, offset) in [
-        ("single", 64, 1, 0),
-        ("single", 64, 1, 2),
-        ("pair", 64, 2, 0),
-        ("pair", 128, 2, 0),
-        ("reverse", 64, 2, 0),
-        ("reverse", 128, 2, 0),
-    ] {
+    let tests = [
+        ("words", 64, 1, Asymmetric),
+        ("words", 64, 1, FullScale),
+        ("words", 64, 1, WorstCase),
+        ("words_reverse", 64, 1, Asymmetric),
+        ("words_reverse", 64, 1, FullScale),
+        ("words_reverse", 64, 1, WorstCase),
+        ("pair", 64, 2, Asymmetric),
+        ("pair", 128, 2, Asymmetric),
+        ("reverse", 64, 2, Asymmetric),
+        ("reverse", 128, 2, Asymmetric),
+    ];
+    for (name, taps, rows, signal) in tests {
         let entry = symbol(elf, &format!("fm1_audio_fir_v1_{name}"))?;
-        let reverse = name == "reverse";
         let src = 0x2_0000;
-        let table = 0x2_8000 + offset;
+        let table = 0x2_8000;
         let dest = 0x3_0000;
 
         // The paired table interleaves two phases per tap. Reading it
@@ -269,23 +313,52 @@ pub fn fir(elf: &Elf<'_>) -> Result<()> {
             .map(|_| (rng.next() & 511) as i16 - 256)
             .collect();
         weights[..rows].copy_from_slice(&[i16::MIN, i16::MAX][..rows]);
+        let frames = pcm.as_chunks_mut::<2>().0;
+        match signal {
+            Asymmetric => {}
+            FullScale => frames.fill([i16::MAX, i16::MIN]),
+            WorstCase => {
+                // Use the full allowed absolute weight sum. Align the
+                // signs so every left product is positive and every right
+                // product negative, approaching both i32 limits at once.
+                // 32768 + 62 * 512 + 1023 = 65535.
+                for (i, (frame, weight)) in frames.iter_mut().zip(&mut weights).enumerate() {
+                    *weight = match i {
+                        0 => i16::MIN,
+                        63 => 1023,
+                        _ if i % 2 == 0 => -512,
+                        _ => 512,
+                    };
+                    *frame = [i16::MIN, i16::MAX];
+                    if *weight > 0 {
+                        frame.swap(0, 1);
+                    }
+                }
+            }
+        }
         let mut expected = Vec::new();
         for row in 0..rows {
             for ch in 0..2 {
-                let mut sum = 0i32;
+                let mut sum = 0i64;
                 for tap in 0..taps {
-                    sum += i32::from(pcm[tap * 2 + ch]) * i32::from(weights[tap * rows + row]);
+                    sum += i64::from(pcm[tap * 2 + ch]) * i64::from(weights[tap * rows + row]);
                 }
-                expected.extend(sum.to_le_bytes());
+                expected.extend(i32::try_from(sum)?.to_le_bytes());
             }
         }
 
         // Map exactly the promised bytes, so an extra load before or
         // after either slice fails even if it never contributes to a sum.
-        let mut first = table;
-        if reverse {
+        let mut first_frame = src;
+        let mut first_weight = table;
+        if name == "reverse" {
             weights.reverse();
-            first += 4 * (taps as u32 - 1);
+            first_weight += 4 * (taps as u32 - 1);
+        } else if name == "words_reverse" {
+            // Only the frame pointer walks backwards. Reverse the frame
+            // order in memory while keeping each left/right pair intact.
+            pcm.as_chunks_mut::<2>().0.reverse();
+            first_frame += 4 * (taps as u32 - 1);
         }
         mem.data.clear();
         for (start, data) in [(src, pcm), (table, weights)] {
@@ -301,14 +374,14 @@ pub fn fir(elf: &Elf<'_>) -> Result<()> {
             data: expected.iter().map(|b| !b).collect(),
             writable: true,
         });
-        let args = [src, first, dest, taps as u32 / 16];
+        let args = [first_frame, first_weight, dest, taps as u32 / 16];
         run(&mut mem, entry, args, taps, &mut rng)?;
         assert_eq!(
             mem.data[2].data, expected,
-            "{name}, {taps} taps, offset {offset}"
+            "{name}, {taps} taps, {signal:?}"
         );
-        cases += 1;
     }
+    let cases = tests.len();
     println!("Checked {cases} stereo FIR cases against scalar arithmetic");
     Ok(())
 }

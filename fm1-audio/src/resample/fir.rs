@@ -12,6 +12,23 @@ mod native;
 
 include!(concat!(env!("OUT_DIR"), "/filters.rs"));
 
+// Each row holds 64 consecutive i16 taps. A word-aligned first row
+// and a 128-byte stride align every adjacent pair for a single load.
+#[repr(C, align(4))]
+struct Rows<const N: usize>([[i16; 64]; N]);
+
+// SAFETY: fm1.ld places .data.* in ordinary word-aligned SRAM. Startup
+// copies its initialized bytes from flash before any Rust code uses the
+// bank. It stays immutable and disjoint from the stacks and DMA buffers.
+// Only placement changes. All decks share this single allocation.
+#[cfg_attr(
+    all(fm1_dsp, feature = "resample-dac-ram"),
+    allow(unsafe_code, reason = "Place the DAC rows in the BSP startup copy"),
+    unsafe(link_section = ".data.fm1_audio_dac48")
+)]
+static BOARD_48: Rows<63> = Rows(BOARD_TAPS);
+static FILE_48: Rows<73> = Rows(FILE_TAPS);
+
 // Divide a cycle into 32 intervals with 256 fractional steps each.
 // The phase numerator p is in 0..P, where P is the reduced output rate.
 #[allow(
@@ -60,18 +77,76 @@ fn mac<const C: usize>(acc: &mut [i32; C], frame: [i16; C], weight: i16) {
     }
 }
 
-fn dot<const C: usize>(window: &[[i16; C]], weights: &[i16; 64]) -> [i32; C] {
+// An exact delay p/P and its reflection (P-p)/P have reversed taps.
+// In sum x[k] h[63-k], substitute j = 63-k. Reading x backwards lets
+// both directions load adjacent weights forwards, low halfword first.
+// The absolute-sum bound above holds for either order of accumulation.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "0 <= phase < phases, index zero is handled by the DAC bank"
+)]
+fn exact<const C: usize>(window: &[[i16; C]], target: Target, phase: u32, phases: u32) -> [i32; C] {
+    let reflected = phases - phase;
+    let reverse = phase > reflected;
+    let index = phase.min(reflected) as usize;
+    let weights = match target {
+        Target::Fm1 => &BOARD_48.0[index],
+        Target::File44100 if index == 0 => &BOARD_48.0[0],
+        Target::File44100 => &FILE_48.0[index - 1],
+    };
+
     let mut sum = [0; C];
     #[cfg(fm1_dsp)]
     if C == 2 {
         let stereo = window.as_flattened().as_chunks::<2>().0;
-        sum.copy_from_slice(&native::single(stereo, weights));
+        sum.copy_from_slice(&native::words(stereo, weights, reverse));
         return sum;
     }
-    for (&frame, &weight) in window.iter().zip(weights) {
+    let mut frames = window.iter();
+    for &weight in weights {
+        let &frame = if reverse {
+            frames.next_back()
+        } else {
+            frames.next()
+        }
+        .expect("one frame per tap");
         mac(&mut sum, frame, weight);
     }
     sum
+}
+
+#[test]
+fn every_exact_tap_matches_the_unfolded_filter() {
+    assert_eq!(size_of_val(&BOARD_48), 8_064);
+    assert_eq!(size_of_val(&FILE_48), 9_344);
+    assert_eq!(align_of_val(&BOARD_48), 4);
+    assert_eq!(align_of_val(&FILE_48), 4);
+
+    // A unit impulse at k exposes the original Q14 coefficient directly
+    // in the unrounded sum. Give the other channel the opposite sign.
+    // Check every tap, including phase zero and both sides of each fold.
+    let mut stereo = super::History([[0; 2]; 256]);
+    let mut mono = [[0; 1]; 64];
+    for (target, rows) in [
+        (Target::Fm1, &BOARD_FULL[..]),
+        (Target::File44100, &FILE_FULL[..]),
+    ] {
+        let phases = u32::try_from(rows.len()).expect("at most 147 phases");
+        for (phase, row) in (0..phases).zip(rows) {
+            for (k, &tap) in row.iter().enumerate() {
+                stereo.0[k] = [1, -1];
+                mono[k] = [1];
+                let weight = i32::from(tap);
+                assert_eq!(
+                    exact(&stereo.0[..64], target, phase, phases),
+                    [weight, -weight]
+                );
+                assert_eq!(exact(&mono, target, phase, phases), [weight]);
+                stereo.0[k] = [0; 2];
+                mono[k] = [0];
+            }
+        }
+    }
 }
 
 // Read each frame once. The low and high halfwords give the coefficients
@@ -116,11 +191,7 @@ pub(super) fn sample<const C: usize>(
     // Q14 taps gives Q29. Drop six bits to get Q23, rounding ties up.
     // Keep the mix headroom for overshoot until the final DAC clip.
     if input_hz == 48_000 {
-        let row = match target {
-            Target::File44100 => &FILE_48[phase as usize],
-            Target::Fm1 => &BOARD_48[phase as usize],
-        };
-        return dot(&window[64..], row).map(|sum| (sum + 32) >> 6);
+        return exact(&window[64..], target, phase, phases).map(|sum| (sum + 32) >> 6);
     }
 
     let position = phase_position(phase, phases);

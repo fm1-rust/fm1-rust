@@ -232,7 +232,12 @@ fn show(mut board: Board, times: [Option<u32>; CASES.len()]) -> ! {
     let mut lcd = board.display.init_with_clock(SpiClock::Div1).expect("LCD");
     let mut grid = TextGrid::new();
     grid.invalidate();
-    grid.text(0, 0, "FIR / 128 FRAMES", palette::WHITE);
+    let title = if cfg!(feature = "resample-dac-ram") {
+        "FIR / 128 / RAMF"
+    } else {
+        "FIR / 128 / FLASH"
+    };
+    grid.text(0, 0, title, palette::WHITE);
     grid.text(0, 1, "WORST OF    / 24 MHZ", palette::MUTED);
     grid.number(
         9,

@@ -175,10 +175,24 @@ The filter accepts 8,000 through 44,100 Hz, 48,000 Hz, 88,200 Hz, and
 96,000 Hz. Exact 44.1 to 44.1 kHz uses a lossless shift. Other conversions
 use a Kaiser-windowed sinc with 32 input frames of lookahead, or 64 at
 the two highest rates. All five coefficient banks together occupy
-56,576 bytes of flash. One stereo history occupies 1,024 bytes of RAM.
+39,168 bytes of flash. One stereo history occupies 1,024 bytes of RAM.
 With the default `dsp` feature the AC791N computes both adjacent filter
-rows in one pass over stereo history. The portable path implements the
-same fixed-point operations. Mono uses the portable path on both targets.
+rows in one pass for interpolated rates. At 48 kHz, a single word load
+fetches the weights for two successive stereo frames. The portable path
+implements the same fixed-point operations. Mono uses the portable path
+on both targets.
+
+The 48 kHz banks share phase zero. For each other phase, the reflected
+delay uses the same weights with the sample window read backwards. The
+build checks every reflected pair after Q14 rounding. The 125 DAC phases
+need 63 stored rows. The 147 file phases add 73 more.
+
+By default the coefficients stay in flash. For FM-1 applications with
+competing flash traffic, enable `resample-dac-ram` to include `resample`
+and `dsp` and copy the DAC rows into SRAM at startup. This costs 8,064
+bytes once for the entire firmware, including the shared zero phase.
+All decks use the same immutable rows and keep independent histories.
+The remaining file rows stay in flash. No caller initialization is needed.
 
 #### Frequency response
 
@@ -204,6 +218,11 @@ then measures the slowest of 20 steady 128-frame blocks in 24 MHz ticks.
 That spans all 2,500 phases at 44.1 kHz. Amber means conversion alone
 took at least one DAC block. Green still needs a margin for decoding,
 mixing, interrupts, and the DMA copy. Prepare blocks outside the audio ISR.
+
+Build `./fm1/scripts/build-example.sh resample-bench-ram` for the same
+test with the DAC rows in SRAM. The two images show FLASH or RAMF above
+the results. Each times one complete stream, including history, phase
+updates, and rounding. Neither generates competing traffic on CPU1.
 
 #### JL_SRC
 
