@@ -55,7 +55,7 @@ fn run(mut board: Board) -> ! {
         .expect("LCD");
     lcd.clear(Rgb565::BLACK).expect("clear LCD");
     let title = if cfg!(feature = "encrypted") {
-        "FM-1 / TrouBLE RETRY"
+        "FM-1 / TrouBLE MIDI"
     } else {
         "FM-1 / TrouBLE HOST D3"
     };
@@ -168,7 +168,13 @@ fn run(mut board: Board) -> ! {
         if first {
             line(&mut lcd, 62, "06 POLL HOST", Rgb565::CYAN);
         }
-        if host.as_mut().poll(&mut cx).is_ready() {
+        let progress = host.as_mut().poll(&mut cx);
+        #[cfg(feature = "encrypted")]
+        if let Some(message) = connect::aes_fault(setup.get()) {
+            lcd.clear(Rgb565::BLACK).expect("clear fault screen");
+            exit.error(&mut board.panel, &mut lcd, message);
+        }
+        if progress.is_ready() {
             exit.error(&mut board.panel, &mut lcd, "HOST STOPPED");
         }
         if first {

@@ -39,6 +39,8 @@ impl SimulatedRadio {
                 advertising: None,
                 request: None,
                 now: 0,
+                #[cfg(all(test, feature = "hci-pairing"))]
+                aes_remaining: None,
             }),
             taken: Cell::new(false),
             #[cfg(test)]
@@ -56,6 +58,8 @@ impl SimulatedRadio {
             advertising: None,
             request: None,
             now: 0,
+            #[cfg(all(test, feature = "hci-pairing"))]
+            aes_remaining: None,
         });
         self.taken.set(false);
         drop(old);
@@ -178,13 +182,35 @@ impl SimulatedRadio {
     }
 }
 
+#[cfg(all(test, feature = "hci-pairing"))]
+impl SimulatedRadio {
+    pub(super) fn fail_aes_after(&self, successful: usize) {
+        self.io.borrow_mut().aes_remaining = Some(successful);
+    }
+}
+
 struct Io {
+    #[cfg(all(test, feature = "hci-pairing"))]
+    aes_remaining: Option<usize>,
     advertising: Option<([u8; 39], [u8; 39])>,
     request: Option<[u8; 36]>,
     now: u32,
 }
 
 impl crate::Radio for Io {
+    #[cfg(test)]
+    fn with_aes<T>(
+        &mut self,
+        key: &[u8; 16],
+        op: impl FnOnce(&mut dyn FnMut(&[u8; 16]) -> Option<[u8; 16]>) -> T,
+    ) -> Option<T> {
+        #[cfg(feature = "hci-pairing")]
+        if let Some(left) = &mut self.aes_remaining {
+            *left = left.checked_sub(1)?;
+        }
+        crate::stack::simulation::test_aes(key, op)
+    }
+
     fn link(&mut self, _: LinkEvent) {}
     fn midi_in(&mut self, _: Received) {}
     fn midi_peek(&self) -> Option<(EventPacket, u32)> {

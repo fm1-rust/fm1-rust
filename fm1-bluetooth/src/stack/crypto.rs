@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! AES-128, BLE packet protection (CCM), and legacy pairing primitives.
 
-use aes::{Aes128Enc, cipher::BlockCipherEncrypt};
 use ccm::{
-    AeadInOut, Ccm, KeyInit, Nonce,
+    AeadInOut, Ccm, Nonce,
     aead::inout::InOutBuf,
     consts::{U4, U13},
 };
+use cipher::BlockCipherEncrypt;
 
 // Bluetooth Core, Vol 6, Part E, section 1 fixes the MIC at four octets
 // and the nonce at 13 octets. CCM uses only the forward AES transform.
-#[cfg(feature = "hardware-aes")]
 mod adapter;
-#[cfg(all(test, feature = "hardware-aes"))]
+#[cfg(all(test, feature = "fm1"))]
 pub(super) mod model;
 
 pub(super) enum Packet<'a> {
@@ -23,12 +22,11 @@ pub(super) enum Packet<'a> {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum PacketError {
     Rejected,
-    #[cfg(feature = "hardware-aes")]
     Hardware,
 }
 
 impl Packet<'_> {
-    fn apply<C: BlockCipherEncrypt<BlockSize = aes::cipher::consts::U16>>(
+    fn apply<C: BlockCipherEncrypt<BlockSize = cipher::consts::U16>>(
         &mut self,
         cipher: &C,
         nonce: &Nonce<U13>,
@@ -68,10 +66,8 @@ impl Packet<'_> {
     }
 }
 
-/// Both directions use one expanded session key and independent counters.
+/// Both directions use one session key and independent counters.
 pub(super) struct BleSession {
-    cipher: Aes128Enc,
-    #[cfg(feature = "hardware-aes")]
     key: [u8; 16],
     tx: NonceState,
     rx: NonceState,
@@ -83,11 +79,12 @@ impl BleSession {
     // Reuse the control handler's stack frame for the two short buffers.
     #[inline(always)]
     pub(super) fn from_exchange(
+        radio: &mut impl crate::Radio,
         mut ltk: [u8; 16],
         request: &[u8; 12],
         response: &[u8; 12],
         central: bool,
-    ) -> Self {
+    ) -> Option<Self> {
         // Each side supplies eight diversifier octets and four IV octets.
         // The central sends the low half of SKD. Reverse it together with
         // the high half to feed AES the most significant octet first.
@@ -98,16 +95,16 @@ impl BleSession {
         skd[8..].copy_from_slice(skds);
         skd.reverse();
         ltk.reverse();
-        let key = ble_aes128(&ltk, &skd);
+        let key = ble_aes128(radio, &ltk, &skd)?;
 
         // The CCM nonce keeps the IV halves in transmission order.
         let mut iv = [0; 8];
         iv[..4].copy_from_slice(ivm);
         iv[4..].copy_from_slice(ivs);
-        Self::new(&key, iv, central)
+        Some(Self::new(&key, iv, central))
     }
 
-    // Keep key expansion and packet protection out of the surrounding
+    // Keep session initialization out of the surrounding
     // interrupt handler's stack frame. Each path needs its own scratch space.
     #[inline(never)]
     pub(super) fn new(key: &[u8; 16], iv: [u8; 8], central: bool) -> Self {
@@ -121,20 +118,14 @@ impl BleSession {
             dir: u8::from(!central),
             ..tx
         };
-        Self {
-            cipher: Aes128Enc::new(key.into()),
-            #[cfg(feature = "hardware-aes")]
-            key: *key,
-            tx,
-            rx,
-        }
+        Self { key: *key, tx, rx }
     }
 
     /// Commit a nonce only after both the engine and CCM succeed.
     #[inline(never)]
     pub(super) fn protect(
         &mut self,
-        #[cfg(feature = "hardware-aes")] engine: Option<&mut fm1::bluetooth::PacketAes>,
+        radio: &mut impl crate::Radio,
         hdr: u8,
         mut packet: Packet<'_>,
     ) -> Result<(), PacketError> {
@@ -143,27 +134,19 @@ impl BleSession {
             Packet::Open(..) => &mut self.rx,
         };
         let nonce = counter.nonce();
-        #[cfg(feature = "hardware-aes")]
-        let valid = match engine.and_then(|engine| {
-            engine.try_packet(&self.key, |prepared| {
-                let cipher = adapter::Adapter::new(prepared, &self.cipher);
+        let Some(valid) = radio
+            .with_aes(&self.key, |encrypt| {
+                let cipher = adapter::Adapter::new(encrypt);
                 let valid = packet.apply(&cipher, &nonce, hdr);
-                cipher.finish().map(|()| valid)
+                cipher.finish(valid)
             })
-        }) {
-            Some(Ok(valid)) => valid,
-            Some(Err(_)) => {
-                // RustCrypto's block trait is infallible. Even a valid tag
-                // cannot authorize release after an accelerator timeout.
-                match packet {
-                    Packet::Seal(out) | Packet::Open(_, out) => out.fill(0),
-                }
-                return Err(PacketError::Hardware);
+            .flatten()
+        else {
+            match packet {
+                Packet::Seal(out) | Packet::Open(_, out) => out.fill(0),
             }
-            None => packet.apply(&self.cipher, &nonce, hdr),
+            return Err(PacketError::Hardware);
         };
-        #[cfg(not(feature = "hardware-aes"))]
-        let valid = packet.apply(&self.cipher, &nonce, hdr);
         if !valid {
             return Err(PacketError::Rejected);
         }
@@ -174,8 +157,7 @@ impl BleSession {
     #[cfg(test)]
     pub(super) fn encrypt(&mut self, hdr: u8, packet: &mut [u8]) -> bool {
         self.protect(
-            #[cfg(feature = "hardware-aes")]
-            None,
+            &mut super::simulation::Radio::new(),
             hdr,
             Packet::Seal(packet),
         )
@@ -185,8 +167,7 @@ impl BleSession {
     #[cfg(test)]
     pub(super) fn decrypt(&mut self, hdr: u8, packet: &[u8], output: &mut [u8]) -> bool {
         self.protect(
-            #[cfg(feature = "hardware-aes")]
-            None,
+            &mut super::simulation::Radio::new(),
             hdr,
             Packet::Open(packet, output),
         )
@@ -202,10 +183,12 @@ struct NonceState {
 }
 
 /// Encrypt one block in AES byte order (FIPS 197, section 5.1).
-pub(super) fn ble_aes128(key: &[u8; 16], input: &[u8; 16]) -> [u8; 16] {
-    let mut block = *input;
-    Aes128Enc::new(key.into()).encrypt_block((&mut block).into());
-    block
+pub(super) fn ble_aes128(
+    radio: &mut impl crate::Radio,
+    key: &[u8; 16],
+    input: &[u8; 16],
+) -> Option<[u8; 16]> {
+    radio.with_aes(key, |encrypt| encrypt(input))?
 }
 
 impl NonceState {
@@ -235,24 +218,29 @@ fn aad(hdr: u8) -> [u8; 1] {
 
 // SMP encodes keys and data least significant octet first. Reverse
 // each input for AES, then return the result in SMP order.
-fn ble_e_le(mut key: [u8; 16], mut block: [u8; 16]) -> [u8; 16] {
+fn ble_e_le(
+    radio: &mut impl crate::Radio,
+    mut key: [u8; 16],
+    mut block: [u8; 16],
+) -> Option<[u8; 16]> {
     key.reverse();
     block.reverse();
-    let mut output = ble_aes128(&key, &block);
+    let mut output = ble_aes128(radio, &key, &block)?;
     output.reverse();
-    output
+    Some(output)
 }
 
 /// Legacy pairing confirmation c1 (Bluetooth Core, Vol 3, Part H,
 /// section 2.2.3). Each address is paired with its address type.
 pub(super) fn ble_smp_c1(
+    radio: &mut impl crate::Radio,
     k: &[u8; 16],
     r: &[u8; 16],
     preq: &[u8; 7],
     pres: &[u8; 7],
     (iat, ia): (u8, &[u8; 6]),
     (rat, ra): (u8, &[u8; 6]),
-) -> [u8; 16] {
+) -> Option<[u8; 16]> {
     // In little-endian order p1 begins with the address types, then
     // the complete request and response, including their SMP opcodes.
     let mut p1 = [0; 16];
@@ -260,24 +248,29 @@ pub(super) fn ble_smp_c1(
     p1[1] = rat;
     p1[2..9].copy_from_slice(preq);
     p1[9..].copy_from_slice(pres);
-    let x = ble_e_le(*k, core::array::from_fn(|i| r[i] ^ p1[i]));
+    let x = ble_e_le(radio, *k, core::array::from_fn(|i| r[i] ^ p1[i]))?;
 
     // The second encryption binds both addresses. The four high
     // octets of p2 are zero, so they leave those octets of x unchanged.
     let mut p2 = [0; 16];
     p2[..6].copy_from_slice(ra);
     p2[6..12].copy_from_slice(ia);
-    ble_e_le(*k, core::array::from_fn(|i| x[i] ^ p2[i]))
+    ble_e_le(radio, *k, core::array::from_fn(|i| x[i] ^ p2[i]))
 }
 
 /// Legacy short-term key s1 (Bluetooth Core, Vol 3, Part H, section
 /// 2.2.4). Encrypt the low halves of both random values with r2 first
 /// in little-endian order.
-pub(super) fn ble_smp_s1(k: &[u8; 16], r1: &[u8; 16], r2: &[u8; 16]) -> [u8; 16] {
+pub(super) fn ble_smp_s1(
+    radio: &mut impl crate::Radio,
+    k: &[u8; 16],
+    r1: &[u8; 16],
+    r2: &[u8; 16],
+) -> Option<[u8; 16]> {
     let mut x = [0; 16];
     x[..8].copy_from_slice(&r2[..8]);
     x[8..].copy_from_slice(&r1[..8]);
-    ble_e_le(*k, x)
+    ble_e_le(radio, *k, x)
 }
 
 pub(super) fn ble_smp_passkey_tk(passkey: u32) -> [u8; 16] {
@@ -291,6 +284,7 @@ pub(super) fn ble_smp_passkey_tk(passkey: u32) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack::simulation::Radio;
 
     // Bluetooth Core, Vol 6, Part C, section 1 gives the session key and
     // packet samples. AES takes the key most significant octet first.
@@ -299,7 +293,10 @@ mod tests {
     #[test]
     fn aes128_matches_fips_and_bluetooth_session_key_vectors() {
         fn encrypt(key: u128, input: u128) -> u128 {
-            u128::from_be_bytes(ble_aes128(&key.to_be_bytes(), &input.to_be_bytes()))
+            u128::from_be_bytes(
+                ble_aes128(&mut Radio::new(), &key.to_be_bytes(), &input.to_be_bytes())
+                    .expect("simulated AES"),
+            )
         }
 
         // FIPS 197 (2001), Appendix C.1.
@@ -325,8 +322,12 @@ mod tests {
         let response = [
             0x79, 0x68, 0x57, 0x46, 0x35, 0x24, 0x13, 0x02, 0xbe, 0xba, 0xaf, 0xde,
         ];
-        let mut central = BleSession::from_exchange(ltk, &request, &response, true);
-        let mut peripheral = BleSession::from_exchange(ltk, &request, &response, false);
+        let mut central =
+            BleSession::from_exchange(&mut Radio::new(), ltk, &request, &response, true)
+                .expect("simulated AES");
+        let mut peripheral =
+            BleSession::from_exchange(&mut Radio::new(), ltk, &request, &response, false)
+                .expect("simulated AES");
         let mut packet = [6, 0, 0, 0, 0];
         assert!(central.encrypt(0x0f, &mut packet));
         assert_eq!(packet, [0x9f, 0xcd, 0xa7, 0xf4, 0x48]);
@@ -496,6 +497,7 @@ mod tests {
         ] {
             let key = temporary_key(passkey);
             let out = ble_smp_c1(
+                &mut Radio::new(),
                 &key,
                 &random,
                 &request,
@@ -503,7 +505,11 @@ mod tests {
                 (1, &initiator),
                 (0, &responder),
             );
-            assert_eq!(u128::from_le_bytes(out), expected, "passkey {passkey}");
+            assert_eq!(
+                u128::from_le_bytes(out.expect("simulated AES")),
+                expected,
+                "passkey {passkey}"
+            );
         }
     }
 
@@ -518,8 +524,12 @@ mod tests {
             (123_456, 0x6e22999f_da360d64_92fa4f2b_f0829e80),
         ] {
             let key = temporary_key(passkey);
-            let out = ble_smp_s1(&key, &r1, &r2);
-            assert_eq!(u128::from_le_bytes(out), expected, "passkey {passkey}");
+            let out = ble_smp_s1(&mut Radio::new(), &key, &r1, &r2);
+            assert_eq!(
+                u128::from_le_bytes(out.expect("simulated AES")),
+                expected,
+                "passkey {passkey}"
+            );
         }
     }
 }

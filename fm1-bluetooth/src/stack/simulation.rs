@@ -26,8 +26,8 @@ impl Event {
 }
 
 pub(crate) struct Radio {
-    #[cfg(feature = "hardware-aes")]
-    aes: Option<fm1::bluetooth::PacketAes>,
+    #[cfg(feature = "fm1")]
+    pub(super) aes: Option<fm1::bluetooth::PacketAes>,
     events: Vec<Event>,
     scan: Option<Scan>,
     request: Option<[u8; 36]>,
@@ -40,7 +40,7 @@ impl Radio {
     pub(crate) fn new() -> Self {
         Self {
             events: Vec::new(),
-            #[cfg(feature = "hardware-aes")]
+            #[cfg(feature = "fm1")]
             aes: None,
             scan: None,
             request: None,
@@ -58,7 +58,7 @@ pub(crate) struct Peer {
 }
 
 impl Peer {
-    #[cfg(feature = "hardware-aes")]
+    #[cfg(feature = "fm1")]
     pub(super) fn install_aes(&mut self, engine: fm1::bluetooth::PacketAes) {
         self.radio.aes = Some(engine);
     }
@@ -141,9 +141,16 @@ impl Peer {
 }
 
 impl crate::Radio for Radio {
-    #[cfg(feature = "hardware-aes")]
-    fn packet_aes(&mut self) -> Option<&mut fm1::bluetooth::PacketAes> {
-        self.aes.as_mut()
+    fn with_aes<T>(
+        &mut self,
+        key: &[u8; 16],
+        op: impl FnOnce(&mut dyn FnMut(&[u8; 16]) -> Option<[u8; 16]>) -> T,
+    ) -> Option<T> {
+        #[cfg(feature = "fm1")]
+        if let Some(engine) = self.aes.as_mut() {
+            return engine.with_aes(key, op);
+        }
+        test_aes(key, op)
     }
 
     fn link(&mut self, event: LinkEvent) {
@@ -197,4 +204,20 @@ impl crate::Radio for Radio {
     fn conn_stop(&mut self) {}
     fn conn_update(&mut self, _: &ConnectionUpdate) {}
     fn chmap_update(&mut self, _: &[u8; 5], _: u16) {}
+}
+
+pub(crate) fn test_aes<T>(
+    key: &[u8; 16],
+    op: impl FnOnce(&mut dyn FnMut(&[u8; 16]) -> Option<[u8; 16]>) -> T,
+) -> Option<T> {
+    use aes::{
+        Aes128Enc,
+        cipher::{BlockCipherEncrypt, KeyInit},
+    };
+    let cipher = Aes128Enc::new(key.into());
+    Some(op(&mut |input| {
+        let mut block = *input;
+        cipher.encrypt_block((&mut block).into());
+        Some(block)
+    }))
 }

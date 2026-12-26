@@ -1,6 +1,7 @@
 //! Model the synchronous AES ports as in tools/ccm-check.
 extern crate std;
 use super::{BleSession, Packet, PacketError};
+use crate::stack::simulation::Radio;
 use aes::{
     Aes128Enc,
     cipher::{Array, BlockCipherEncrypt, KeyInit},
@@ -94,42 +95,53 @@ fn every_block_fault_discards_output_and_preserves_nonce() {
     for tx in [true, false] {
         let mut stall = None;
         loop {
-            let mut aes = PacketAes::new(device(stall));
+            let mut aes = Radio::new();
+            aes.aes = Some(PacketAes::new(device(stall)));
             let mut state = session(tx);
             let mut output = if tx { [42; 255] } else { [0; 255] };
-            let run = |state: &mut BleSession, aes: &mut PacketAes, output: &mut [u8; 255]| {
+            let run = |state: &mut BleSession, aes: &mut Radio, output: &mut [u8; 255]| {
                 let packet = if tx {
                     Packet::Seal(output)
                 } else {
                     Packet::Open(&reference, &mut output[..251])
                 };
-                state.protect(Some(aes), 2, packet)
+                state.protect(aes, 2, packet)
             };
             let result = run(&mut state, &mut aes, &mut output);
             if stall.is_none() {
                 assert_eq!(result, Ok(()));
-                assert_eq!(aes.status(), (1, None));
+                assert_eq!(aes.aes.as_ref().expect("simulated AES").status(), (1, None));
                 stall = Some(PORTS.with_borrow(|m| m.blocks));
                 assert_eq!(stall, Some(35));
             } else {
                 assert_eq!(result, Err(PacketError::Hardware));
-                assert!(matches!(aes.status(), (0, Some(Error::BlockTimeout(_)))));
+                assert!(matches!(
+                    aes.aes.as_ref().expect("simulated AES").status(),
+                    (0, Some(Error::BlockTimeout(_)))
+                ));
                 assert_eq!((state.tx.ctr, state.rx.ctr), (0, 0));
                 assert!(output[..if tx { 255 } else { 251 }].iter().all(|&b| b == 0));
                 output.fill(if tx { 42 } else { 0 });
-                assert_eq!(run(&mut state, &mut aes, &mut output), Ok(()));
+                assert_eq!(
+                    run(&mut state, &mut aes, &mut output),
+                    Err(PacketError::Hardware)
+                );
+                assert_eq!((state.tx.ctr, state.rx.ctr), (0, 0));
+                assert_eq!(output, [0; 255]);
                 assert_eq!(PORTS.with_borrow(|m| Some(m.blocks)), stall);
                 stall = stall.and_then(|n| n.checked_sub(1));
             }
-            if tx {
-                assert_eq!(output, reference)
-            } else {
-                assert_eq!(output[..251], [42; 251])
+            if result.is_ok() {
+                if tx {
+                    assert_eq!(output, reference)
+                } else {
+                    assert_eq!(output[..251], [42; 251])
+                }
+                assert_eq!(
+                    (state.tx.ctr, state.rx.ctr),
+                    (u32::from(tx), u32::from(!tx))
+                );
             }
-            assert_eq!(
-                (state.tx.ctr, state.rx.ctr),
-                (u32::from(tx), u32::from(!tx))
-            );
             if stall == Some(0) {
                 break;
             }
@@ -139,7 +151,8 @@ fn every_block_fault_discards_output_and_preserves_nonce() {
 
 #[test]
 fn bad_mic_does_not_quarantine_hardware() {
-    let mut engine = PacketAes::new(device(None));
+    let mut engine = Radio::new();
+    engine.aes = Some(PacketAes::new(device(None)));
     let mut tx = BleSession::new(&[1; 16], [2; 8], true);
     let mut rx = BleSession::new(&[1; 16], [2; 8], false);
     let mut packet = [6, 0, 0, 0, 0];
@@ -147,17 +160,24 @@ fn bad_mic_does_not_quarantine_hardware() {
     let mut output = [0; 1];
     packet[4] ^= 1;
     assert_eq!(
-        rx.protect(Some(&mut engine), 3, Packet::Open(&packet, &mut output)),
+        rx.protect(&mut engine, 3, Packet::Open(&packet, &mut output)),
         Err(PacketError::Rejected)
     );
     assert_eq!(rx.rx.ctr, 0);
     packet[4] ^= 1;
     assert_eq!(
-        rx.protect(Some(&mut engine), 3, Packet::Open(&packet, &mut output)),
+        rx.protect(&mut engine, 3, Packet::Open(&packet, &mut output)),
         Ok(())
     );
     assert_eq!(output, [6]);
-    assert_eq!(engine.status(), (2, None));
+    assert_eq!(
+        engine.aes.as_ref().expect("simulated AES").status(),
+        (2, None)
+    );
+}
+
+pub(in crate::stack) fn working_engine() -> PacketAes {
+    PacketAes::new(device(None))
 }
 
 pub(in crate::stack) fn stalled_engine(stall: usize) -> PacketAes {
@@ -166,4 +186,26 @@ pub(in crate::stack) fn stalled_engine(stall: usize) -> PacketAes {
     } else {
         device(Some(stall))
     })
+}
+
+#[test]
+fn hardware_key_derivation_fails_closed() {
+    for stall in 0..=2 {
+        let mut radio = Radio::new();
+        radio.aes = Some(stalled_engine(stall));
+        assert!(
+            super::ble_smp_c1(
+                &mut radio,
+                &[0; 16],
+                &[3; 16],
+                &[1; 7],
+                &[2; 7],
+                (0, &[4; 6]),
+                (1, &[5; 6])
+            )
+            .is_none()
+        );
+        assert!(super::ble_smp_s1(&mut radio, &[0; 16], &[1; 16], &[2; 16]).is_none());
+        assert!(BleSession::from_exchange(&mut radio, [1; 16], &[2; 12], &[3; 12], true).is_none());
+    }
 }

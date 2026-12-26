@@ -816,6 +816,7 @@ dependencies = [
  "aes",
  "bt-hci",
  "ccm",
+ "cipher",
  "critical-section",
  "embassy-sync 0.8.0",
  "embassy-time",

@@ -150,7 +150,11 @@ async fn run<P: FnMut(Link), R: Fn() -> bool>(
             Stage::Runner.mark();
         }
         Phase::Runner.record(completed);
-        if let Poll::Ready(result) = host.as_mut().poll(cx) {
+        let progress = host.as_mut().poll(cx);
+        if let Some(message) = connect::aes_fault(setup.get()) {
+            return Poll::Ready(message);
+        }
+        if let Poll::Ready(result) = progress {
             return Poll::Ready(host_stopped(result));
         }
         if last.is_none() {

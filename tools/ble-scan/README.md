@@ -283,7 +283,10 @@ alone cannot identify a local timeout. An early peer termination can
 also produce that status.
 
 Other setup errors still pause until a short PLAY press.
-On a setup failure, photograph the screen before retrying. The first
+If the monitor shows `AES FAULT / RESET`, reset the FM-1. The accelerator
+is unavailable until reset. A short PLAY press cannot retry this fault.
+
+On any other setup failure, photograph the screen before retrying. The first
 error and its protocol phase appear above the raw negotiation fields.
 `RSP` shows the six Pairing Response bytes after the opcode. `SEC`
 shows the Security Request flags when supplied. `HCI` shows the final

@@ -97,8 +97,7 @@ impl BluetoothExt for BluetoothPort {
 }
 
 impl BleMidi {
-    /// Hardware CCM operations and first engine fault, if an engine is installed.
-    #[cfg(feature = "hardware-aes")]
+    /// Hardware AES operations and first engine fault, if an engine is installed.
     pub fn aes_status(&mut self) -> Option<(u32, Option<fm1::bluetooth::aes::Error>)> {
         self.foreground.aes_status()
     }

@@ -228,7 +228,7 @@ impl<R: crate::Radio> Host<R> for MidiHost {
             }
             Event::Disconnected(reason) => {
                 session.reset_link();
-                session.ble_central_disconnected(reason);
+                session.ble_central_disconnected(reason.code());
                 session.ble_app_state();
                 session.resume();
             }
