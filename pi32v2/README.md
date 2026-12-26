@@ -72,6 +72,15 @@ returns two exact signed 32-bit products. `saturating_mac_i16x2` and
 There is no implicit shift or rounding. Use `saturating_add_i32x2` and
 `saturating_sub_i32x2` for pairs of 32-bit values.
 
+Store signed pairs as `dsp::I16x2` to align every pair for a word load.
+`saturating_dot_i16x2` multiplies two arrays of pairs, starting both sums
+at zero and saturating each lane after each term. For a filter shared by
+both lanes, `saturating_dot_i16x2_scalar` takes an array of `i16` weights.
+For frequently reused weights, precompute each pair with `I16x2::splat`.
+`saturating_dot_i16x2_rev` reads the second array backward, so the same
+storage can also serve a reversed filter without changing the order
+in which samples enter the sums.
+
 The default implementation is portable Rust. For the AC791N, include
 `--cfg pi32v2_dsp` in the target Rust flags to select packed instructions.
 Set it only when both the processor and the execution environment support
