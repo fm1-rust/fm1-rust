@@ -6,6 +6,9 @@
 //! consume input without producing a frame. An upsampler can also produce
 //! a frame before it needs another input. Only advance by [`Progress`].
 //!
+//! For a playhead that can stop, scratch, or change speed, use
+//! [`FractionalDelay`] with a window of stereo or mono PCM16 frames.
+//!
 //! The software filter runs synchronously. Prepare blocks ahead of playback,
 //! outside the refill interrupt. [`jl_src`] provides a separate nonblocking
 //! interface for controllers with their own DMA storage.
@@ -26,6 +29,8 @@
 
 mod fir;
 pub mod jl_src;
+
+pub use fir::FractionalDelay;
 
 /// Whether the library selected the AC791N stereo FIR kernels at build time.
 pub const USES_NATIVE_STEREO: bool = cfg!(fm1_dsp);

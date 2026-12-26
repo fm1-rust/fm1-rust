@@ -3,7 +3,7 @@
 extern crate alloc;
 extern crate std;
 
-use super::{Error, Mono, Progress, Resampler, Stereo, Target};
+use super::{Error, FractionalDelay, Mono, Progress, Resampler, Stereo, Target};
 use alloc::{vec, vec::Vec};
 
 const CLOCKS: [Target; 2] = [Target::File44100, Target::Fm1];
@@ -182,6 +182,109 @@ fn rejects_unknown_rates_and_channel_counts() {
         Resampler::<3>::new(48000, Target::Fm1).err(),
         Some(Error::Channels)
     );
+}
+
+#[test]
+fn fractional_delay_keeps_dc_in_both_directions() {
+    for bank in [FractionalDelay::Hz44100, FractionalDelay::Hz48000] {
+        for sample in [i16::MIN, i16::MAX, 0, 1, -1] {
+            let window = [sample; FractionalDelay::TAPS];
+            for phase in [0, 1, 2047, 2048, 32767, 32768, 63487, 63488, 65535] {
+                assert_eq!(bank.interpolate(&window, phase), i32::from(sample) << 8);
+            }
+        }
+    }
+}
+
+#[test]
+fn stereo_fractional_delay_matches_two_independent_mono_playheads() {
+    // Exercise all 8192 distinct delays on unrelated channels. Include
+    // a halfword offset, which a caller may get by slicing a PCM buffer.
+    #[repr(C, align(4))]
+    struct Offset(i16, [[i16; 2]; FractionalDelay::TAPS]);
+
+    let mut state = 1_i16;
+    let mut next = || {
+        state = state.wrapping_mul(17197).wrapping_add(43);
+        state
+    };
+    let stereo = core::array::from_fn(|_| [next(), next()]);
+    let offset = Offset(0, stereo);
+    assert!(!offset.1.as_ptr().cast::<u32>().is_aligned());
+    let left = stereo.map(|[l, _]| l);
+    let right = stereo.map(|[_, r]| r);
+    for bank in [FractionalDelay::Hz44100, FractionalDelay::Hz48000] {
+        for phase in (0..=u16::MAX).step_by(8) {
+            let expected = [
+                bank.interpolate(&left, phase),
+                bank.interpolate(&right, phase),
+            ];
+            assert_eq!(bank.interpolate_stereo(&stereo, phase), expected);
+            assert_eq!(bank.interpolate_stereo(&offset.1, phase), expected);
+        }
+    }
+}
+
+#[test]
+fn stereo_fractional_delay_preserves_opposite_polarity_and_silent_channels() {
+    // A centered impulse with opposite polarity cancels under a downmix.
+    // Each of the two Q23 results should instead retain its own sign.
+    for bank in [FractionalDelay::Hz44100, FractionalDelay::Hz48000] {
+        for pair in [[24000_i16, -24000], [24000, 0], [0, -24000]] {
+            let mut frames = [[0; 2]; FractionalDelay::TAPS];
+            frames[FractionalDelay::CENTER] = pair;
+            for phase in [0, 32767, 32768, 32769, 65535] {
+                let output = bank.interpolate_stereo(&frames, phase);
+                assert_eq!(output.map(i32::signum), pair.map(|x| i32::from(x.signum())));
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Both quadrature signals are bounded by 24000"
+)]
+fn variable_phase_rejects_interpolation_images() {
+    // A complex tone at angular frequency w advances by w*p radians
+    // over a fractional delay p. Remove that rotation to measure just
+    // the error of the filter, with no dependence on a playback clock.
+    for (bank, rate, hz) in [
+        (FractionalDelay::Hz44100, 44100, 10000),
+        (FractionalDelay::Hz44100, 44100, 16000),
+        (FractionalDelay::Hz44100, 44100, 18000),
+        (FractionalDelay::Hz48000, 48000, 16000),
+    ] {
+        let w = core::f64::consts::TAU * f64::from(hz) / f64::from(rate);
+        let mut window = [[0; 2]; FractionalDelay::TAPS];
+        for (i, [a, b]) in window.iter_mut().enumerate() {
+            let offset = f64::from(u8::try_from(i).expect("tap")) - 31.0;
+            let (sin, cos) = (w * offset).sin_cos();
+            *a = (24000.0 * cos).round() as i16;
+            *b = (24000.0 * sin).round() as i16;
+        }
+
+        // Each 32nd Q16 delay covers 64 samples per table interval.
+        // By Parseval, variance after derotation is the total image
+        // power. Bounding that sum bounds every individual image too.
+        let (mut re, mut im, mut power) = (0.0, 0.0, 0.0);
+        for phase in (0..=u16::MAX).step_by(32) {
+            let (sin, cos) = (w * f64::from(phase) / 65536.0).sin_cos();
+            let [a, b] = bank
+                .interpolate_stereo(&window, phase)
+                .map(|x| f64::from(x) / (24000.0 * 256.0));
+            re += a * cos + b * sin;
+            im += b * cos - a * sin;
+            power += a * a + b * b;
+        }
+        re /= 2048.0;
+        im /= 2048.0;
+        let carrier = re * re + im * im;
+        let images = power / 2048.0 - carrier;
+        assert!((re - 1.0).abs() < 0.003 && im.abs() < 0.001);
+        assert!(images < carrier * 1e-6, "{rate} Hz, {hz} Hz, {images}");
+    }
 }
 
 // Measure gain in dB and timing error in source frames. Drive the two

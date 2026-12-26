@@ -138,6 +138,16 @@ to Q23. Keep one `resample::Stereo` or `resample::Mono` per source. Create
 it when the decoder reports the rate. Keep it across packets, reset on
 seek, and create a new one when the track's rate changes.
 
+If the application already owns the playback clock, select
+`resample::FractionalDelay` for 44.1 or 48 kHz PCM16. Supply 64 frames
+in chronological order and a Q16 fraction between frames 31 and 32.
+`interpolate_stereo` filters left and right independently at the same
+position. Use `interpolate` for mono. Both return Q23 with headroom.
+On the FM-1, align the stereo window to four bytes for the native
+`dsp` kernel. The caller advances the playhead, handles track boundaries,
+and clips the final mix. The cutoff is fixed for each input rate, even
+during fast or reverse motion.
+
 Choose the destination clock before decoding. `Target::Fm1` follows the
 nominal DAC rate. A deck that already corrects for that clock should
 instead use `Target::File44100` and treat the resulting stream as exactly
