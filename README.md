@@ -59,6 +59,8 @@ return to USB download mode on a physical FM-1.
 | [`copex-bench`](pi32v2/examples/copex-bench.rs) | Compare `libm`, compiler-rt, and inline COPEX math, then display the core number, interrupt configuration, and stack pointers. |
 | [`dot-bench`](pi32v2/examples/dot-bench.rs) | Check 64-bit dot products and compare Rust and AC791N timings for six audio predictor lengths. |
 | [`dsp-bench`](pi32v2/examples/dsp-bench.rs) | Check both lanes of five packed integer operations against portable Rust and compare their timings. |
+| [`resample-bench`](fm1-audio/README.md#measuring-conversion-cost) | Compare stereo conversion with coefficients in flash or SRAM. |
+| [`ccm-check`](tools/ccm-check/) | Compare RustCrypto AES-CCM with software AES and the WL82 hardware engine. |
 | [`sd-card`](fm1-fat32/README.md#microsd-card) | List and check a microSD card on the m-card adapter while drawing on the LCD. |
 | [`usb-check`](tools/usb-check/) | Switch among MIDI with stereo recording and logs, a serial console, a read-only disk, and a powered OTG stick check with optional WAV recording. |
 | [`usb-browser`](fm1-fat32/README.md#usb-browser) | Browse a FAT32 stick through a powered OTG adapter and view rekordbox ANLZ waveforms and beat grids. |
@@ -96,11 +98,16 @@ FM-1 measurements, the receiver's safety requirements and how to reproduce them.
 
 ## License
 
-Original code in the workspace crates is licensed under the [MIT License](fm1/LICENSE).
+Most crates use the [MIT License](fm1/LICENSE). See each crate’s `Cargo.toml`
+for its SPDX expression and its README for attribution.
 Julius Vitkauskas’s [blink example][blink-origin] is licensed under MIT-0.
 The `fm1` BSP incorporates MPL-2.0 code from Felucca’s C headers and USB driver
 and from the `fm1-base` piano touch library. See the [BSP license section](fm1/README.md#license)
 for the upstream sources and credits.
+
+The [CLI](fm1-cli/README.md#license) and [Bluetooth stack](fm1-bluetooth/README.md#license)
+include components with separate terms. The [PAC](wl82-pac/README.md#license)
+offers a choice of MIT or Apache-2.0.
 
 [workspace-build]: https://github.com/fm1-rust/fm1-rust/actions/workflows/workspace.yml/badge.svg?branch=main&event=push
 [workspace-ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/workspace.yml

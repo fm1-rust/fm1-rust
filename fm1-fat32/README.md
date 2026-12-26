@@ -3,6 +3,7 @@
 [![crates.io](https://img.shields.io/crates/v/fm1-fat32?logo=rust)](https://crates.io/crates/fm1-fat32)
 [![docs.rs](https://docs.rs/fm1-fat32/badge.svg)](https://docs.rs/fm1-fat32/)
 [![Build status](https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-fat32.yml/badge.svg?branch=main&event=push)](https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-fat32.yml)
+[![Project Chat][chat-image]][chat-link]
 
 Browse FAT32 directories and stream files on the FM-1. The library is
 read-only by default, forbids unsafe code, and needs neither an allocator nor the
@@ -271,3 +272,16 @@ cargo test --locked -p fm1 --features m-card --lib -- sd_card
 
 Host tests cover sector images, cursor cancellation, and controller
 behavior. Check power, DMA, timing, and disconnects on the board.
+
+## License
+
+Licensed under the [MIT License][mit].
+
+### Contribution
+
+Unless you explicitly state otherwise, you license contributions you
+intentionally submit to this crate under the [MIT License][mit].
+
+[mit]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1-fat32/LICENSE
+[chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
+[chat-link]: https://discord.gg/2yUMXqcHpk

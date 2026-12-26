@@ -167,6 +167,16 @@ from the instruction's.
 See the [measurements of the instruction][copex] for its other modes and its
 behavior outside these ranges.
 
+## License
+
+Licensed under the [MIT License][mit].
+
+### Contribution
+
+Unless you explicitly state otherwise, you license contributions you
+intentionally submit to this crate under the [MIT License][mit].
+
+[mit]: https://github.com/fm1-rust/fm1-rust/blob/main/pi32v2/LICENSE
 [workspace]: https://github.com/fm1-rust/fm1-rust
 [full]: https://github.com/fm1-rust/fm1-rust/blob/main/pi32v2/src/copex/full.rs
 [isa]: https://github.com/jvitkauskas/pi32v2-isa/blob/main/docs/ISA.md
