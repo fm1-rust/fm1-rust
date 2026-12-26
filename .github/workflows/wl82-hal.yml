@@ -5,6 +5,7 @@ on:
     paths: &hal-paths
       - 'wl82-hal/**'
       - 'wl82-pac/**'
+      - 'tools/ccm-check/**'
       - Cargo.toml
       - Cargo.lock
       - '.cargo/**'
@@ -36,6 +37,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable test --locked -p wl82-hal
       - run: cargo +stable doc --locked -p wl82-hal --no-deps
+      - run: cargo +stable test --locked --manifest-path tools/ccm-check/Cargo.toml
 
   kani:
     name: Kani - ALNK0, GPIO, SPI1, UART1, and crystal timers

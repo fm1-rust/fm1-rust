@@ -16,7 +16,9 @@ fn claim_is_permanent_without_accessing_registers() {
         check_at::<u32>(0x10600, 0x08, alarm.prd().as_ptr());
         check_at::<u32>(0x10800, 0x04, peripherals.timer4.cnt().as_ptr());
         check_at::<u32>(0x10900, 0x04, peripherals.timer5.cnt().as_ptr());
-        // Debug output must not inspect the hardware behind either handle.
+        check_at::<u32>(0x41200, 0x08, peripherals.aes.key().as_ptr());
+        // Debug output must not inspect the hardware behind the handles.
+        assert_eq!(std::format!("{:?}", peripherals.aes), "Aes");
         assert_eq!(std::format!("{display:?}"), "Spi1");
         assert_eq!(std::format!("{alarm:?}"), "Timer2");
     }
@@ -48,6 +50,30 @@ fn interrupt_sources_match_the_wl82_vector_table() {
         (48, Interrupt::DMA_COPY),
     ] {
         assert_eq!(Interrupt::try_from(source).ok(), Some(interrupt));
+    }
+}
+
+#[test]
+fn aes_layout() {
+    assert_eq!(super::Aes::ptr().addr(), 0x41200);
+    let mut words = [0u32; 11];
+    let base = words.as_ptr().addr();
+    // SAFETY: The aligned array covers every AES register through DECRES3.
+    let aes = unsafe { super::aes::RegisterBlock::from_ptr(words.as_mut_ptr().cast()) };
+    for (register, offset) in [
+        (aes.con().as_ptr(), 0x00),
+        (aes.datin().as_ptr(), 0x04),
+        (aes.key().as_ptr(), 0x08),
+        (aes.encres0().as_ptr(), 0x0c),
+        (aes.encres1().as_ptr(), 0x10),
+        (aes.encres2().as_ptr(), 0x14),
+        (aes.encres3().as_ptr(), 0x18),
+        (aes.decres0().as_ptr(), 0x1c),
+        (aes.decres1().as_ptr(), 0x20),
+        (aes.decres2().as_ptr(), 0x24),
+        (aes.decres3().as_ptr(), 0x28),
+    ] {
+        check_at::<u32>(base, offset, register);
     }
 }
 

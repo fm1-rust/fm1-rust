@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Describe the shared FFT and vector engine control and descriptor
   address registers in the SVD and generated PAC.
+- Add an owned `Aes` handle for the WL82 control register, write-only
+  input ports, and read-only encryption and decryption result words.
 
 ## 0.3.0 (2026-12-19)
 

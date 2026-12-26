@@ -7,7 +7,7 @@
 
 A partial, community-maintained peripheral access crate for the JieLi WL82
 (AC791N) in the M-VAVE FM-1. It covers the BLE baseband, RNG, timers,
-clocks, pin routing, GPIO, SPI, UART, ALNK0, DMA, DCP, and the FFT engine.
+clocks, pin routing, GPIO, SPI, UART, ALNK0, DMA, DCP, AES, and the FFT engine.
 Firmware builds use the checked-in Rust code. The PAC has no external
 dependencies.
 
@@ -218,6 +218,24 @@ Reserve the engine, descriptor, and buffers together until retirement.
 [fft-map]: https://github.com/GizClaw/fw-AC791N_SDK/blob/eb04f1966cf2b7cbb72cbb54db906bcb293b5a4a/include_lib/driver/cpu/wl82/asm/csfr.h#L33-L91
 [fft-driver]: https://github.com/GizClaw/fw-AC791N_SDK/blob/eb04f1966cf2b7cbb72cbb54db906bcb293b5a4a/apps/common/jl_math/jl_fft.c#L674-L698
 [fft-measured]: https://github.com/joakimeriksson/fm1-emu/blob/80943d68cb508865701e057a755be468e51d8837/crates/fm1-soc/src/hwdsp.rs#L1-L12
+
+### AES
+
+The [WL82 SDK header][wl82-aes] places AES in high-speed bus group
+`0x12` at `0x40000 + 0x100 * 0x12 = 0x41200`. All eleven registers
+occupy 32-bit words. The [FM-1 key setup][fm1-key] and [block encryption
+routine][fm1-aes] write successive words to the same `KEY` or `DATIN`
+port. Each result word has its own address.
+
+The PAC exposes `CON` for reads and writes, `DATIN` and `KEY` for writes,
+and `ENCRES0..3` and `DECRES0..3` for reads. These access restrictions are
+deliberately narrower than the SDK declarations. The FM-1 diagnostic
+exercised AES-128 encryption only. The decryption registers follow the
+header. Control bit fields and reset values remain unspecified.
+
+[wl82-aes]: https://github.com/HQWYFHJQ/fw-AC79_AIoT_SDK/blob/0617f4cc09685332aaf1104893718291c54ee5bb/include_lib/driver/cpu/wl82/asm/WL82.h#L109-L124
+[fm1-key]: https://github.com/AL-255/FM-1-RE/blob/ec832f281ca165a7d5e0722985f3acb1465046d5/analysis/raw-shards/shard_02037498_020395c6.txt#L1597-L1636
+[fm1-aes]: https://github.com/AL-255/FM-1-RE/blob/ec832f281ca165a7d5e0722985f3acb1465046d5/analysis/raw-shards/shard_02037498_020395c6.txt#L1328-L1422
 
 ## Regeneration
 

@@ -106,6 +106,40 @@
 //!     let _ = engine.cadr().read();
 //! }
 //! ```
+//!
+//! The AES engine has one owner across key setup and block operations.
+//!
+//! ```compile_fail,E0382
+//! let p = wl82_pac::take().unwrap();
+//! let first = p.aes;
+//! let second = p.aes;
+//! ```
+//!
+//! Key and block input ports accept writes only. Result words are read-only.
+//!
+//! ```compile_fail,E0599
+//! fn read_key(aes: &wl82_pac::Aes) {
+//!     let _ = aes.key().read();
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn read_input(aes: &wl82_pac::Aes) {
+//!     let _ = aes.datin().read();
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn write_result(aes: &wl82_pac::Aes) {
+//!     unsafe { aes.encres0().write_with_zero(|w| w.bits(0)) };
+//! }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn write_inverse_result(aes: &wl82_pac::Aes) {
+//!     unsafe { aes.decres0().write_with_zero(|w| w.bits(0)) };
+//! }
+//! ```
 
 #![no_std]
 
@@ -123,6 +157,7 @@
 )]
 mod generated;
 pub use generated::generic::*;
+pub use generated::{Aes, aes};
 pub use generated::{Baseband, Peripherals, Rng, baseband, generic, rng};
 pub use generated::{Clock, Iomap, clock, iomap};
 pub use generated::{Fft, fft};
