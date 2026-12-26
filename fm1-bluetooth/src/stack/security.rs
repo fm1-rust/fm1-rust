@@ -197,11 +197,11 @@ fn smp_cut(mut key: [u8; 16], key_size: u8) -> [u8; 16] {
     key
 }
 
-fn smp_own_irk(own: &[u8; 6]) -> [u8; 16] {
+fn smp_own_irk(radio: &mut impl crate::Radio, own: &[u8; 6]) -> Option<[u8; 16]> {
     // Preserve the address-based IRK derivation from the original stack.
     let mut input = [0; 16];
     input[..6].copy_from_slice(own);
-    ble_aes128(b"Optimist IRK v1\0", &input)
+    ble_aes128(radio, b"Optimist IRK v1\0", &input)
 }
 
 fn command16(op: u8, value: &[u8; 16]) -> [u8; 17] {
@@ -214,6 +214,7 @@ fn command16(op: u8, value: &[u8; 16]) -> [u8; 17] {
 // The built-in central and the HCI adapter share the same confirm/random
 // exchange. The caller owns the transport, timeout, and bonding policy.
 enum Action {
+    HardwareFailure,
     Send([u8; 17]),
     Encrypt([u8; 16]),
     KeysReady,
@@ -232,7 +233,12 @@ impl PairingState {
         }
     }
 
-    fn confirm(&self, link: &super::link::LinkState, random: &[u8; 16]) -> [u8; 16] {
+    fn confirm(
+        &self,
+        radio: &mut impl crate::Radio,
+        link: &super::link::LinkState,
+        random: &[u8; 16],
+    ) -> Option<[u8; 16]> {
         // c1 orders the addresses by role, independent of which side is
         // checking the commitment. The responder uses Just Works (TK = 0).
         let local = (link.addr_rand, &link.addr);
@@ -242,7 +248,9 @@ impl PairingState {
         } else {
             (&[0; 16], remote, local)
         };
-        ble_smp_c1(key, random, &self.preq, &self.pres, initiator, responder)
+        ble_smp_c1(
+            radio, key, random, &self.preq, &self.pres, initiator, responder,
+        )
     }
 
     fn initiate(&mut self, request: [u8; 7], require_mitm: bool) {
@@ -258,7 +266,7 @@ impl PairingState {
         &mut self,
         command: Command<'_>,
         controller: &super::Controller,
-        radio: &impl crate::Radio,
+        radio: &mut impl crate::Radio,
     ) -> Result<Action, u8> {
         let link = &controller.link;
         match (self.phase, command) {
@@ -289,7 +297,9 @@ impl PairingState {
                 }
 
                 radio.rand(&mut self.local_random);
-                let confirm = self.confirm(link, &self.local_random);
+                let Some(confirm) = self.confirm(radio, link, &self.local_random) else {
+                    return Ok(Action::HardwareFailure);
+                };
                 self.phase = Phase::Confirm(Initiator);
                 Ok(Action::Send(command16(SMP_CONFIRM, &confirm)))
             }
@@ -299,13 +309,18 @@ impl PairingState {
                 Ok(Action::Send(command16(SMP_RANDOM, &self.local_random)))
             }
             (Phase::Random(Initiator), Command::Random(random)) => {
-                if self.confirm(link, random) != self.peer_confirm {
+                let Some(confirm) = self.confirm(radio, link, random) else {
+                    return Ok(Action::HardwareFailure);
+                };
+                if confirm != self.peer_confirm {
                     return Err(SMP_E_CONFIRM);
                 }
                 // Only derive the STK after checking the peer's commitment.
                 // s1 takes the responder's random value first.
                 self.passkey = None;
-                let stk = ble_smp_s1(&self.tk, random, &self.local_random);
+                let Some(stk) = ble_smp_s1(radio, &self.tk, random, &self.local_random) else {
+                    return Ok(Action::HardwareFailure);
+                };
                 self.phase = Phase::Encryption(Initiator);
                 Ok(Action::Encrypt(smp_cut(stk, self.key_size)))
             }
@@ -424,7 +439,18 @@ impl<R: crate::Radio> super::Session<'_, R> {
 
     // Send both halves of each negotiated key before clearing our mask.
     // Only the responder saves its own LTK for subsequent reconnections.
-    fn smp_our_keys(&mut self) {
+    fn smp_our_keys(&mut self) -> bool {
+        // Derive the identity before publishing or saving any key.
+        let own = self.controller.link.addr;
+        let identity = if self.state.security.ours & ID_KEY != 0 {
+            let Some(irk) = smp_own_irk(self.radio, &own) else {
+                self.driver().close(super::link::BLE_ERR_LOCAL_HOST);
+                return false;
+            };
+            Some(irk)
+        } else {
+            None
+        };
         if self.state.security.ours & ENC_KEY != 0 {
             let mut key = [0; 16];
             self.radio.rand(&mut key);
@@ -440,23 +466,25 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 self.ble_host_set_key(&rand, ediv, &ltk);
             }
         }
-        if self.state.security.ours & ID_KEY != 0 {
-            let own = self.controller.link.addr;
+        if let Some(irk) = identity {
             let mut id = [0; 8];
             id[0] = SMP_ID_ADDR;
             id[1] = self.controller.link.addr_rand;
             id[2..].copy_from_slice(&own);
-            self.smp_send(&command16(SMP_ID_INFO, &smp_own_irk(&own)));
+            self.smp_send(&command16(SMP_ID_INFO, &irk));
             self.smp_send(&id);
         }
         self.state.security.ours = 0;
+        true
     }
 
     fn smp_init_keys_if_done(&mut self) {
         if self.state.security.phase != Phase::Keys(Initiator) || self.state.security.theirs != 0 {
             return;
         }
-        self.smp_our_keys();
+        if !self.smp_our_keys() {
+            return;
+        }
         self.state.security.phase = Phase::Idle;
         let keys = self.state.security.keys;
         if self.state.security.bond && (keys.has_ltk || keys.has_identity) {
@@ -479,6 +507,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 .security
                 .advance(command, self.controller, self.radio)
             {
+                Ok(Action::HardwareFailure) => self.driver().close(super::link::BLE_ERR_LOCAL_HOST),
                 Ok(Action::Send(packet)) => self.smp_init_send(&packet),
                 Ok(Action::Encrypt(stk)) => self.controller.start_encryption(&stk, &[0; 8], 0),
                 Ok(Action::KeysReady) => self.smp_init_keys_if_done(),
@@ -544,24 +573,39 @@ impl<R: crate::Radio> super::Session<'_, R> {
     fn smp_confirm(&mut self, confirm: &[u8; 16]) {
         self.state.security.peer_confirm = *confirm;
         self.radio.rand(&mut self.state.security.local_random);
-        let confirm = self
-            .state
-            .security
-            .confirm(&self.controller.link, &self.state.security.local_random);
+        let Some(confirm) = self.state.security.confirm(
+            self.radio,
+            &self.controller.link,
+            &self.state.security.local_random,
+        ) else {
+            return self.driver().close(super::link::BLE_ERR_LOCAL_HOST);
+        };
         self.smp_send(&command16(SMP_CONFIRM, &confirm));
         self.state.security.phase = Phase::Random(Responder);
     }
 
     fn smp_random(&mut self, random: &[u8; 16]) {
-        if self.state.security.confirm(&self.controller.link, random)
-            != self.state.security.peer_confirm
-        {
+        let Some(confirm) = self
+            .state
+            .security
+            .confirm(self.radio, &self.controller.link, random)
+        else {
+            return self.driver().close(super::link::BLE_ERR_LOCAL_HOST);
+        };
+        if confirm != self.state.security.peer_confirm {
             self.state.security.phase = Phase::Idle;
             self.smp_fail(SMP_E_CONFIRM);
             return;
         }
+        let Some(stk) = ble_smp_s1(
+            self.radio,
+            &[0; 16],
+            &self.state.security.local_random,
+            random,
+        ) else {
+            return self.driver().close(super::link::BLE_ERR_LOCAL_HOST);
+        };
         self.smp_send(&command16(SMP_RANDOM, &self.state.security.local_random));
-        let stk = ble_smp_s1(&[0; 16], &self.state.security.local_random, random);
         self.state.security.stk = smp_cut(stk, self.state.security.key_size);
         self.state.security.phase = Phase::Encryption(Responder);
     }
@@ -581,7 +625,9 @@ impl<R: crate::Radio> super::Session<'_, R> {
             (true, _) => self.ble_central_encrypted(),
             (false, Phase::Encryption(Responder)) => {
                 self.state.security.phase = Phase::Keys(Responder);
-                self.smp_our_keys();
+                if !self.smp_our_keys() {
+                    return;
+                }
                 self.smp_done_if();
             }
             (false, _) => (),
@@ -666,7 +712,11 @@ mod tests {
         let request = [SMP_PAIR_REQ, IO_NO_INPUT_OUTPUT, 0, 0, 16, 0, 0];
         let random = [0x37; 16];
         link.ble_smp_rx(&request);
-        let confirm = link.state.security.confirm(&link.controller.link, &random);
+        let confirm = link
+            .state
+            .security
+            .confirm(link.radio, &link.controller.link, &random)
+            .expect("simulated AES");
         link.ble_smp_rx(&command16(SMP_CONFIRM, &confirm));
         assert_eq!(link.state.pairing_stage(), None);
         assert_eq!(link.state.short_term_key(&[0; 8], 0), None);

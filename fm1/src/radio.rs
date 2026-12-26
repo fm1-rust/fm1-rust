@@ -64,7 +64,7 @@ pub struct RadioPort {
     pub(super) baseband: wl82_pac::Baseband,
     #[cfg(fm1)]
     pub(super) rng: wl82_pac::Rng,
-    #[cfg(all(fm1, feature = "bluetooth-aes"))]
+    #[cfg(fm1)]
     pub(super) aes: wl82_pac::Aes,
 }
 

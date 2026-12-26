@@ -37,6 +37,7 @@ pub(super) fn draw(rows: &mut Rows, report: SetupReport, status: &str, round: &R
         Some(SetupError::Unsupported) => ("NO LE ENCRYPTION", None),
         Some(SetupError::Policy) => ("PAIR POLICY", None),
         Some(SetupError::State) => ("ENC STATE", None),
+        Some(SetupError::Hardware) => ("AES FAULT / RESET", None),
         Some(SetupError::Queue) => ("TX QUEUE", None),
         None => ("LINK ENDED", None),
     };

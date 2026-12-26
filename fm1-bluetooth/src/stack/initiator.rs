@@ -356,12 +356,17 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
             Control::ParameterResponse => {}
             Control::EncryptionResponse(response) if encrypting => {
                 let init = &self.state.initiator;
-                self.state.link.session = Some(BleSession::from_exchange(
+                self.state.link.session = BleSession::from_exchange(
+                    self.radio,
                     init.ltk,
                     &init.contribution,
                     response,
                     true,
-                ));
+                );
+                if self.state.link.session.is_none() {
+                    self.close(super::link::BLE_ERR_LOCAL_HOST);
+                    return true;
+                }
             }
             Control::PauseEncryptionResponse if encrypting && self.state.initiator.pausing => {
                 self.encryption_paused();
@@ -536,6 +541,8 @@ mod tests {
         // Deliver the central's CONNECT_IND to the advertiser so that
         // both sides use the same addresses when checking SMP confirms.
         let mut central = Peer::new();
+        #[cfg(feature = "fm1")]
+        central.install_aes(crate::stack::crypto::model::working_engine());
         central.set_pairing(crate::Pairing::Proactive);
         central.stack().start(&Peer::ADDR, crate::Role::Central);
         assert!(central.stack().connect(Peer::TARGET));

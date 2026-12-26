@@ -37,7 +37,7 @@ pub struct Radio {
     pub(super) trace: crate::radio::Trace,
     pub(super) link: super::registers::Link,
     pub(super) rng: wl82_pac::Rng,
-    #[cfg(all(fm1, feature = "bluetooth-aes"))]
+    #[cfg(fm1)]
     aes: super::PacketAes,
 }
 
@@ -72,7 +72,6 @@ fn advertising_rejects_an_oversized_scan_response() {
 
 impl Radio {
     /// Borrow the CPU0 AES engine for packet protection within this callback.
-    #[cfg(feature = "bluetooth-aes")]
     pub fn packet_aes(&mut self) -> Option<&mut super::PacketAes> {
         #[cfg(fm1)]
         {
@@ -337,7 +336,7 @@ pub(super) unsafe fn start<C: Handler>(
         trace: crate::radio::Trace::default(),
         link: super::registers::Link::new(port.baseband),
         rng: port.rng,
-        #[cfg(all(fm1, feature = "bluetooth-aes"))]
+        #[cfg(fm1)]
         aes: super::PacketAes::new(super::aes::Aes128::new(
             port.aes,
             crate::time::cycles,

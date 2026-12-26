@@ -18,26 +18,23 @@
 
 mod adapter;
 
-#[cfg(feature = "bluetooth-aes")]
 pub use wl82_hal::aes;
 
 /// CPU-local packet engine. A failed operation reserves the engine until reset.
-#[cfg(feature = "bluetooth-aes")]
 #[derive(Debug)]
 pub struct PacketAes {
     engine: aes::Aes128,
-    packets: u32,
+    operations: u32,
     fault: Option<aes::Error>,
 }
 
-#[cfg(feature = "bluetooth-aes")]
 impl PacketAes {
     /// Take exclusive ownership of a hardware or simulated engine.
     #[must_use]
     pub fn new(engine: aes::Aes128) -> Self {
         Self {
             engine,
-            packets: 0,
+            operations: 0,
             fault: None,
         }
     }
@@ -45,25 +42,34 @@ impl PacketAes {
     /// Completed operations (wrapping) and the first hardware error.
     #[must_use]
     pub fn status(&self) -> (u32, Option<aes::Error>) {
-        (self.packets, self.fault)
+        (self.operations, self.fault)
     }
 
-    /// Borrow the key for one operation. Return None on subsequent calls
-    /// after a fault, so the caller can select software before starting CCM.
-    pub fn try_packet<T>(
+    /// Lend the forward block operation for this key. A failed block
+    /// invalidates the whole result and prevents further use until reset.
+    pub fn with_aes<T>(
         &mut self,
         key: &[u8; 16],
-        op: impl FnOnce(aes::Prepared<'_>) -> Result<T, aes::Error>,
-    ) -> Option<Result<T, aes::Error>> {
+        op: impl FnOnce(&mut dyn FnMut(&[u8; 16]) -> Option<[u8; 16]>) -> T,
+    ) -> Option<T> {
         if self.fault.is_some() {
             return None;
         }
-        let result = self.engine.prepare(key).and_then(op);
+        let result = self.engine.prepare(key).and_then(|mut prepared| {
+            let mut fault = None;
+            let value = op(&mut |input| {
+                if fault.is_some() {
+                    return None;
+                }
+                prepared.encrypt(input).map_err(|e| fault = Some(e)).ok()
+            });
+            fault.map_or(Ok(value), Err)
+        });
         match &result {
-            Ok(_) => self.packets = self.packets.wrapping_add(1),
+            Ok(_) => self.operations = self.operations.wrapping_add(1),
             Err(error) => self.fault = Some(*error),
         }
-        Some(result)
+        result.ok()
     }
 }
 

@@ -414,6 +414,11 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         self.state.link.sr_len = advertising_pdu(&mut self.state.link.sr, 4 | tx_add, &address, sr);
     }
 
+    #[cfg(feature = "hci-pairing")]
+    pub(crate) fn close_local(&mut self) {
+        self.close(BLE_ERR_LOCAL_HOST);
+    }
+
     pub(super) fn close(&mut self, reason: u8) {
         self.radio.time_us();
         self.radio.conn_stop();
@@ -539,26 +544,13 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
         let length_with_mic = if link.enc_tx {
             let size = n.saturating_add(4);
             let session = link.session.as_mut()?;
-            match session.protect(
-                #[cfg(feature = "hardware-aes")]
-                self.radio.packet_aes(),
-                llid,
-                Packet::Seal(payload.get_mut(..size)?),
-            ) {
+            match session.protect(self.radio, llid, Packet::Seal(payload.get_mut(..size)?)) {
                 Ok(()) => {}
                 Err(PacketError::Rejected) => return None,
-                #[cfg(feature = "hardware-aes")]
                 Err(PacketError::Hardware) => {
-                    // The BSP can request the other free descriptor immediately.
-                    // Returning None here would let it queue this fragment ahead
-                    // of the original slot. Restore the wiped bytes from the
-                    // unchanged queue and retry once with the uncommitted nonce.
-                    if preview(payload)? != (llid, n) {
-                        return None;
-                    }
-                    session
-                        .protect(None, llid, Packet::Seal(payload.get_mut(..size)?))
-                        .ok()?;
+                    // Stop before the BSP requests a second descriptor.
+                    self.close(BLE_ERR_LOCAL_HOST);
+                    return None;
                 }
             }
             size
@@ -795,12 +787,11 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
                     self.reject(op, BLE_ERR_PIN_KEY_MISSING);
                     return;
                 };
-                self.state.link.session = Some(BleSession::from_exchange(
-                    ltk,
-                    contribution,
-                    &response,
-                    false,
-                ));
+                self.state.link.session =
+                    BleSession::from_exchange(self.radio, ltk, contribution, &response, false);
+                if self.state.link.session.is_none() {
+                    return self.close(BLE_ERR_LOCAL_HOST);
+                }
                 self.queue_control(LL_START_ENC_REQ, &[]);
                 self.state.link.enc_rx = true;
                 self.state.link.rproc = Procedure::Encryption;
@@ -839,16 +830,12 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
                 self.close(BLE_ERR_LOCAL_HOST);
                 return;
             };
-            if let Err(error) = session.protect(
-                #[cfg(feature = "hardware-aes")]
-                self.radio.packet_aes(),
-                header,
-                Packet::Open(payload, plaintext),
-            ) {
+            if let Err(error) =
+                session.protect(self.radio, header, Packet::Open(payload, plaintext))
+            {
                 // Local faults say nothing about the peer's saved bond.
                 self.close(match error {
                     PacketError::Rejected => BLE_ERR_MIC_FAILURE,
-                    #[cfg(feature = "hardware-aes")]
                     PacketError::Hardware => BLE_ERR_LOCAL_HOST,
                 });
                 return;
@@ -947,9 +934,9 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "hardware-aes")]
+    #[cfg(feature = "fm1")]
     #[test]
-    fn timeout_fills_both_requests_in_fragment_order() {
+    fn timeout_closes_before_either_descriptor_can_be_filled() {
         use crate::stack::{link::State, simulation::Peer};
 
         // A 27-byte PDU takes seven AES blocks. Stall setup, then each
@@ -964,26 +951,17 @@ mod tests {
             link.session = Some(BleSession::new(&[1; 16], [2; 8], true));
             assert!(link.send(4, &[7; 30]));
 
-            // The BSP visits the toggle-selected slot first, then its peer,
-            // without an intervening acknowledgment. Neither may be skipped.
-            let mut first = [0; 257];
-            let mut next = [0; 257];
-            let first = peer.stack().transmit(&mut first).expect("first slot");
-            let next = peer.stack().transmit(&mut next).expect("second slot");
-            assert_eq!(first[..2], [0x12, 31]);
-            assert_eq!(next[..2], [1, 11]);
-            let mut rx = BleSession::new(&[1; 16], [2; 8], false);
-            let mut frame = [0; 34];
-            assert!(rx.decrypt(first[0], &first[2..], &mut frame[..27]));
-            assert!(rx.decrypt(next[0], &next[2..], &mut frame[27..]));
-            assert_eq!(frame[..4], [30, 0, 4, 0]);
-            assert_eq!(frame[4..], [7; 30]);
+            let mut scratch = [0; 257];
+            assert!(peer.stack().transmit(&mut scratch).is_none());
+            assert_eq!(peer.state.controller.link.state, State::Off);
+            assert!(peer.stack().transmit(&mut scratch).is_none());
+            assert_eq!(peer.state.controller.link.handed, 0);
         }
     }
 
-    #[cfg(feature = "hardware-aes")]
+    #[cfg(feature = "fm1")]
     #[test]
-    fn timeout_on_continuation_retries_same_bytes_and_counter() {
+    fn timeout_on_continuation_closes_without_sending() {
         use fm1::bluetooth::{PacketAes, aes::Aes128};
         let mut peer = super::super::simulation::Peer::new();
         let link = &mut peer.state.controller.link;
@@ -1003,13 +981,9 @@ mod tests {
             || 0,
             core::num::NonZeroU32::MIN,
         )));
-        let last = peer.tx();
-        assert!(!last.is_empty(), "retry must fill the original slot");
-        assert_eq!(last[0], 1);
-        let mut out = [0; 7];
-        assert!(rx.decrypt(last[0], &last[2..], &mut out));
-        assert_eq!(out, [7; 7]);
         assert!(peer.tx().is_empty());
+        assert_eq!(peer.state.controller.link.state, State::Off);
+        assert_eq!(peer.state.controller.link.handed, 1);
     }
 
     #[test]

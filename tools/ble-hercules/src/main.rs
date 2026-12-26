@@ -183,15 +183,14 @@ impl Monitor {
             let _ = text.write_str("MIDI   -- -- --");
         }
         line(lcd, 162, &text, Rgb565::GREEN);
-        #[cfg(feature = "hardware-aes")]
         match central.midi().aes_status() {
             Some((count, None)) => {
                 text.clear();
                 let _ = write!(text, "AES HW {count}");
                 line(lcd, 184, &text, Rgb565::WHITE);
             }
-            Some((_, Some(_))) => line(lcd, 184, "AES FAULT / SW", Rgb565::RED),
-            None => line(lcd, 184, "AES SW", Rgb565::RED),
+            Some((_, Some(_))) => line(lcd, 184, "AES FAULT / RESET", Rgb565::RED),
+            None => line(lcd, 184, "NO AES", Rgb565::RED),
         }
     }
 }
