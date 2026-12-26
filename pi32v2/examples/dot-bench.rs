@@ -118,6 +118,14 @@ fn compare<const N: usize>() -> Reading {
     let limit = black_box([i32::MIN; N]);
     matches &= wrapping_dot_i32(&limit, &limit) == register_dot(&limit, &limit);
     matches &= wrapping_dot_i32(&limit, &taps) == register_dot(&limit, &taps);
+
+    // The predictor discards 13 low bits, and multiplying by i32::MIN
+    // leaves the low 31 bits zero. Make the last product the only nonzero
+    // term so the exact sum is -1, with all 64 bits set.
+    let mut impulse = [0; N];
+    *impulse.last_mut().expect("nonempty predictor") = -1;
+    matches &= wrapping_dot_i32(black_box(&impulse), black_box(&[1; N])) == -1;
+
     Reading {
         taps: u32::try_from(N).expect("bounded taps"),
         rust,
