@@ -262,6 +262,63 @@ Use the same board, trusted loader, and DMA conditions as the
 alone cannot establish transfer bounds or retirement. A copy-engine fault
 halts this diagnostic until reset.
 
+## USB role detection
+
+Build the separate `usb-role.fwsc` diagnostic with
+`./tools/usb-check/build.sh --role`. Use M-Flasher to load this app-only
+image on the same qualified black FM-1 (`0x6f01`) as the menu. The test
+reads a drive or answers MIDI identity queries. It never stages an update
+or writes to a drive. It has no Hub loader.
+
+Cold boot on battery with **no USB cable**. Check for `USB ROLE  R4`,
+`Waiting for USB`, and `D+ 0   D- 0   PD 0`. The detector has no idle
+deadline. Run the following sequence on a single boot, starting with
+either peer.
+
+1. Connect one trusted FAT32 stick through a powered OTG adapter without
+   a data hub. Power the stick first. Expect `D+ 1   D- 0`, then
+   `FAT32 OK / entry read` or `FAT32 OK / empty root` within 15 seconds.
+   The diagnostic closes the volume and watches for a change. A failed
+   read also leaves its result on screen until removal or a rescan.
+2. Unplug the whole adapter. Wait for `Waiting for USB`. Connect a
+   computer directly with a USB data cable. Expect `D+ 0   D- 0   PD 1`,
+   then `USB MIDI configured` and a MIDI port named **FM-1 USB Role**.
+   A SysEx query of `F0 00 32 45 00 00 00 40 7F F7` should return the
+   bench ID `FM-1_00000003`. Note the hexadecimal session number beside
+   `ID only`. An install request displays `Update blocked`.
+3. Suspend and wake the computer with the cable attached. Check that
+   MIDI answers the query again. If the screen showed `USB MIDI suspended`,
+   the resumed session should have a new number. A sleeping host normally
+   holds D- low. The experimental removal check tests that line during suspend.
+4. Unplug the computer. Wait for `Waiting for USB`, then reconnect the
+   powered adapter and stick. Repeat with the adapter empty at first
+   and insert the stick later. Expect a fresh root read each time.
+5. Reconnect the computer and compare session numbers. The new number
+   should differ even if the computer reconnects quickly. The bench
+   retains its identity service between drivers. A blocked update from
+   the previous connection must clear and the identity query must work.
+
+Also try unplugging during enumeration and while the computer is asleep.
+Watch for a return to detection. Repeated suspend and resume indications
+on an open cable may indicate that the D- test itself triggers resume.
+Record the previous screen and pad readings if the transition stalls.
+
+**HOME** starts a fresh scan without rebooting. **PLAY** returns to
+M-Flasher. A quick change between roles may skip the visible wait.
+Between two sticks, allow the detector to see an empty socket for
+100 ms or use HOME.
+
+`PD 1` means the PHY detected a D+ pull-down. A charging adapter can
+produce the same reading. The diagnostic retries detection after a USB
+register timeout, removal, or two seconds without configuration, including
+after reset or deconfiguration. A transient detector fault overlays the
+pad row. Recovery with the same stick leaves its last read result intact.
+
+The LCD holds the last detector sample while a driver owns USB0.
+If detection fails, record the readings with the socket open and with
+each peer attached, the connection order, and the HOME result. For a
+drive, include its model, how it was powered, and any FAT32 error.
+
 ## Build
 
 From the checkout root with the [pi32v2 toolchain](../../fm1/README.md#build-and-flash)

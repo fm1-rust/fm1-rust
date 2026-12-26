@@ -44,7 +44,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
-      - run: cargo +stable test -p fm1 --lib --features usb-host --locked -- usb_host
+      - run: cargo +stable test -p fm1 --lib --features usb-host --locked -- usb_host usb_probe usb_midi::unplug
+      - run: cargo +stable test -p fm1 --lib --features usb-host,usb-embassy,firmware-update,usb-log --locked -- usb_midi::fixtures usb_midi::unplug
       - run: cargo +stable test -p fm1 --lib --features usb-host-write --locked -- usb_host
       - run: cargo +stable test -p fm1 --lib --features m-card --locked -- sd_card
       - run: cargo +stable test -p fm1-fat32 --no-default-features --locked
@@ -52,7 +53,7 @@ jobs:
       - run: cargo +stable test -p fm1-fat32 --all-features --locked
       - run: cargo +stable fmt --manifest-path tools/usb-check/Cargo.toml -- --check
       - run: cargo +stable test --manifest-path tools/usb-check/Cargo.toml --locked
-      - run: cargo +stable clippy --manifest-path tools/usb-check/Cargo.toml --all-targets --locked -- -Dwarnings
+      - run: cargo +stable clippy --manifest-path tools/usb-check/Cargo.toml --all-targets --all-features --locked -- -Dwarnings
 
   firmware:
     uses: ./.github/workflows/pi32v2-firmware.yml

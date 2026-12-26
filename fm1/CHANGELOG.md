@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add experimental USB role detection under `usb-host`. Wait for either
+  peer with `UsbPort::probe`, monitor MIDI with `poll_for_disconnect`, and
+  recover the port from either driver with `into_port`. The `usb-role`
+  diagnostic exercises both directions without rebooting.
+
 - Let Bluetooth handlers borrow the CPU0 radio's WL82 AES engine.
   Track the first accelerator error until reset.
 
@@ -23,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking** With the `bluetooth` feature, replace `board.bluetooth`
   with `board.radio.bluetooth()`. Selecting Bluetooth consumes the WL82
   radio port. Calibration still runs when starting the Bluetooth driver.
+
+### Fixed
+
+- Keep USB MIDI session numbers distinct across driver replacements so
+  retained services discard stale update requests and queued replies.
+  Detect removal during unconfigured suspend and preserve the last
+  physical attachment across USB probe faults.
 
 ## 0.3.3 (2026-12-25)
 

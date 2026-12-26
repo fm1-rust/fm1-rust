@@ -63,6 +63,7 @@ return to USB download mode on a physical FM-1.
 | [`ccm-check`](tools/ccm-check/) | Compare RustCrypto AES-CCM with software AES and the WL82 hardware engine. |
 | [`sd-card`](fm1-fat32/README.md#microsd-card) | List and check a microSD card on the m-card adapter while drawing on the LCD. |
 | [`usb-check`](tools/usb-check/) | Switch among MIDI with stereo recording and logs, a serial console, a read-only disk, and a powered OTG stick check with optional WAV recording. |
+| [`usb-role`](tools/usb-check/#usb-role-detection) | Swap a powered FAT32 stick and a computer without rebooting. Read the root directory or answer Firmware Hub identity queries over USB MIDI. |
 | [`usb-browser`](fm1-fat32/README.md#usb-browser) | Browse a FAT32 stick through a powered OTG adapter and view rekordbox ANLZ waveforms and beat grids. |
 | [`usb-diagnostic`](fm1-fat32/README.md#usb-diagnostic) | Compare 512-byte and 4 KiB reads, inspect USB errors, and switch to the browser with HOME. |
 

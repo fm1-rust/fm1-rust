@@ -720,7 +720,10 @@ mod tests {
     fn cancelling_root_attachment_disables_the_phy() {
         let _claim = USB.lock().expect("exclusive test port");
         let board = Board::init();
-        let mut host = StorageHost(board.take_usb().expect("idle port"));
+        let mut host = StorageHost {
+            _detach: usb::Detach,
+            port: board.take_usb().expect("idle port"),
+        };
         let port = host.embassy_port();
         let mut root = port.controller();
         {
@@ -733,5 +736,12 @@ mod tests {
         }
         assert_eq!(read(usb::CON0), 0);
         assert!(board.take_usb().is_none());
+        drop(root);
+        drop(port);
+        let idle = host.into_port();
+        assert!(board.take_usb().is_none());
+        assert_eq!(read(usb::IO), 0x0c);
+        drop(idle);
+        assert!(board.take_usb().is_some());
     }
 }
