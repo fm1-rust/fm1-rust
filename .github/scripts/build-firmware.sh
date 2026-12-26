@@ -77,6 +77,8 @@ if [[ $package == fm1-rticx ]]; then
     ./fm1/scripts/host-tool.sh checks mixer "${FM1_OUT:-target/firmware}/mix-bench.elf"
     ./fm1/scripts/build-example.sh resample-bench
     ./fm1/scripts/host-tool.sh checks fir "${FM1_OUT:-target/firmware}/resample-bench.elf"
+    ./fm1/scripts/build-example.sh resample-bench-ram
+    ./fm1/scripts/host-tool.sh checks fir-ram "${FM1_OUT:-target/firmware}/resample-bench-ram.elf"
     for profile in midi bulk iso stress; do
         ./fm1/scripts/build-example.sh "rticx-dma-$profile"
     done
