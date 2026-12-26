@@ -669,7 +669,13 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
                     self.close(BLE_ERR_INSTANT_PASSED);
                     return;
                 }
-                if !connection::valid_timing(update.interval, update.latency, update.timeout) {
+                if !connection::valid_timing(update.interval, update.latency, update.timeout)
+                    || !connection::valid_window(
+                        update.win_size,
+                        update.win_offset,
+                        update.interval,
+                    )
+                {
                     self.close(BLE_ERR_INVALID_LL_PARAMS);
                     return;
                 }
@@ -751,25 +757,28 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
                 }
             }
             Control::Unknown(_) | Control::Reject(_) | Control::ExtendedReject { .. } => {
-                // A legacy reject omits the rejected opcode. Only associate it
-                // with feature exchange while that procedure is outstanding.
-                let feature_rejected = match command {
-                    Control::Unknown(rejected) | Control::ExtendedReject { rejected, .. } => {
-                        matches!(rejected, LL_FEATURE_REQ | LL_PERIPHERAL_FEATURE_REQ)
-                    }
-                    _ => self.state.link.lproc == Procedure::Features,
+                // Only the legacy reject omits the opcode. A delayed
+                // reply for another request cannot end this procedure.
+                let rejected = match command {
+                    Control::Unknown(op) | Control::ExtendedReject { rejected: op, .. } => Some(op),
+                    _ => None,
                 };
-                if feature_rejected && self.state.link.features.pending() {
-                    self.state.link.features = FeatureExchange::Unavailable;
-                }
-                if matches!(
-                    self.state.link.lproc,
-                    Procedure::Features | Procedure::Length
-                ) {
-                    self.state.link.lproc = Procedure::None;
-                }
-                if matches!(command, Control::Unknown(LL_LENGTH_REQ)) {
-                    self.state.link.len_done = true;
+                let link = &mut self.state.link;
+                if link.lproc == Procedure::Length && matches!(rejected, None | Some(LL_LENGTH_REQ))
+                {
+                    // Keep the current payload limit. Retrying this optional
+                    // exchange every event would starve bonded encryption.
+                    link.len_done = true;
+                    link.lproc = Procedure::None;
+                } else if matches!(rejected, Some(LL_FEATURE_REQ | LL_PERIPHERAL_FEATURE_REQ))
+                    || (rejected.is_none() && link.lproc == Procedure::Features)
+                {
+                    if link.features.pending() {
+                        link.features = FeatureExchange::Unavailable;
+                    }
+                    if link.lproc == Procedure::Features {
+                        link.lproc = Procedure::None;
+                    }
                 }
             }
             Control::EncryptionRequest {
@@ -911,6 +920,72 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resume_after_length_rejection(rejection: &[u8]) {
+        use crate::stack::{central, simulation::Peer};
+
+        let mut peer = Peer::new();
+        peer.set_pairing(crate::Pairing::Proactive);
+        peer.state.host.remembered = central::Peer {
+            addr: Peer::REMOTE,
+            random: true,
+            bonded: true,
+            ..central::INITIAL.peer
+        };
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
+        peer.stack().central_connected();
+        peer.rx(&[3, 6, LL_VERSION_IND, 9, 0, 0, 0, 0]);
+        peer.rx(&[3, 9, LL_FEATURE_RSP, 0x25, 0, 0, 0, 0, 0, 0, 0]);
+        peer.stack().event_end(0, true);
+        assert_eq!(peer.tx()[2], LL_VERSION_IND);
+
+        assert_eq!(peer.tx()[2], LL_LENGTH_REQ);
+        // A late rejection of feature exchange must leave length exchange alone.
+        peer.rx(&[3, 3, LL_REJECT_EXT_IND, LL_FEATURE_REQ, 0x1a]);
+        assert!(peer.state.controller.link.lproc == Procedure::Length);
+        peer.rx(rejection);
+        peer.central_event(11_250);
+        peer.stack().event_end(1, true);
+        assert_eq!(peer.tx()[2], LL_ENC_REQ);
+        assert_eq!(peer.state.failure(), None);
+    }
+
+    #[test]
+    fn permanent_length_rejection_cannot_starve_bond_resume() {
+        resume_after_length_rejection(&[3, 3, LL_REJECT_EXT_IND, LL_LENGTH_REQ, 0x1a]);
+        resume_after_length_rejection(&[3, 2, LL_REJECT_IND, 0x1a]);
+        resume_after_length_rejection(&[3, 2, LL_UNKNOWN_RSP, LL_LENGTH_REQ]);
+    }
+
+    #[test]
+    fn impossible_connection_window_never_reaches_the_radio() {
+        use crate::stack::simulation::Peer;
+
+        let mut peer = Peer::new();
+        let link = &mut peer.state.controller.link;
+        link.state = State::Connected;
+        link.last_evt = 0;
+        // Valid interval, latency, timeout and instant. The window is
+        // 255 units wide and starts 65,535 units into a 9-unit interval.
+        peer.rx(&[
+            3,
+            12,
+            LL_CONNECTION_UPDATE_IND,
+            255,
+            255,
+            255,
+            9,
+            0,
+            0,
+            0,
+            200,
+            0,
+            10,
+            0,
+        ]);
+        assert!(peer.state.controller.link.update.is_none());
+    }
 
     #[test]
     fn establishment_and_supervision_use_different_clock_units() {

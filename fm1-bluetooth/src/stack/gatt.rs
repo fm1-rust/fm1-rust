@@ -60,6 +60,9 @@ pub(super) struct GattClient {
     request: [u8; 23],
     len: usize,
     service_end: u16,
+    // The last characteristic on the previous page, including non-MIDI
+    // characteristics. Only `value` identifies the selected MIDI endpoint.
+    last_value: u16,
     value: u16,
     descriptor_end: u16,
 }
@@ -82,6 +85,7 @@ impl GattClient {
             request: [0; 23],
             len: 0,
             service_end: 0,
+            last_value: 0,
             value: 0,
             descriptor_end: 0,
         }
@@ -113,6 +117,7 @@ impl GattClient {
 
     fn service(&mut self, first: u16, last: u16) -> Action {
         self.service_end = last;
+        self.last_value = 0;
         self.value = 0;
         self.characteristics(first)
     }
@@ -126,11 +131,45 @@ impl GattClient {
         Action::Send
     }
 
+    // Validate the entire page before a matching UUID can trigger a write.
+    // The next Read By Type starts after the last declaration. Its value
+    // can be farther ahead. Carry that bound across pages, even when the
+    // UUID width changes, so another declaration cannot overlap the value.
+    fn valid_page(&self, width: usize, records: &[u8]) -> bool {
+        let first = u16::from_le_bytes([self.request[1], self.request[2]]);
+        let last = u16::from_le_bytes([self.request[3], self.request[4]]);
+        let mut previous = if self.state == State::Characteristics {
+            self.last_value
+        } else {
+            0
+        };
+        !records.is_empty()
+            && records.len().is_multiple_of(width)
+            && records.chunks_exact(width).all(|record| {
+                let handle = u16::from_le_bytes([record[0], record[1]]);
+                let end = match self.state {
+                    State::Service | State::Groups => u16::from_le_bytes([record[2], record[3]]),
+                    State::Characteristics => {
+                        let value = u16::from_le_bytes([record[3], record[4]]);
+                        if value <= handle {
+                            return false;
+                        }
+                        value
+                    }
+                    State::Descriptors => handle,
+                    _ => return false,
+                };
+                let valid = handle >= first && handle > previous && handle <= end && end <= last;
+                previous = end;
+                valid
+            })
+    }
+
     // A characteristic declaration contains its own handle, the properties,
     // the value handle, and a UUID. Only a notifiable MIDI I/O value is usable.
     fn characteristic_response(&mut self, width: u8, records: &[u8]) -> Action {
-        if width < 7 {
-            return Action::Wait;
+        if !matches!(width, 7 | 21) || !self.valid_page(usize::from(width), records) {
+            return Action::Fail(Failure::Gatt, 0);
         }
         let mut last = 0;
         for record in records.chunks_exact(usize::from(width)) {
@@ -142,8 +181,9 @@ impl GattClient {
                 self.descriptor_end = last.saturating_sub(1);
                 return self.descriptors_after(self.value);
             }
+            self.last_value = u16::from_le_bytes([record[3], record[4]]);
             if self.value == 0 && record[2] & 0x10 != 0 && record[5..] == MIDI_IO {
-                self.value = u16::from_le_bytes([record[3], record[4]]);
+                self.value = self.last_value;
             }
         }
 
@@ -160,7 +200,14 @@ impl GattClient {
     fn descriptor_response(&mut self, format: u8, records: &[u8]) -> Action {
         // Find Information returns a handle followed by either a 16-bit or
         // 128-bit UUID. Only the short UUID 0x2902 identifies the CCCD.
-        let width = if format == 1 { 4 } else { 18 };
+        let width = match format {
+            1 => 4,
+            2 => 18,
+            _ => return Action::Fail(Failure::Gatt, 0),
+        };
+        if !self.valid_page(width, records) {
+            return Action::Fail(Failure::Gatt, 0);
+        }
         let mut last = 0;
         for record in records.chunks_exact(width) {
             last = u16::from_le_bytes([record[0], record[1]]);
@@ -177,7 +224,7 @@ impl GattClient {
     fn group_response(&mut self, width: u8, records: &[u8]) -> Action {
         // Read By Group Type prefixes each service UUID with its start and
         // end handles. Resume after the last group if this page has no match.
-        if width < 6 {
+        if !matches!(width, 6 | 20) || !self.valid_page(usize::from(width), records) {
             return Action::Fail(Failure::Gatt, 0);
         }
         let mut last = 0;
@@ -242,7 +289,7 @@ impl GattClient {
                 self.len = self.request.len();
                 Action::Send
             }
-            (State::Service, &[a, b, c, d, ..]) => {
+            (State::Service, &[a, b, c, d, ..]) if self.valid_page(4, body) => {
                 self.service(u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))
             }
             (State::Service, _) => Action::Fail(Failure::Gatt, 0),
@@ -618,20 +665,114 @@ mod tests {
         assert_eq!(peer.state.failure(), Some((Failure::Gatt, 0xff)));
     }
 
-    #[test]
-    fn central_receives_note_after_subscription() {
+    // Service range 7..=11, declaration 8, MIDI value 9.
+    const DECLARATION: [u8; 29] = [
+        2, 27, 23, 0, 4, 0, 9, 21, 8, 0, 0x14, 9, 0, 0xf3, 0x6b, 0x10, 0x9d, 0x66, 0xf2, 0xa9,
+        0xa1, 0x12, 0x41, 0x68, 0x38, 0xdb, 0xe5, 0x72, 0x77,
+    ];
+
+    fn after_first_declaration() -> Peer {
         let mut peer = connect();
         exchange_mtu(&mut peer);
-
-        // The peer's service spans handles 7 through 11. Its characteristic
-        // declaration at 8 names value handle 9, distinct from our server's 14.
         peer.rx(&[2, 9, 5, 0, 4, 0, 7, 7, 0, 11, 0]);
         assert_eq!(peer.tx(), [2, 11, 7, 0, 4, 0, 8, 7, 0, 11, 0, 3, 0x28]);
-        peer.rx(&[
-            2, 27, 23, 0, 4, 0, 9, 21, 8, 0, 0x14, 9, 0, 0xf3, 0x6b, 0x10, 0x9d, 0x66, 0xf2, 0xa9,
-            0xa1, 0x12, 0x41, 0x68, 0x38, 0xdb, 0xe5, 0x72, 0x77,
-        ]);
+        peer.rx(&DECLARATION);
         assert_eq!(peer.tx(), [2, 11, 7, 0, 4, 0, 8, 9, 0, 11, 0, 3, 0x28]);
+        peer
+    }
+
+    #[test]
+    fn repeated_characteristic_page_cannot_renew_the_deadline() {
+        let mut peer = after_first_declaration();
+        peer.central_event(29_000_000);
+        peer.rx(&DECLARATION);
+        peer.central_event(1_000_001);
+        assert!(peer.state.failure().is_some());
+    }
+
+    #[test]
+    fn out_of_range_descriptor_never_becomes_a_write_target() {
+        let mut peer = after_first_declaration();
+        peer.rx(&[2, 9, 5, 0, 4, 0, 1, 8, 9, 0, 0x0a]);
+        assert_eq!(peer.tx(), [2, 9, 5, 0, 4, 0, 4, 10, 0, 11, 0]);
+        // Peer claims a CCCD at 99, outside our request for 10..=11.
+        peer.rx(&[2, 10, 6, 0, 4, 0, 5, 1, 99, 0, 2, 0x29]);
+        assert_eq!(peer.state.failure(), Some((Failure::Gatt, 0)));
+        assert_ne!(peer.tx(), [2, 9, 5, 0, 4, 0, 0x12, 99, 0, 1, 0]);
+    }
+
+    #[test]
+    fn handoff_probe_cross_page_characteristics_do_not_alias() {
+        let mut peer = connect();
+        exchange_mtu(&mut peer);
+        // Service 7..=15. The first page uses a 16-bit UUID. Its
+        // declaration at 8 names 11 as the characteristic value.
+        peer.rx(&[2, 9, 5, 0, 4, 0, 7, 7, 0, 15, 0]);
+        assert_eq!(peer.tx(), [2, 11, 7, 0, 4, 0, 8, 7, 0, 15, 0, 3, 0x28]);
+        peer.rx(&[2, 13, 9, 0, 4, 0, 9, 7, 8, 0, 2, 11, 0, 0, 0x2a]);
+        // A second page can switch to 128-bit UUIDs. It cannot put
+        // a MIDI declaration at 9 and its value at 10 inside that span.
+        let request = peer.tx();
+        assert_eq!(request[6], 8);
+        let mut page = DECLARATION;
+        page[8] = 9;
+        page[11] = 10;
+        peer.rx(&page);
+        // Fail at the overlapping declaration, before a CCCD search
+        // can start on the first characteristic's value at handle 11.
+        assert_eq!(peer.state.failure(), Some((Failure::Gatt, 0)));
+        assert_ne!(peer.tx(), [2, 9, 5, 0, 4, 0, 0x12, 11, 0, 1, 0]);
+    }
+
+    #[test]
+    fn next_page_must_start_strictly_after_the_last_non_midi_value() {
+        use super::{Action, GattClient};
+
+        let mut client = GattClient::new();
+        assert!(matches!(client.service(7, 15), Action::Send));
+        let first = [8, 0, 2, 9, 0, 0, 0x2a, 10, 0, 2, 11, 0, 1, 0x2a];
+        assert!(matches!(
+            client.characteristic_response(7, &first),
+            Action::Send
+        ));
+        let mut midi = DECLARATION;
+        midi[8] = 11;
+        midi[11] = 13;
+        assert!(matches!(
+            client.characteristic_response(21, &midi[8..]),
+            Action::Fail(Failure::Gatt, 0)
+        ));
+        assert_eq!(client.value, 0);
+        midi[8] = 12;
+        assert!(matches!(
+            client.characteristic_response(21, &midi[8..]),
+            Action::Send
+        ));
+        assert_eq!(client.value, 13);
+    }
+
+    #[test]
+    fn malformed_suffix_cannot_turn_a_valid_prefix_into_a_write() {
+        use super::{Action, GattClient};
+        let mut client = GattClient::new();
+        client.descriptor_end = 11;
+        assert!(matches!(client.descriptors_after(9), Action::Send));
+        for page in [
+            &[10, 0, 2, 0x29, 11][..],
+            &[10, 0, 2, 0x29, 10, 0, 1, 0x29],
+            &[11, 0, 2, 0x29, 10, 0, 1, 0x29],
+        ] {
+            assert!(matches!(
+                client.descriptor_response(1, page),
+                Action::Fail(Failure::Gatt, 0)
+            ));
+            assert_eq!(&client.request[..client.len], &[4, 10, 0, 11, 0]);
+        }
+    }
+
+    #[test]
+    fn central_receives_note_after_subscription() {
+        let mut peer = after_first_declaration();
 
         // No more characteristics. Find the descriptor at 10 and check the
         // write that enables notifications. Only its response makes us ready.

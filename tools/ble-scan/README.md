@@ -42,6 +42,39 @@ This firmware plays a continuous tone, including during scans and pairing.
 4. Photograph the counters after the test. Hold PLAY for two seconds to
    return to M-Flasher. Holding PLAY at boot also enters download mode.
 
+For an RX trace, build with `./tools/ble-scan/build.sh --rticx --features handoff`.
+Hold FX after connecting or reconnecting. The 440 Hz tone and waveform
+continue while the text shows the most recent handoff. Release FX to
+return to the live counters.
+
+- `IN` and `UP` show the flags before and after link setup, followed by
+  its duration in microseconds (`US`) or milliseconds (`MS`).
+- `L0` and `L1` show discarded discovery completions. `D0` and `D1`
+  show the first connected completion in each slot, including an error
+  with a damaged header. A dash means no such sample. The last three
+  columns show both headers and RX status.
+- In the hex `FL` byte, bits 0 and 1 are the two filled flags. Bits 2,
+  3, 4, and 5 give RXTOG, the software cursor, expected SN, and central
+  role. The registers can change between reads.
+- `OLD` and `NEW` give times in microseconds from `IN` for the discovery
+  and connected rows. The optional trace stores 84 bytes in SRAM. It reads
+  headers only while the driver holds a filled slot.
+- `PRE` and `ONE` count stable snapshots with one filled slot during
+  handoff and steady reception, respectively. The adjacent `OFF` counts
+  the subset in which only the slot opposite the software cursor was
+  filled. During handoff the cursor is provisional and a discovery
+  completion can contribute to `PRE`. Steady reception begins once
+  both slots have carried connected reports and the cursor is established.
+- `PAIR` counts stable full-ring observations during steady reception.
+  `DIF` counts observations where RXTOG disagreed with that cursor.
+
+All counters span reconnects and saturate at 65535. A held slot can
+appear more than once, including after the driver drains half a pair.
+The counts alone cannot establish the order in which hardware wrote the
+descriptors. Photograph the FX screen after fresh MIDI on reconnect,
+especially if `ONE`'s `OFF` or `DIF` increases. Neither comparison changes
+which slot the driver consumes.
+
 If you see `WL82 BUSY / RESET`, record which transition failed and
 whether `BLOCKS` still advances. The driver could not confirm that the
 radio stopped. Its DMA slots stay reserved until you reset the FM-1.

@@ -43,6 +43,8 @@ impl Advertising {
 pub(super) enum AdvertisingRx {
     Idle,
     Pending,
+    // A complete unflagged SCAN_REQ cannot be a connection request.
+    Scanned,
     // A delayed filled bit for this transition only requires cleanup.
     Consumed,
 }
@@ -118,6 +120,34 @@ impl TxSlot {
     }
 }
 
+// A slot can finish discovery after the new link resets RXTOG. Track the
+// boundary independently for each slot, including unobserved discovery RX.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum RxOrigin {
+    // No filled flag returned for this slot during handoff.
+    Inherited,
+    // Returned before the toggle reset. The first slot is still zero.
+    Returned,
+    // Returned after the reset. The first slot may now be ambiguous.
+    Late,
+    Connected,
+}
+
+// Discovery can leave the first connected slot ambiguous. Track ring
+// order separately from per-slot ownership and the peer's sequence bit.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum RxOrder {
+    Initial,
+    // An initial error could belong to either side of the handoff.
+    Uncertain,
+    Single,
+    NeedPair,
+    // The slot opposite rx_next already advanced SN. Keep it filled
+    // until the other slot tells us whether it was a predecessor.
+    Accepted,
+    Ordered,
+}
+
 pub(super) struct DriverState {
     pub(super) mode: Mode,
     // A callback can stop and restart the same mode. The mode alone cannot
@@ -127,6 +157,8 @@ pub(super) struct DriverState {
 
     pub(super) adv: Advertising,
     pub(super) adv_rx: [AdvertisingRx; 2],
+    pub(super) accepting_request: bool,
+    pub(super) rx_origin: [RxOrigin; 2],
     pub(super) scan_ch: u8,
     pub(super) scan_active: bool,
     pub(super) backoff: Backoff,
@@ -136,7 +168,11 @@ pub(super) struct DriverState {
     pub(super) matched_at: u32,
 
     pub(super) rx_next: u8,
+    pub(super) rx_order: RxOrder,
     pub(super) rx_sn: u8,
+    // An event consumes rx_seen. A descriptor may outlive that event, so
+    // its contribution stays recorded until the slot returns to the radio.
+    pub(super) rx_credited: [bool; 2],
     pub(super) rx_seen: bool,
     pub(super) tx: [TxSlot; 2],
 
@@ -155,6 +191,9 @@ impl DriverState {
     /// its link. A later role switch must not retry or reuse the slots.
     pub(super) fn stop(&mut self, request: impl FnOnce() -> bool) {
         self.reconfigured = true;
+        self.rx_credited = [false; 2];
+        self.rx_seen = false;
+        self.accepting_request = false;
         self.attempt = None;
         if self.mode != Mode::StopFailed {
             self.mode = if request() {
@@ -171,7 +210,9 @@ impl DriverState {
             reconfigured: false,
             in_ble_irq: false,
             rx_next: 0,
+            rx_order: RxOrder::Initial,
             rx_sn: 0,
+            rx_credited: [false; 2],
             rx_seen: false,
             win_wide: false,
             pending: Pending::new(),
@@ -186,6 +227,8 @@ impl DriverState {
                 interval: 0,
             },
             adv_rx: [AdvertisingRx::Idle; 2],
+            accepting_request: false,
+            rx_origin: [RxOrigin::Inherited; 2],
             tx: [TxSlot::Idle; 2],
             scan_ch: 0,
             scan_active: false,

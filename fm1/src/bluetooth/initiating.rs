@@ -5,6 +5,7 @@
 use super::adapter::{Device, Radio};
 use super::baseband::{self, BB, write_address};
 use super::registers::elapsed_us;
+use super::state::RxOrigin;
 use super::{Mode, connection, dma, scanning, sync_peripherals};
 use crate::bluetooth::{Connection, Handler};
 use crate::registers::ssync;
@@ -25,6 +26,8 @@ pub(super) struct Attempt {
     matched: bool,
     next: u8,
     pending: bool,
+    // We returned the slot that RXTOG still named in our last sample.
+    returned_next: bool,
 }
 
 // A directed advertisement reverses the two addresses in CONNECT_IND.
@@ -128,6 +131,7 @@ pub(super) fn start(
         // Opening link zero clears RXTOG before the first scan window.
         next: 0,
         pending: false,
+        returned_next: false,
     });
 }
 
@@ -240,6 +244,14 @@ unsafe fn previous(attempt: &mut Attempt, index: usize) -> bool {
 /// after acknowledging any pending RX. Hardware must leave flagged slots
 /// to software until release and satisfy [`previous`] for unflagged reports.
 pub(super) unsafe fn receive(radio: &mut Radio) {
+    // Forget earlier scan traffic, but keep releases from the matching
+    // RX interrupt through the final drain at event end.
+    if let Some(attempt) = &mut radio.state.attempt
+        && !attempt.matched
+    {
+        radio.state.rx_origin = [RxOrigin::Inherited; 2];
+        attempt.returned_next = false;
+    }
     // SAFETY: Both vectors are serialized. The link starts with toggle
     // zero. A later transition supersedes any incomplete older report.
     unsafe {
@@ -250,16 +262,25 @@ pub(super) unsafe fn receive(radio: &mut Radio) {
         {
             attempt.next = next;
             attempt.pending = true;
+            // A flag can arrive between the toggle and flag reads. The
+            // first movement past that returned slot can describe the
+            // same completion. A subsequent lap is a fresh transition.
+            if !core::mem::take(&mut attempt.returned_next) {
+                radio.state.rx_origin[prev] = RxOrigin::Inherited;
+            }
         }
         for index in [0, 1] {
             if dma::rx_ready(index) {
-                if index == prev
-                    && let Some(attempt) = &mut radio.state.attempt
-                {
-                    attempt.pending = false;
+                if let Some(attempt) = &mut radio.state.attempt {
+                    if index == prev {
+                        attempt.pending = false;
+                    } else {
+                        attempt.returned_next = true;
+                    }
                 }
                 take(radio, index);
                 dma::release_rx(index);
+                radio.state.rx_origin[index] = RxOrigin::Returned;
             }
         }
         // An RX interrupt can precede publication. Retry a pending
@@ -284,6 +305,12 @@ pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>)
     // matched peer can transfer its slots to the connection scheduler.
     unsafe {
         if let Some(attempt) = radio.state.attempt.take_if(|attempt| attempt.matched) {
+            #[cfg(feature = "bluetooth-trace")]
+            {
+                // The initiator keeps its discovery cursor in the attempt.
+                // Retain it for the pre-reset snapshot only.
+                radio.state.rx_next = attempt.next;
+            }
             connection::start_central(radio, device, &attempt.connection);
         } else {
             scanning::advance_channel(radio, 26, 30);
@@ -291,7 +318,7 @@ pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>)
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, kani))]
 impl Attempt {
     pub(super) fn replay(connection: Connection) -> Self {
         Self {
@@ -308,6 +335,7 @@ impl Attempt {
             matched: false,
             next: 0,
             pending: false,
+            returned_next: false,
         }
     }
 

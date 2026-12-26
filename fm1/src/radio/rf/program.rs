@@ -11,7 +11,7 @@ use super::super::{
     tables::{ble_rf_addr, ble_rf_prog},
 };
 use super::{Bus, Trims, burst, fields::Fields};
-use crate::registers::{read, write};
+use crate::registers::{modify, write};
 
 struct Code<'a>(&'a [u8]);
 
@@ -59,6 +59,9 @@ fn execute(
     let mut frame = Frame::default();
     let mut code = Code(bytes);
     while let Some([op]) = code.take() {
+        if bus.stats.spi_timeouts != 0 {
+            break;
+        }
         bus.tick();
         if op == 0xff {
             break;
@@ -102,10 +105,6 @@ impl Frame {
                 let &address = ble_rf_addr.get(usize::from(op))?;
                 let mut value = u32::from_le_bytes(code.take()?);
                 bus.trace.address(address);
-                if address == 0x11900 {
-                    const KEEP: u32 = 1 << 14;
-                    value = (value & !KEEP) | (read(address as usize) & KEEP);
-                }
 
                 value = self.correct(
                     bus,
@@ -120,7 +119,14 @@ impl Frame {
                 {
                     value = (value & !(0x7f << 19)) | (u32::from(bank) << 19);
                 }
-                write(address as usize, value);
+                if address == 0x11900 {
+                    // Panel ADC initialization owns WLA_CON0 bit 14. Read
+                    // it after calibration, under the same mask as the write.
+                    const RADIO_BITS: u32 = !(1 << 14);
+                    modify(address as usize, RADIO_BITS, value & RADIO_BITS);
+                } else {
+                    write(address as usize, value);
+                }
             }
             0x80..=0x83 => {
                 let [entry, literal] = code.take()?;
@@ -272,13 +278,14 @@ fn window_group(code: &mut Code<'_>, bus: &mut Bus<'_>) -> Option<()> {
 mod tests {
     use super::super::{Rf, Stats, TRIMS, Trace};
     use super::*;
+    use crate::registers::read;
 
     #[test]
     fn complete_program_runs_through_timeouts() {
         // The host fixture completes BBP writes but has no filter-ready
         // signal. Finish all sections even after the filter times out.
         let mut rf = Rf::new();
-        rf.run(&TRIMS, &mut Trace::default());
+        rf.run(&TRIMS, &mut Trace::default()).expect("idle RF SPI");
         assert!(rf.stats.ran);
         assert!(!rf.successful());
         assert_eq!(rf.stats.bbp_timeouts, 0);
@@ -292,6 +299,81 @@ mod tests {
         assert_eq!(rf.stats.trims, 101);
         assert_eq!(rf.stats.delay_us, 157);
         assert_eq!(rf.stats.skipped, 3537);
+    }
+
+    #[test]
+    fn handoff_probe_final_spi_command_must_finish_before_modem() {
+        use crate::radio::{SpiTimeout, Startup};
+        use crate::test_board::{RadioEvent, record_radio_start, with_chip};
+        // V15 also touches the data register during initialization.
+        // Count actual command strobes on a successful startup.
+        let trace = record_radio_start(
+            true,
+            |_| {},
+            || {
+                assert_eq!(
+                    Startup::new().configure(&mut Trace::default(), |_| {}),
+                    Ok(true)
+                );
+            },
+        );
+        let count = trace
+            .windows(2)
+            .filter(|pair| {
+                matches!(pair, [RadioEvent::Write(0x14028, hi), RadioEvent::Write(0x14028, lo)]
+                    if hi & 0x10 != 0 && lo & 0x10 == 0)
+            })
+            .count();
+        assert!(count > 1);
+        // The penultimate case has a subsequent SPI command to poll busy.
+        for n in [count.saturating_sub(1), count] {
+            record_radio_start(
+                true,
+                |_| {},
+                || {
+                    with_chip(|chip| chip.rf_spi_stall_on = Some(n));
+                    let mut enabled = false;
+                    let result =
+                        Startup::new().configure(&mut Trace::default(), |_| enabled = true);
+                    assert!(with_chip(|chip| chip.rf_spi_stuck));
+                    assert_eq!(
+                        (result, enabled),
+                        (Err(SpiTimeout), false),
+                        "stalled on command {n} of {count}"
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn spi_timeout_stops_startup_before_the_modem() {
+        crate::test_board::with_chip(|chip| chip.rf_spi_stuck = true);
+        let mut enabled = false;
+        let result =
+            crate::radio::Startup::new().configure(&mut Trace::default(), |_| enabled = true);
+        assert_eq!(result, Err(crate::radio::SpiTimeout));
+        assert!(!enabled);
+    }
+
+    #[test]
+    fn spi_timeout_prevents_this_and_later_commands() {
+        let mut stats = Stats::default();
+        let mut trace = Trace::default();
+        let mut bus = Bus {
+            stats: &mut stats,
+            trace: &mut trace,
+        };
+        write(0x1402c, 42);
+        write(0x14028, 1 << 20);
+        bus.spi(1, 2, 3);
+        assert_eq!(read(0x1402c), 42);
+        assert_eq!(read(0x14028), 1 << 20);
+        write(0x14028, 0);
+        bus.spi(2, 3, 4);
+        assert_eq!(read(0x1402c), 42);
+        assert_eq!(read(0x14028), 0);
+        assert_eq!(stats.spi_timeouts, 1);
     }
 
     #[test]

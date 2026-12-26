@@ -28,7 +28,7 @@ enum Phase {
 #[repr(u8)]
 enum KeyState {
     Open,
-    Resuming,
+    Resuming { since: u32 },
     Encrypted { authenticated: bool },
 }
 
@@ -125,7 +125,7 @@ impl super::Stack {
             self.host.pairing_stage()
         } else {
             match self.host.central.encryption {
-                KeyState::Resuming => Some(PairingStage::Resume),
+                KeyState::Resuming { .. } => Some(PairingStage::Resume),
                 KeyState::Open if matches!(self.host.central.phase, Phase::Deferred { .. }) => {
                     Some(PairingStage::Features)
                 }
@@ -230,7 +230,9 @@ impl<R: crate::Radio> super::Session<'_, R> {
     }
 
     fn start_bond_encryption(&mut self) {
-        self.state.central.encryption = KeyState::Resuming;
+        self.state.central.encryption = KeyState::Resuming {
+            since: self.radio.time_us(),
+        };
         let Peer {
             ltk, rand, ediv, ..
         } = self.state.central.peer;
@@ -248,7 +250,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
             let failure = if central.pairing {
                 CentralFailure::PairLost
             } else if central.peer.bonded
-                && matches!(central.encryption, KeyState::Resuming)
+                && matches!(central.encryption, KeyState::Resuming { .. })
                 && matches!(reason, BLE_ERR_MIC_FAILURE | BLE_ERR_PIN_KEY_MISSING)
             {
                 CentralFailure::Key
@@ -269,7 +271,7 @@ impl<R: crate::Radio> super::Session<'_, R> {
             return;
         }
         match self.state.central.encryption {
-            KeyState::Resuming => return,
+            KeyState::Resuming { .. } => return,
             KeyState::Encrypted { .. } => {}
             KeyState::Open => match self.controller.encryption_support() {
                 Some(true) => {
@@ -393,6 +395,9 @@ impl<R: crate::Radio> super::Session<'_, R> {
             return;
         }
         self.state.central.peer.bonded = false;
+        // The rejected resume no longer owns a deadline. Leave the new
+        // pairing exchange on its own timer, even across a clock wrap.
+        self.state.central.encryption = KeyState::Open;
         self.start_pairing();
     }
 
@@ -406,6 +411,15 @@ impl<R: crate::Radio> super::Session<'_, R> {
                 self.state.central.disconnect_requested_at = None;
                 self.driver().disconnect(BLE_ERR_REMOTE_USER);
             }
+            return;
+        }
+        // Bound the whole resume attempt, including time spent waiting
+        // behind optional link procedures. Their individual deadlines
+        // can restart. A local timeout says nothing about the saved key.
+        if let KeyState::Resuming { since } = self.state.central.encryption
+            && now.wrapping_sub(since) > 40_000_000
+        {
+            self.central_fail(CentralFailure::Pairing, 0xff);
             return;
         }
         self.ble_gattc_event(now);
@@ -521,13 +535,12 @@ mod tests {
         assert_eq!(peer.state.failure(), Some((CentralFailure::NeedMitm, 8)));
     }
 
-    #[cfg(feature = "fm1")]
-    #[test]
-    fn local_aes_timeout_keeps_resumable_bond() {
-        use crate::stack::{crypto::BleSession, link::BLE_ERR_LOCAL_HOST};
-        use fm1::bluetooth::{PacketAes, aes::Aes128};
+    fn resuming_peer() -> Peer {
         let mut peer = Peer::new();
         peer.set_pairing(crate::Pairing::Proactive);
+        // The simulated clock starts at 1 s. Account for the microsecond
+        // below so the last allowed instant of the 40 s resume is u32::MAX.
+        peer.central_event(u32::MAX - 41_000_001);
         peer.state.host.remembered = super::Peer {
             addr: Peer::REMOTE,
             random: true,
@@ -541,6 +554,59 @@ mod tests {
         peer.rx(&[3, 9, 9, 0x21, 0, 0, 0, 0, 0, 0, 0]);
         peer.central_event(1);
         assert_eq!(peer.state.encryption().stage, Some(PairingStage::Resume));
+        peer
+    }
+
+    #[test]
+    fn resume_deadline_keeps_the_saved_bond() {
+        let mut peer = resuming_peer();
+        peer.central_event(40_000_000);
+        assert_eq!(peer.state.failure(), None);
+        peer.central_event(1);
+        assert_eq!(peer.state.failure(), Some((CentralFailure::Pairing, 0xff)));
+        assert!(peer.state.host.central.peer.bonded);
+        assert!(peer.state.host.remembered.bonded);
+    }
+
+    #[test]
+    fn rejected_resume_gives_pairing_its_own_deadline() {
+        use crate::stack::link::{LL_ENC_REQ, LL_LENGTH_REQ, LL_REJECT_EXT_IND};
+
+        let mut peer = resuming_peer();
+        // Finish version exchange and decline the optional length update
+        // so the controller actually sends the saved-key request.
+        peer.rx(&[3, 6, 12, 9, 0, 0, 0, 0]);
+        peer.stack().event_end(0, true);
+        assert_eq!(peer.tx()[2], 12); // LL_VERSION_IND
+        assert_eq!(peer.tx()[2], LL_LENGTH_REQ);
+        peer.rx(&[3, 3, LL_REJECT_EXT_IND, LL_LENGTH_REQ, 0x1a]);
+        peer.stack().event_end(1, true);
+        assert_eq!(peer.tx()[2], LL_ENC_REQ);
+
+        // Reject the old key at the resume deadline. The next tick wraps
+        // the clock and belongs to the new SMP Pairing Request.
+        peer.central_event(40_000_000);
+        assert_eq!(peer.state.failure(), None);
+        peer.rx(&[3, 3, LL_REJECT_EXT_IND, LL_ENC_REQ, BLE_ERR_PIN_KEY_MISSING]);
+        assert_eq!(&peer.tx()[2..7], &[7, 0, 6, 0, 1]);
+        peer.central_event(1);
+        assert_eq!(peer.state.failure(), None);
+        assert_eq!(peer.state.encryption().stage, Some(PairingStage::Response));
+
+        // The SMP response may take 30 s from the new request. Only the
+        // first microsecond beyond that interval should fail the attempt.
+        peer.central_event(29_999_999);
+        assert_eq!(peer.state.failure(), None);
+        peer.central_event(1);
+        assert_eq!(peer.state.failure(), Some((CentralFailure::Pairing, 0xff)));
+    }
+
+    #[cfg(feature = "fm1")]
+    #[test]
+    fn local_aes_timeout_keeps_resumable_bond() {
+        use crate::stack::{crypto::BleSession, link::BLE_ERR_LOCAL_HOST};
+        use fm1::bluetooth::{PacketAes, aes::Aes128};
+        let mut peer = resuming_peer();
 
         // Stall key setup during the first encrypted response.
         peer.install_aes(PacketAes::new(Aes128::simulated(

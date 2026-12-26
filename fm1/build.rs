@@ -46,6 +46,13 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     println!("cargo::rustc-check-cfg=cfg(fm1)");
     println!("cargo::rustc-check-cfg=cfg(fm1_package_id)");
     println!("cargo::rustc-check-cfg=cfg(kani)");
+    // The four-reception symbolic histories are opt-in. The native
+    // exhaustive sweep runs in every Bluetooth host test configuration.
+    println!("cargo::rustc-check-cfg=cfg(fm1_kani_rx_extended)");
+    println!("cargo::rerun-if-env-changed=FM1_KANI_RX_EXTENDED");
+    if env::var("FM1_KANI_RX_EXTENDED").as_deref() == Ok("1") {
+        println!("cargo::rustc-cfg=fm1_kani_rx_extended");
+    }
     let update = env::var_os("CARGO_FEATURE_FIRMWARE_UPDATE").is_some();
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
     if update {

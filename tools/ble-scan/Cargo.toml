@@ -19,6 +19,7 @@ path = "src/rticx.rs"
 required-features = ["rticx"]
 
 [features]
+handoff = ["rticx", "fm1/bluetooth-trace"]
 rticx = [
     "encrypted",
     "dep:fm1-rticx",

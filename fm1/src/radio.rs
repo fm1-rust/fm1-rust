@@ -91,6 +91,9 @@ pub(crate) struct Startup {
     clock: wl82_pac::Clock,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct SpiTimeout;
+
 impl Startup {
     pub(super) fn new(#[cfg(fm1)] clock: wl82_pac::Clock) -> Self {
         Self {
@@ -110,18 +113,22 @@ impl Startup {
 
     // Called before either radio vector can run. Keep the modem writes
     // between V15 sections 14 and 15, even on measurement failure. The
-    // caller completes baseband setup before acting on the result.
-    #[must_use]
-    pub(crate) fn configure(self, trace: &mut Trace, modem: impl FnOnce(&Rf)) -> bool {
+    // caller completes baseband setup before acting on the result. A
+    // stuck SPI bus instead aborts before enabling the radio path.
+    pub(crate) fn configure(
+        self,
+        trace: &mut Trace,
+        modem: impl FnOnce(&Rf),
+    ) -> Result<bool, SpiTimeout> {
         trace.step(Step::RfInit);
         let mut rf = Rf::new();
-        rf.run(&rf::TRIMS, trace);
+        rf.run(&rf::TRIMS, trace)?;
         rf.section(14, trace);
         registers::enable_path(self);
 
         modem(&rf);
         rf.section(15, trace);
-        rf.successful()
+        Ok(rf.successful())
     }
 }
 

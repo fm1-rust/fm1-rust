@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Let Bluetooth handlers borrow the CPU0 radio's WL82 AES engine.
   Track the first accelerator error until reset.
-
+- Add optional `bluetooth-trace` snapshots of the discovery handoff.
 - Add the optional `fft` driver for in-place integer real and complex
   transforms, with a single claim and bounded completion polling. Leave
   the 10-point complex inverse and 960-point real forward disabled
@@ -28,9 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking** With the `bluetooth` feature, replace `board.bluetooth`
   with `board.radio.bluetooth()`. Selecting Bluetooth consumes the WL82
   radio port. Calibration still runs when starting the Bluetooth driver.
+- **Breaking** Call `Radio::conn_start` once inside the current
+  `Handler::connection_request` callback. The driver ignores deferred
+  calls and calls after stopping or restarting the link.
 
 ### Fixed
 
+- Retire discovery completions separately in both roles and preserve
+  packet order across late flags, initial RX errors, and retransmissions.
+  Deliver a final expected packet even when no later packet follows.
+- Count a valid connected report once for supervision when its filled
+  flag first becomes visible, including retransmissions held for ordering.
+- Recognize a fresh peripheral connection request when its flag arrives
+  after sampling the advertising toggle for a previous scan.
+- Stop radio startup if RF SPI stalls, including on the final command.
+  Preserve the panel ADC bit during calibration and order SRAM writes
+  before enabling radio DMA.
 - Keep USB MIDI session numbers distinct across driver replacements so
   retained services discard stale update requests and queued replies.
   Detect removal during unconfigured suspend and preserve the last

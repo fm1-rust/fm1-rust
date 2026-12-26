@@ -17,6 +17,8 @@
 )]
 
 mod adapter;
+#[cfg(feature = "bluetooth-trace")]
+pub mod handoff;
 
 pub use wl82_hal::aes;
 
@@ -258,7 +260,9 @@ pub trait Handler: Send + 'static {
     fn stop(&mut self, radio: &mut Radio);
     /// A received advertisement or scan response and its raw signal strength.
     fn advertisement(&mut self, radio: &mut Radio, pdu: &[u8], rssi: u16);
-    /// Handle a CONNECT_IND while advertising. Return true to accept it.
+    /// Handle a CONNECT_IND while advertising. To enter peripheral mode,
+    /// call [`Radio::conn_start`] here and return true. Returning true alone
+    /// consumes the request without granting a later mode change.
     fn connection_request(&mut self, radio: &mut Radio, pdu: &[u8]) -> bool;
     /// The radio has started a connection as central.
     fn central_connected(&mut self, radio: &mut Radio);

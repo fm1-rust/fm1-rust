@@ -8,7 +8,7 @@
 use super::adapter::{Device, Radio};
 use super::baseband::{BB, halfwords, set_channels, set_priority, set_widening, set_window};
 use super::registers::elapsed_us;
-use super::state::{DriverState, TxSlot};
+use super::state::{DriverState, RxOrder, RxOrigin, TxSlot};
 use super::{Mode, sync_peripherals};
 use crate::bluetooth::{Connection, ConnectionUpdate, Handler};
 use core::ptr::{read_volatile, write_volatile};
@@ -196,6 +196,26 @@ unsafe fn start(radio: &mut Radio, conn: &Connection, role: Role) {
     // transition. The CPU0 radio borrow excludes conflicting slot updates.
     // Synchronize the headers before publishing the connected mode.
     unsafe {
+        #[cfg(feature = "bluetooth-trace")]
+        super::handoff::record(radio, None);
+        // No connected event has been scheduled yet. Either discovery
+        // slot may already have completed, including the one whose
+        // callback we skipped. Return only slots acquired by their flags.
+        for index in [0, 1] {
+            if super::dma::rx_ready(index) {
+                #[cfg(feature = "bluetooth-trace")]
+                super::handoff::record(
+                    radio,
+                    Some((
+                        index,
+                        read_volatile(&raw const BB.block.cb.rxdhdr[index]),
+                        read_volatile(&raw const BB.block.cb.rxstat[index]),
+                    )),
+                );
+                super::dma::release_rx(index);
+                radio.state.rx_origin[index] = RxOrigin::Returned;
+            }
+        }
         configure_link(radio, conn);
         schedule_first_event(radio, conn, role);
         write_volatile(&raw mut BB.block.cb.txahdr[1], 0);
@@ -226,7 +246,9 @@ unsafe fn start(radio: &mut Radio, conn: &Connection, role: Role) {
     state.master = role == Role::Central;
     state.reconfigured = true;
     state.rx_next = 0;
+    state.rx_order = RxOrder::Initial;
     state.rx_sn = 0;
+    state.rx_credited = [false; 2];
     state.rx_seen = false;
     state.tx = [TxSlot::Idle; 2];
     state.pending = Pending::new();
@@ -236,6 +258,11 @@ unsafe fn start(radio: &mut Radio, conn: &Connection, role: Role) {
     state.sca = conn.sca;
     state.last_evt = u16::MAX;
     radio.stats.connects = radio.stats.connects.wrapping_add(1);
+    #[cfg(feature = "bluetooth-trace")]
+    // SAFETY: Both vectors remain serialized through publication.
+    unsafe {
+        super::handoff::record(radio, None)
+    };
 }
 
 /// # Safety
@@ -254,9 +281,11 @@ pub(super) unsafe fn start_central(
 }
 
 pub(super) fn start_peripheral(radio: &mut Radio, conn: &Connection) {
-    if radio.state.mode == Mode::Advertising {
-        // SAFETY: The radio borrow is exclusive. Advertising installed
-        // the DMA addresses inherited by the peripheral.
+    if radio.state.mode == Mode::Advertising && core::mem::take(&mut radio.state.accepting_request)
+    {
+        // SAFETY: Only the serialized CONNECT_IND callback on this link
+        // can reach this point. We rely on the WL82 permitting TX reset
+        // at request acceptance, not at arbitrary times while advertising.
         unsafe { start(radio, conn, Role::Peripheral) }
     }
 }
@@ -379,7 +408,7 @@ fn apply_instants(radio: &mut Radio, counter: u16) {
 // Column three names the next event modulo 2^16. A zero sample completes
 // event 65535. At startup last_evt is already 65535, so the same duplicate
 // check ignores the initial zero without losing a reception for event 0.
-fn take_event(state: &mut DriverState, next: u16) -> Option<(u16, bool)> {
+pub(super) fn take_event(state: &mut DriverState, next: u16) -> Option<(u16, bool)> {
     let counter = next.wrapping_sub(1);
     if state.last_evt == counter {
         return None;

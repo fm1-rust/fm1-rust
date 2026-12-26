@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Commit queued fragments and local termination only after successful
   packet protection. Preserve the saved bond on a local AES timeout.
+- Continue bonded reconnect after a rejected length exchange and limit
+  the overall time spent waiting for encryption. Cancel that deadline
+  when a rejected resume starts a fresh pairing exchange.
+- Check GATT response ranges and reject overlapping characteristics
+  across pages before writing a notification descriptor.
+- Validate incoming access addresses and connection update windows.
 
 ## 0.3.0 (2026-12-23)
 
