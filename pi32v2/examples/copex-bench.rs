@@ -42,11 +42,12 @@ fn compare(
     let mut want = [0.0; CALLS];
     let mut got = [0.0; CALLS];
     // Use an absolute tolerance near zero and a relative one above unit
-    // magnitude. A NaN fails the comparison even when both paths return it.
+    // magnitude. Reject nonfinite references first. An infinite reference
+    // makes both the error and tolerance infinite for a finite result.
     let close = |got: &[f32; CALLS], want: &[f32; CALLS]| {
         got.iter()
             .zip(want)
-            .all(|(g, w)| (g - w).abs() <= 1e-6 * w.abs().max(1.0))
+            .all(|(g, w)| w.is_finite() && (g - w).abs() <= 1e-6 * w.abs().max(1.0))
     };
     let mut best = Reading {
         name,
@@ -204,6 +205,18 @@ fn catches_a_transient_mismatch_in_each_column() {
         };
         let result = compare("TEST", &input, |_| sample(0), |_| sample(1), |_| sample(2));
         assert!(!result.accurate, "missed a mismatch in column {bad}");
+    }
+}
+
+#[test]
+fn rejects_an_infinite_reference() {
+    use core::cell::Cell;
+
+    for bad in [f32::INFINITY, f32::NEG_INFINITY] {
+        let first = Cell::new(true);
+        let reference = |x| if first.replace(false) { bad } else { x };
+        let result = compare("TEST", &[1.0; CALLS], reference, |x| x, |x| x);
+        assert!(!result.accurate);
     }
 }
 

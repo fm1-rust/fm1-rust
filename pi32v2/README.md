@@ -21,6 +21,20 @@ The CPU instructions and register reads are available only on the target.
 See the [instruction reference][isa] and [CPU1 measurements][cpu1] for
 the AC791N register conventions.
 
+## Signed dot products
+
+`pi32v2::dsp::wrapping_dot_i32` sums signed 32 x 32 products into one
+64-bit accumulator, wrapping modulo 2^64. A lossless audio predictor can
+retain the extra bit of a stereo difference channel and shift only after
+summing every product. With `--cfg pi32v2_dsp` on AC791N, the processor
+reads both words and advances both pointers with each multiply.
+
+Run `./fm1/scripts/build-example.sh dot-bench` for the FM-1 test. Each
+row compares a Rust predictor with the two-memory-operand version (MEM2)
+on the same 128 dependent predictions. The display shows the best of
+eight passes in 24 MHz ticks. Lower is faster. Check for PASS before
+comparing timings. PLAY returns to download mode.
+
 ## Two-lane integer DSP
 
 `pi32v2::dsp` operates on pairs such as `[left, right]`. `mul_i16x2`

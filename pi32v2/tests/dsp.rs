@@ -1,13 +1,51 @@
-//! Check the two-lane arithmetic against a widened scalar calculation.
+//! Check DSP arithmetic against widened scalar calculations.
 #![forbid(unsafe_code)]
 
 use pi32v2::dsp::{
     mul_i16x2, saturating_add_i32x2, saturating_mac_i16x2, saturating_msub_i16x2,
-    saturating_sub_i32x2,
+    saturating_sub_i32x2, wrapping_dot_i32,
 };
 
 fn clamp(value: i64) -> i32 {
     i32::try_from(value.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).expect("clamped to i32")
+}
+
+#[test]
+fn dot_handles_empty_overlapping_and_wide_inputs() {
+    assert_eq!(wrapping_dot_i32(&[], &[]), 0);
+    assert_eq!(
+        wrapping_dot_i32(&[i32::MIN], &[i32::MAX]),
+        -4_611_686_016_279_904_256
+    );
+    let limits = [i32::MIN; 2];
+    assert_eq!(wrapping_dot_i32(&limits, &limits), i64::MIN);
+
+    // Use the same data at consecutive offsets. Accumulate in i128 so only
+    // the final conversion needs to discard bits above the low 64.
+    fn check<const N: usize>(data: &[i32; 34]) {
+        let a = data.first_chunk::<N>().expect("at most 33 words");
+        let b = data[1..].first_chunk::<N>().expect("at most 33 words");
+        let exact = a
+            .iter()
+            .zip(b)
+            .map(|(&x, &y)| i128::from(x) * i128::from(y))
+            .sum::<i128>();
+        let low = i64::from_le_bytes(*exact.to_le_bytes().first_chunk().expect("low 64 bits"));
+        assert_eq!(wrapping_dot_i32(a, b), low);
+    }
+    let mut state = 7u32;
+    let data = core::array::from_fn(|_| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.cast_signed()
+    });
+    check::<4>(&data);
+    check::<6>(&data);
+    check::<8>(&data);
+    check::<10>(&data);
+    check::<12>(&data);
+    check::<31>(&data);
+    check::<32>(&data);
+    check::<33>(&data);
 }
 
 // FM-1 captures at lines 236, 242, 340, 344, and 348 of
