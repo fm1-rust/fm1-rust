@@ -97,6 +97,12 @@ impl BluetoothExt for BluetoothPort {
 }
 
 impl BleMidi {
+    /// Hardware CCM operations and first engine fault, if an engine is installed.
+    #[cfg(feature = "hardware-aes")]
+    pub fn aes_status(&mut self) -> Option<(u32, Option<fm1::bluetooth::aes::Error>)> {
+        self.foreground.aes_status()
+    }
+
     fn start(port: BluetoothPort, role: Role, pairing: Pairing) -> Result<Self, StartError> {
         let mut address = [0; 6];
         let foreground = device::start(port, &mut address, role, pairing)?;

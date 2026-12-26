@@ -81,6 +81,16 @@ jobs:
       artifact-name: ble-hercules
       artifact-path: tools/ble-hercules/target/firmware/ble-hercules.fwsc
 
+  hercules-aes:
+    uses: ./.github/workflows/pi32v2-build.yml
+    with:
+      script: tools/ble-hercules/build.sh
+      args: |
+        --features
+        proactive-pairing,hardware-aes
+      artifact-name: ble-hercules-aes
+      artifact-path: tools/ble-hercules/target/firmware/ble-hercules.fwsc
+
   # Link the published TrouBLE host with the WL82 observer and app runtime.
   scan:
     uses: ./.github/workflows/pi32v2-build.yml

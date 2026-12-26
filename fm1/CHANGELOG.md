@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Enable `bluetooth-aes` to lend the CPU0 radio's WL82 AES engine to
+  packet handlers and track the first accelerator error until reset.
+
 - Add the optional `fft` driver for in-place integer real and complex
   transforms, with a single claim and bounded completion polling. Leave
   the 10-point complex inverse and 960-point real forward disabled

@@ -19,6 +19,7 @@ path = "src/rticx.rs"
 required-features = ["rticx"]
 
 [features]
+hardware-aes = ["fm1-bluetooth/hardware-aes"]
 rticx = [
     "encrypted",
     "dep:fm1-rticx",

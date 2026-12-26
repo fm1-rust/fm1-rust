@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Enable `hardware-aes` to use WL82 AES for RustCrypto CCM with the
+  built-in host or the WL82 HCI controller. Software remains the default.
+
+### Fixed
+
+- Commit queued fragments and local termination only after successful
+  packet protection. Preserve the saved bond on a local AES timeout.
+
 ## 0.3.0 (2026-12-23)
 
 ### Added

@@ -10,11 +10,69 @@ use ccm::{
 
 // Bluetooth Core, Vol 6, Part E, section 1 fixes the MIC at four octets
 // and the nonce at 13 octets. CCM uses only the forward AES transform.
-type BleCipher = Ccm<Aes128Enc, U4, U13>;
+#[cfg(feature = "hardware-aes")]
+mod adapter;
+#[cfg(all(test, feature = "hardware-aes"))]
+pub(super) mod model;
+
+pub(super) enum Packet<'a> {
+    Seal(&'a mut [u8]),
+    Open(&'a [u8], &'a mut [u8]),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum PacketError {
+    Rejected,
+    #[cfg(feature = "hardware-aes")]
+    Hardware,
+}
+
+impl Packet<'_> {
+    fn apply<C: BlockCipherEncrypt<BlockSize = aes::cipher::consts::U16>>(
+        &mut self,
+        cipher: &C,
+        nonce: &Nonce<U13>,
+        hdr: u8,
+    ) -> bool {
+        let mode = Ccm::<_, U4, U13>::from(cipher);
+        // Empty PDUs bypass CCM. The four MIC octets leave 251 data octets.
+        match self {
+            Self::Seal(packet) => {
+                let Some((payload, mic)) = packet.split_last_chunk_mut::<4>() else {
+                    return false;
+                };
+                if !(1..=251).contains(&payload.len()) {
+                    return false;
+                }
+                let Ok(tag) = mode.encrypt_inout_detached(nonce, &aad(hdr), payload.into()) else {
+                    return false;
+                };
+                mic.copy_from_slice(&tag);
+                true
+            }
+            Self::Open(packet, output) => {
+                let Some((payload, mic)) = packet.split_last_chunk::<4>() else {
+                    return false;
+                };
+                if !(1..=251).contains(&payload.len()) {
+                    return false;
+                }
+                // Preserve the original radio packet on authentication failure.
+                let Ok(buffer) = InOutBuf::new(payload, output) else {
+                    return false;
+                };
+                mode.decrypt_inout_detached(nonce, &aad(hdr), buffer, mic.into())
+                    .is_ok()
+            }
+        }
+    }
+}
 
 /// Both directions use one expanded session key and independent counters.
 pub(super) struct BleSession {
-    cipher: BleCipher,
+    cipher: Aes128Enc,
+    #[cfg(feature = "hardware-aes")]
+    key: [u8; 16],
     tx: NonceState,
     rx: NonceState,
 }
@@ -64,61 +122,75 @@ impl BleSession {
             ..tx
         };
         Self {
-            cipher: BleCipher::new(key.into()),
+            cipher: Aes128Enc::new(key.into()),
+            #[cfg(feature = "hardware-aes")]
+            key: *key,
             tx,
             rx,
         }
     }
 
-    /// The link-layer length includes the four-byte MIC. Empty data PDUs
-    /// bypass encryption, so an encrypted packet has at least five bytes.
+    /// Commit a nonce only after both the engine and CCM succeed.
     #[inline(never)]
-    pub(super) fn encrypt(&mut self, hdr: u8, packet: &mut [u8]) -> bool {
-        let Some((payload, mic)) = packet.split_last_chunk_mut::<4>() else {
-            return false;
+    pub(super) fn protect(
+        &mut self,
+        #[cfg(feature = "hardware-aes")] engine: Option<&mut fm1::bluetooth::PacketAes>,
+        hdr: u8,
+        mut packet: Packet<'_>,
+    ) -> Result<(), PacketError> {
+        let counter = match &packet {
+            Packet::Seal(_) => &mut self.tx,
+            Packet::Open(..) => &mut self.rx,
         };
-        if !(1..=251).contains(&payload.len()) {
-            return false;
+        let nonce = counter.nonce();
+        #[cfg(feature = "hardware-aes")]
+        let valid = match engine.and_then(|engine| {
+            engine.try_packet(&self.key, |prepared| {
+                let cipher = adapter::Adapter::new(prepared, &self.cipher);
+                let valid = packet.apply(&cipher, &nonce, hdr);
+                cipher.finish().map(|()| valid)
+            })
+        }) {
+            Some(Ok(valid)) => valid,
+            Some(Err(_)) => {
+                // RustCrypto's block trait is infallible. Even a valid tag
+                // cannot authorize release after an accelerator timeout.
+                match packet {
+                    Packet::Seal(out) | Packet::Open(_, out) => out.fill(0),
+                }
+                return Err(PacketError::Hardware);
+            }
+            None => packet.apply(&self.cipher, &nonce, hdr),
+        };
+        #[cfg(not(feature = "hardware-aes"))]
+        let valid = packet.apply(&self.cipher, &nonce, hdr);
+        if !valid {
+            return Err(PacketError::Rejected);
         }
-
-        // Encrypt directly in the transmit buffer and append the detached MIC.
-        let Ok(tag) =
-            self.cipher
-                .encrypt_inout_detached(&self.tx.nonce(), &aad(hdr), payload.into())
-        else {
-            return false;
-        };
-        mic.copy_from_slice(&tag);
-        self.tx.step();
-        true
+        counter.step();
+        Ok(())
     }
 
-    /// Decrypt into a buffer exactly the size of the plaintext. Advance the
-    /// counter and release the plaintext to the caller only on a valid MIC.
-    #[inline(never)]
-    pub(super) fn decrypt(&mut self, hdr: u8, packet: &[u8], output: &mut [u8]) -> bool {
-        // The four-octet MIC leaves at most 255 - 4 = 251 octets of data.
-        let Some((payload, mic)) = packet.split_last_chunk::<4>() else {
-            return false;
-        };
-        if !(1..=251).contains(&payload.len()) {
-            return false;
-        }
+    #[cfg(test)]
+    pub(super) fn encrypt(&mut self, hdr: u8, packet: &mut [u8]) -> bool {
+        self.protect(
+            #[cfg(feature = "hardware-aes")]
+            None,
+            hdr,
+            Packet::Seal(packet),
+        )
+        .is_ok()
+    }
 
-        // Separate input and output preserve the radio's packet when CCM
-        // clears the unauthenticated plaintext on a MIC failure.
-        let Ok(buffer) = InOutBuf::new(payload, output) else {
-            return false;
-        };
-        if self
-            .cipher
-            .decrypt_inout_detached(&self.rx.nonce(), &aad(hdr), buffer, mic.into())
-            .is_err()
-        {
-            return false;
-        }
-        self.rx.step();
-        true
+    #[cfg(test)]
+    pub(super) fn decrypt(&mut self, hdr: u8, packet: &[u8], output: &mut [u8]) -> bool {
+        self.protect(
+            #[cfg(feature = "hardware-aes")]
+            None,
+            hdr,
+            Packet::Open(packet, output),
+        )
+        .is_ok()
     }
 }
 

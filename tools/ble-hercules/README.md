@@ -11,6 +11,12 @@ directory containing its LLVM tools. From the repository root, run
 `./tools/ble-hercules/build.sh`. The app-only image is
 `tools/ble-hercules/target/firmware/ble-hercules.fwsc`.
 
+For the hardware AES test, run
+`./tools/ble-hercules/build.sh --features proactive-pairing,hardware-aes`.
+Check that encryption is active and the `AES HW` count rises with MIDI
+traffic. Power-cycle only the Hercules and repeat after reconnecting.
+`AES FAULT / SW` indicates a hardware failure even if MIDI resumes.
+
 The firmware build selects the single-block software backend for `aes`
 with `cpubits="16"`. This controls how many blocks the software backend
 processes together. On pi32v2 it avoids a second implementation for

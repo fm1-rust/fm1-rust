@@ -17,6 +17,56 @@
 )]
 
 mod adapter;
+
+#[cfg(feature = "bluetooth-aes")]
+pub use wl82_hal::aes;
+
+/// CPU-local packet engine. A failed operation reserves the engine until reset.
+#[cfg(feature = "bluetooth-aes")]
+#[derive(Debug)]
+pub struct PacketAes {
+    engine: aes::Aes128,
+    packets: u32,
+    fault: Option<aes::Error>,
+}
+
+#[cfg(feature = "bluetooth-aes")]
+impl PacketAes {
+    /// Take exclusive ownership of a hardware or simulated engine.
+    #[must_use]
+    pub fn new(engine: aes::Aes128) -> Self {
+        Self {
+            engine,
+            packets: 0,
+            fault: None,
+        }
+    }
+
+    /// Completed operations (wrapping) and the first hardware error.
+    #[must_use]
+    pub fn status(&self) -> (u32, Option<aes::Error>) {
+        (self.packets, self.fault)
+    }
+
+    /// Borrow the key for one operation. Return None on subsequent calls
+    /// after a fault, so the caller can select software before starting CCM.
+    pub fn try_packet<T>(
+        &mut self,
+        key: &[u8; 16],
+        op: impl FnOnce(aes::Prepared<'_>) -> Result<T, aes::Error>,
+    ) -> Option<Result<T, aes::Error>> {
+        if self.fault.is_some() {
+            return None;
+        }
+        let result = self.engine.prepare(key).and_then(op);
+        match &result {
+            Ok(_) => self.packets = self.packets.wrapping_add(1),
+            Err(error) => self.fault = Some(*error),
+        }
+        Some(result)
+    }
+}
+
 mod advertising;
 mod agc;
 mod baseband;

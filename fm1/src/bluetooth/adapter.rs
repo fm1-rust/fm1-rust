@@ -37,6 +37,8 @@ pub struct Radio {
     pub(super) trace: crate::radio::Trace,
     pub(super) link: super::registers::Link,
     pub(super) rng: wl82_pac::Rng,
+    #[cfg(all(fm1, feature = "bluetooth-aes"))]
+    aes: super::PacketAes,
 }
 
 impl fmt::Debug for Radio {
@@ -69,6 +71,19 @@ fn advertising_rejects_an_oversized_scan_response() {
 }
 
 impl Radio {
+    /// Borrow the CPU0 AES engine for packet protection within this callback.
+    #[cfg(feature = "bluetooth-aes")]
+    pub fn packet_aes(&mut self) -> Option<&mut super::PacketAes> {
+        #[cfg(fm1)]
+        {
+            Some(&mut self.aes)
+        }
+        #[cfg(not(fm1))]
+        {
+            None
+        }
+    }
+
     /// Whether a link stop failed to confirm that the baseband was idle.
     /// After a failure the driver ignores link changes and reserves the
     /// control block and DMA slots until the board resets.
@@ -322,6 +337,12 @@ pub(super) unsafe fn start<C: Handler>(
         trace: crate::radio::Trace::default(),
         link: super::registers::Link::new(port.baseband),
         rng: port.rng,
+        #[cfg(all(fm1, feature = "bluetooth-aes"))]
+        aes: super::PacketAes::new(super::aes::Aes128::new(
+            port.aes,
+            crate::time::cycles,
+            core::num::NonZeroU32::new(crate::time::Timers::CRYSTAL_HZ / 10_000).expect("100 us"),
+        )),
     });
     let (device, radio) = slot.parts();
     // SAFETY: CPU0 owns the radio and both radio vectors are masked.

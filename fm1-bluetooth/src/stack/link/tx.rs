@@ -54,6 +54,11 @@ impl ControlQueue {
         true
     }
 
+    pub(super) fn peek(&self) -> Option<&[u8]> {
+        let index = usize::from(self.read);
+        (!self.is_empty()).then(|| &self.slots[index][..usize::from(self.lengths[index])])
+    }
+
     pub(super) fn pop(&mut self) -> Option<&[u8]> {
         self.count = self.count.checked_sub(1)?;
         let index = usize::from(self.read);
@@ -169,7 +174,7 @@ impl DataQueue {
         clippy::arithmetic_side_effects,
         reason = "offset advances by at most the bytes remaining in one complete frame"
     )]
-    pub(super) fn fragment(&mut self, out: &mut [u8]) -> Option<(u8, usize)> {
+    pub(super) fn preview(&self, out: &mut [u8]) -> Option<(u8, usize)> {
         if self.is_empty() || out.is_empty() {
             return None;
         }
@@ -180,11 +185,22 @@ impl DataQueue {
         for (i, byte) in out[..count].iter_mut().enumerate() {
             *byte = self.ring[start.wrapping_add(i) % CAPACITY];
         }
-        self.offset += count;
+        Some((llid, count))
+    }
+
+    pub(super) fn commit(&mut self, count: usize) {
+        let (_, total) = self.front();
+        self.offset = self.offset.wrapping_add(count);
         if self.offset == total {
             self.read = self.read.wrapping_add(total);
             self.offset = 0;
         }
+    }
+
+    #[cfg(test)]
+    fn fragment(&mut self, out: &mut [u8]) -> Option<(u8, usize)> {
+        let (llid, count) = self.preview(out)?;
+        self.commit(count);
         Some((llid, count))
     }
 }
