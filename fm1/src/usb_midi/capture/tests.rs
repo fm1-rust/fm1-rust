@@ -116,8 +116,12 @@ fn capture_is_stereo_bounded_and_restarts_with_fresh_samples() {
     rx.select(true);
     let n = usize::from(rx.packet(24_000, &mut data));
     assert!(data[..n].iter().all(|&b| b == 0));
-    assert_eq!(writer.write_q23(&fresh), 256);
+    // The extra capacity must not increase startup latency.
+    assert_eq!(writer.write_q23(&fresh[..191]), 191);
     let n = usize::from(rx.packet(48_000, &mut data));
+    assert!(data[..n].iter().all(|&b| b == 0));
+    assert_eq!(writer.write_q23(&fresh[191..192]), 1);
+    let n = usize::from(rx.packet(72_000, &mut data));
     assert!(
         data[..n]
             .as_chunks::<4>()
@@ -127,6 +131,37 @@ fn capture_is_stereo_bounded_and_restarts_with_fresh_samples() {
     );
     let n = usize::from(rx.packet(2_000_000, &mut data));
     assert!(data[..n].iter().all(|&b| b == 0));
+}
+
+#[test]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "The fixture spans less than 320 ms at 24 MHz."
+)]
+fn stalled_host_discards_rate_correction_along_with_old_audio() {
+    let mut buffer = CaptureBuffer::new();
+    let (mut writer, mut rx) = buffer.split();
+    rx.select(true);
+
+    // Keep the FIFO full long enough to move past the nominal count.
+    let mut data = [0; MAX_BYTES];
+    let block = [[256, -256]; SLOTS as usize];
+    let mut sent = 0u32;
+    for ms in 0u32..256 {
+        assert!(writer.write_q23(&block) > 0);
+        let n = rx.packet(ms * 24_000, &mut data);
+        assert!(matches!(n, 176 | 180));
+        sent += u32::from(n) / 4;
+    }
+    assert!(sent > 256 * 750 / 17);
+
+    // A gap over 20 ms starts a fresh clock. The first two carries
+    // fall on packets 9 and 17, both still silent without new audio.
+    for ms in 0u32..17 {
+        let n = rx.packet((288 + ms) * 24_000, &mut data);
+        assert_eq!(n, if matches!(ms, 8 | 16) { 180 } else { 176 });
+        assert!(data[..usize::from(n)].iter().all(|&b| b == 0));
+    }
 }
 
 #[test]
@@ -144,9 +179,31 @@ fn paced_packets_keep_order_across_clock_drift_and_cursor_wrap() {
     };
     static BUFFER: ConstStaticCell<CaptureBuffer> = ConstStaticCell::new(CaptureBuffer::new());
     let (mut writer, mut rx) = BUFFER.take().split();
+
+    // Clock scale, initial position in a DMA block, first gap in ms,
+    // and number of two-poll gaps spaced two seconds apart.
+    let mut cases = Vec::new();
     for scale in [998_800u64, 1_000_000, 1_001_200] {
+        cases.push((scale, 0u64, 0u32, 0u32));
+    }
+    if !cfg!(miri) {
+        for phase in 0u64..24 {
+            let offset = phase * 128 * 544 * 1_000_000 / 24;
+            cases.push((1_000_000, offset, 2_000, 5));
+            cases.push((1_001_200, offset, 2_000, 1));
+
+            // Start before the rate settles. At phase 6, a first gap
+            // at 120 ms exercises the 470-frame peak at 2134 ms.
+            for (first, gaps) in [(120, 6), (500, 6), (1_000, 6), (2_000, 5)] {
+                cases.push((1_001_200, offset, first, gaps));
+            }
+        }
+    }
+
+    for (scale, offset, first, gaps) in cases {
         rx.select(true);
-        let mut ticks = 0u64;
+        let mut ticks = offset;
+        let mut sizes = Vec::new();
         let mut produced = 0u32;
         let mut received = 0u32;
         let mut packet = [0; MAX_BYTES];
@@ -160,10 +217,25 @@ fn paced_packets_keep_order_across_clock_drift_and_cursor_wrap() {
                     produced += 1;
                     [v, -v]
                 });
-                assert_eq!(writer.write_q23(&block), 128);
+                assert_eq!(
+                    writer.write_q23(&block),
+                    128,
+                    "scale={scale} offset={offset} first={first} gaps={gaps} ms={ms}"
+                );
             }
+
+            // The DAC keeps running while the host misses two IN polls.
+            // Skip only the consumer and preserve the elapsed USB time.
+            if let Some(elapsed) = ms.checked_sub(first)
+                && elapsed / 2_000 < gaps
+                && elapsed % 2_000 < 2
+            {
+                continue;
+            }
+
             let n = usize::from(rx.packet(ms * 24_000, &mut packet));
-            assert!(matches!(n, 172 | 176 | 180 | 184));
+            assert!(matches!(n, 176 | 180));
+            sizes.push(n / 4);
             for &[a, b, c, d] in packet[..n].as_chunks::<4>().0 {
                 let l = i32::from(i16::from_le_bytes([a, b]));
                 let r = i32::from(i16::from_le_bytes([c, d]));
@@ -175,6 +247,27 @@ fn paced_packets_keep_order_across_clock_drift_and_cursor_wrap() {
                 received += 1;
             }
         }
+        assert_eq!(u32::try_from(sizes.len()), Ok(duration_ms - 2 * gaps));
         assert!(received > min_received && produced - received < SLOTS);
+
+        // At nominal speed each 17 ms spans exactly 750 stereo frames,
+        // even as 128-frame blocks move through the packet cadence.
+        if scale == 1_000_000 && gaps == 0 {
+            for period in sizes.windows(17) {
+                assert_eq!(period.iter().sum::<usize>(), 750);
+            }
+        }
+
+        // USB Audio Data Formats 1.0, section 2.2.1. Check every prefix
+        // against its own sliding window's mean, including startup.
+        // Multiply by 256 to test the 1.5-frame limit exactly.
+        for window in sizes.windows(256) {
+            let total = window.iter().sum::<usize>();
+            let mut sent = 0usize;
+            for (i, &frames) in window.iter().enumerate() {
+                sent += frames;
+                assert!((sent * 256).abs_diff((i + 1) * total) <= 384);
+            }
+        }
     }
 }

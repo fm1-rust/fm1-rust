@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Stereo recording over an Embassy USB device, using the FM-1 audio clock.
 //!
-//! Embassy USB 0.7's UAC1 source sizes packets in bytes. For 44,100 Hz
-//! stereo PCM16 it reserves ceil(44,100 x 4 / 1000) + 4 = 181 bytes.
-//! The FM-1 corrects clock drift in whole stereo frames. A 45-frame
-//! interval plus one correction frame needs 46 x 4 = 184 bytes. Use
-//! Embassy's interface builder to request that exact endpoint size.
+//! Reserve the same 184-byte EP4 buffer as the synchronous driver.
+//! The packet clock selects 44 or 45 stereo PCM16 frames per transfer
+//! (176 or 180 bytes), even while correcting for clock drift.
 
 #![forbid(unsafe_code)]
 
@@ -159,7 +157,7 @@ mod tests {
     use static_cell::ConstStaticCell;
 
     #[test]
-    fn composite_capture_follows_midi_and_reserves_a_full_correction_frame() {
+    fn composite_capture_follows_midi_and_reserves_ep4() {
         static FIFO: ConstStaticCell<CaptureBuffer> = ConstStaticCell::new(CaptureBuffer::new());
         let mut controller = Controller::test_driver();
         let mut config = [0; 256];
@@ -306,14 +304,14 @@ mod tests {
             pump();
             assert_eq!(host.packet.borrow().as_slice(), &[0; 176]);
 
-            // Keep the FIFO full. Phase first carries on packet 9, so the
-            // high watermark takes that packet from 45 to 46 frames.
+            // Keep the FIFO full across the first carry. FIFO pressure
+            // must never turn the ninth packet into a 46-frame transfer.
             for packet in 2..=9 {
                 assert!(writer.write_q23(&frames) > 0);
                 host.packet.borrow_mut().clear();
                 pump();
                 let data = host.packet.borrow();
-                assert_eq!(data.len(), if packet == 9 { 184 } else { 180 });
+                assert_eq!(data.len(), if packet == 9 { 180 } else { 176 });
                 assert_eq!(data[..4], [0x34, 0x12, 0xff, 0xff]);
             }
             host.enabled.set(false);

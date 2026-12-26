@@ -7,12 +7,15 @@ use super::{
 };
 use core::sync::atomic::{AtomicU32, Ordering};
 
-const SLOTS: u32 = 384;
+// At +1200 ppm, two missed polls every two seconds left up to 342
+// frames queued before a 128-frame write while the clock settled.
+// Allow 352 queued frames plus one whole block. Keep PRIME unchanged.
+const SLOTS: u32 = 480;
 const ACTIVE: u32 = 1 << 16;
 const CURSOR: u32 = 0xffff;
 const PRIME: u32 = 192;
-const MAX_FRAMES: usize = 46;
-pub(super) const MAX_BYTES: usize = MAX_FRAMES * 4;
+// Keep the EP4 reservation and copy length independent of packet timing.
+pub(super) const MAX_BYTES: usize = 184;
 
 /// CPU-owned stereo FIFO shared by the renderer and the USB service task.
 /// USB DMA has a separate permanent packet buffer.
@@ -54,7 +57,7 @@ impl CaptureBuffer {
                 buffer: self,
                 selected: false,
                 primed: false,
-                phase: 0,
+                clock: PacketClock::default(),
                 last: None,
             },
         )
@@ -80,8 +83,8 @@ impl CaptureBuffer {
     }
 }
 
-// Cursors make two laps of the storage, distinguishing a full FIFO from an
-// empty one while using exactly three 128-frame render blocks of SRAM.
+// Two cursor laps distinguish a full FIFO from an empty one without
+// giving up a storage slot.
 fn advance(cursor: u32) -> u32 {
     let next = cursor.wrapping_add(1);
     if next == 2 * SLOTS { 0 } else { next }
@@ -145,12 +148,67 @@ impl Writer<'_> {
     }
 }
 
+/// Keep fractional time across IN packets, including priming silence.
+/// The USB consumer steers the rate using the mean FIFO fill.
+#[derive(Debug, Default)]
+struct PacketClock {
+    level: i32,
+    trim: i32,
+    phase: i32,
+}
+
+impl PacketClock {
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Level stays in -6144..=9216 and phase stays below 21504."
+    )]
+    fn frames(&mut self, fill: u32) -> u8 {
+        // 24,000 TIMER4 ticks per nominal USB ms / 544 ticks per stereo
+        // frame = 44 + 2/17. Store phase and rate trim in units of
+        // 1/(17 x 1024) frame so we can steer the rate before rounding.
+        const UNIT: i32 = 1024;
+        const FILTER: i32 = 32;
+
+        // Smooth the 128-frame bursts over about 32 packets (11 blocks).
+        // Replace 1/32 of the mean excess over PRIME each time. Store
+        // 32 times that mean. At the FIFO limits the scaled excess
+        // ranges from 32 x -192 to 32 x (480 - 192) = 9216.
+        let excess = fill.cast_signed() - PRIME.cast_signed();
+        self.level += excess - self.level / FILTER;
+
+        // Allow a mean fill of PRIME through PRIME + 44 before reading.
+        // At +1200 ppm with 1998 polls per 2000 ms, the required trim
+        // in seventeenths per packet is 750 x (1.0012 / 0.999 - 1),
+        // about 1.65. Allow two on the high side. Missed polls only
+        // add to the backlog, so keep the lower limit at minus one.
+        let error = self.level - self.level.clamp(0, 44 * FILTER);
+        let target = error.clamp(-UNIT, 2 * UNIT);
+
+        // USB Audio Data Formats 1.0, section 2.2.1. Change the step by
+        // at most one unit per packet. For N = 256 packets split at k,
+        // the two mean steps differ by at most N/2 units (the distance
+        // between their midpoints). Multiply by k(N-k)/N to bound the
+        // prefix error by N^2/(8 x 17 x UNIT) = 8/17 frame. Rounding
+        // cumulative positions adds less than one frame, still below 1.5.
+        self.trim = target.clamp(self.trim - 1, self.trim + 1);
+
+        // The fractional step is 1/17 to 4/17, so it carries at most once.
+        self.phase += 2 * UNIT + self.trim;
+        if self.phase >= 17 * UNIT {
+            self.phase -= 17 * UNIT;
+            45
+        } else {
+            44
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Stream<'a> {
     buffer: &'a CaptureBuffer,
     pub(super) selected: bool,
     primed: bool,
-    phase: u8,
+    clock: PacketClock,
     last: Option<u32>,
 }
 
@@ -163,7 +221,7 @@ impl Stream<'_> {
     pub(super) fn restart(&mut self, running: bool) {
         self.buffer.start(running);
         self.primed = false;
-        self.phase = 0;
+        self.clock = PacketClock::default();
         self.last = None;
     }
 
@@ -202,24 +260,9 @@ impl Stream<'_> {
         let head = buf.head.load(Ordering::Acquire);
         let mut tail = buf.tail.load(Ordering::Relaxed);
         let fill = available(head, tail);
-        // 24 MHz / 544 gives 44 + 2/17 stereo frames per nominal USB ms.
-        // The watermarks correct drift between the host and device crystals
-        // without reacting to the normal 128-frame DAC block arrivals.
-        self.phase = self.phase.wrapping_add(2);
-        let mut n = 44u8;
-        if self.phase >= 17 {
-            self.phase = self.phase.wrapping_sub(17);
-            n = 45;
-        }
         self.primed |= fill >= PRIME;
-        if self.primed {
-            if fill < 96 {
-                n = n.saturating_sub(1);
-            }
-            if fill > SLOTS - 128 {
-                n = n.saturating_add(1);
-            }
-        }
+        // Keep time during priming without treating startup as clock drift.
+        let n = self.clock.frames(if self.primed { fill } else { PRIME });
         let bytes = n.saturating_mul(4);
         let packet = &mut out[..usize::from(bytes)];
         if self.primed && fill >= u32::from(n) {

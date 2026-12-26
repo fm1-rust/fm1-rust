@@ -275,10 +275,12 @@ device normally and give the `CaptureWriter` to the renderer. Its
 USB. The host receives signed little-endian 16-bit PCM at nominal 44.1 kHz.
 
 USB0 uses EP4 IN for one isochronous packet per millisecond. Service USB0
-interrupts promptly or poll faster than 1 kHz. The 384-frame CPU FIFO absorbs
-DAC blocks. Packet sizes follow the FM-1 clock and adjust with FIFO occupancy
-for drift between the FM-1 and host. Opening, closing or resuming the stream
-discards stale audio. Hardware DMA reads a separate permanent TX buffer.
+interrupts promptly or poll faster than 1 kHz. The 480-frame CPU FIFO
+starts capture at 192 frames and leaves room for 128-frame DAC blocks
+during brief gaps in polling. Mean fill steers a fractional clock so that
+each packet carries 44 or 45 stereo frames (176 or 180 bytes). EP4 still
+reserves 184 bytes. Opening, closing, or resuming the stream discards stale
+audio and resets the clock. DMA reads a separate permanent TX buffer.
 The constructor documents the extra EP4 and copy-engine requirements.
 
 On the tested black board revision, the `usb-audio` example plays a 441 Hz
@@ -322,9 +324,9 @@ new poll while waiting. Keep it out of interrupt-priority tasks.
 Embassy handles enumeration, class requests, and the MIDI, CDC-ACM, and
 mass storage protocols. These three classes compete for EP1's single bulk
 pair. CDC also uses EP2 IN. The `usb-audio-capture` feature adds a UAC1
-source on EP4 IN that can run alongside MIDI. Its 184-byte packet holds
-46 whole stereo frames to accommodate clock drift. The synchronous MIDI
-API and firmware updater continue to use the existing driver.
+source on EP4 IN that can run alongside MIDI. Both drivers reserve 184 bytes
+and send 176 or 180 bytes per audio packet. The synchronous MIDI API and
+firmware updater continue to use the existing driver.
 
 ### USB drive host
 
