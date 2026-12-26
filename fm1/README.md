@@ -272,10 +272,11 @@ USB MIDI bulk endpoints. On qualified hardware, pass static `CaptureBuffer`
 storage to `UsbPort::into_midi_with_audio_capture`. Use the returned MIDI
 device normally and give the `CaptureWriter` to the renderer. Its
 `write_q23` method accepts interleaved left/right frames and never waits for
-USB. The host receives signed little-endian 16-bit PCM at nominal 44.1 kHz.
+USB. Check the returned frame count to detect a short write. The host
+receives signed little-endian 16-bit PCM at nominal 44.1 kHz.
 
 USB0 uses EP4 IN for one isochronous packet per millisecond. Service USB0
-interrupts promptly or poll faster than 1 kHz. The 480-frame CPU FIFO
+interrupts promptly or poll faster than 1 kHz. The 512-frame CPU FIFO
 starts capture at 192 frames and leaves room for 128-frame DAC blocks
 during brief gaps in polling. Mean fill steers a fractional clock so that
 each packet carries 44 or 45 stereo frames (176 or 180 bytes). EP4 still

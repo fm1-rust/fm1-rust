@@ -96,7 +96,7 @@ fn host_sees_capture_and_the_original_midi_jacks() {
 fn capture_is_stereo_bounded_and_restarts_with_fresh_samples() {
     static BUFFER: ConstStaticCell<CaptureBuffer> = ConstStaticCell::new(CaptureBuffer::new());
     let (mut writer, mut rx) = BUFFER.take().split();
-    let old = [[i32::MIN, i32::MAX]; 512];
+    let old = [[i32::MIN, i32::MAX]; SLOTS as usize + 1];
     let fresh = [[0x123456, -256]; 256];
     let mut data = [0x55; MAX_BYTES];
     assert_eq!(writer.write_q23(&old), 0);
@@ -180,36 +180,48 @@ fn paced_packets_keep_order_across_clock_drift_and_cursor_wrap() {
     static BUFFER: ConstStaticCell<CaptureBuffer> = ConstStaticCell::new(CaptureBuffer::new());
     let (mut writer, mut rx) = BUFFER.take().split();
 
-    // Clock scale, initial position in a DMA block, first gap in ms,
-    // and number of two-poll gaps spaced two seconds apart.
+    // Clock scale, DMA phase (one step is 1/24 of a block), first gap in ms,
+    // number of two-poll gaps two seconds apart, and one optional late poll.
     let mut cases = Vec::new();
     for scale in [998_800u64, 1_000_000, 1_001_200] {
-        cases.push((scale, 0u64, 0u32, 0u32));
+        cases.push((scale, 0u64, 0u32, 0u32, None));
     }
     if !cfg!(miri) {
-        for phase in 0u64..24 {
-            let offset = phase * 128 * 544 * 1_000_000 / 24;
-            cases.push((1_000_000, offset, 2_000, 5));
-            cases.push((1_001_200, offset, 2_000, 1));
+        for phase in 0..24 {
+            cases.push((1_000_000, phase, 2_000, 5, None));
+            cases.push((1_001_200, phase, 2_000, 1, None));
 
             // Start before the rate settles. At phase 6, a first gap
             // at 120 ms exercises the 470-frame peak at 2134 ms.
             for (first, gaps) in [(120, 6), (500, 6), (1_000, 6), (2_000, 5)] {
-                cases.push((1_001_200, offset, first, gaps));
+                cases.push((1_001_200, phase, first, gaps, None));
             }
         }
+
+        // The second gap skips polls 2120 and 2121. Delaying one later
+        // poll lets the renderer enqueue a block before USB reads it.
+        // With 354 or 358 frames queued, 480 slots lose 2 or 6 frames.
+        cases.push((1_001_200, 23, 120, 6, Some(2_123)));
+        cases.push((1_001_200, 6, 120, 6, Some(2_151)));
     }
 
-    for (scale, offset, first, gaps) in cases {
+    for (scale, phase, first, gaps, late) in cases {
         rx.select(true);
-        let mut ticks = offset;
+        let mut ticks = phase * 128 * 544 * 1_000_000 / 24;
+        let mut last_delay = 0u32;
         let mut sizes = Vec::new();
         let mut produced = 0u32;
         let mut received = 0u32;
         let mut packet = [0; MAX_BYTES];
         let sample = |i: u32| i32::try_from(i % 30_000 + 1).expect("bounded ramp");
         for ms in 0u32..duration_ms {
-            ticks += 24_000 * scale;
+            // At 24 MHz, a 400 us delay adds 400 x 24 ticks to this
+            // interval. Subtract it from the next to keep USB on schedule.
+            let delay = if late == Some(ms) { 400 * 24 } else { 0 };
+            ticks += u64::from(24_000 + delay - last_delay) * scale;
+            last_delay = delay;
+
+            // Even 1.4 ms is shorter than one 128 x 544 tick DMA block.
             if ticks >= 128 * 544 * 1_000_000 {
                 ticks -= 128 * 544 * 1_000_000;
                 let block: [[i32; 2]; 128] = core::array::from_fn(|_| {
@@ -220,7 +232,7 @@ fn paced_packets_keep_order_across_clock_drift_and_cursor_wrap() {
                 assert_eq!(
                     writer.write_q23(&block),
                     128,
-                    "scale={scale} offset={offset} first={first} gaps={gaps} ms={ms}"
+                    "scale={scale} phase={phase} first={first} gaps={gaps} late={late:?} ms={ms}"
                 );
             }
 
@@ -233,7 +245,7 @@ fn paced_packets_keep_order_across_clock_drift_and_cursor_wrap() {
                 continue;
             }
 
-            let n = usize::from(rx.packet(ms * 24_000, &mut packet));
+            let n = usize::from(rx.packet(ms * 24_000 + delay, &mut packet));
             assert!(matches!(n, 176 | 180));
             sizes.push(n / 4);
             for &[a, b, c, d] in packet[..n].as_chunks::<4>().0 {

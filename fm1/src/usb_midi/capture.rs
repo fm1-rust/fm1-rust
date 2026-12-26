@@ -7,10 +7,10 @@ use super::{
 };
 use core::sync::atomic::{AtomicU32, Ordering};
 
-// At +1200 ppm, two missed polls every two seconds left up to 342
-// frames queued before a 128-frame write while the clock settled.
-// Allow 352 queued frames plus one whole block. Keep PRIME unchanged.
-const SLOTS: u32 = 480;
+// At +1200 ppm with two missed polls every two seconds, a single
+// 400 us delay can leave 358 frames queued before a 128-frame write.
+// Four blocks hold the observed 486-frame peak without raising PRIME.
+const SLOTS: u32 = 512;
 const ACTIVE: u32 = 1 << 16;
 const CURSOR: u32 = 0xffff;
 const PRIME: u32 = 192;
@@ -160,7 +160,7 @@ struct PacketClock {
 impl PacketClock {
     #[allow(
         clippy::arithmetic_side_effects,
-        reason = "Level stays in -6144..=9216 and phase stays below 21504."
+        reason = "Level stays in -6144..=10240 and phase stays below 21504."
     )]
     fn frames(&mut self, fill: u32) -> u8 {
         // 24,000 TIMER4 ticks per nominal USB ms / 544 ticks per stereo
@@ -172,7 +172,7 @@ impl PacketClock {
         // Smooth the 128-frame bursts over about 32 packets (11 blocks).
         // Replace 1/32 of the mean excess over PRIME each time. Store
         // 32 times that mean. At the FIFO limits the scaled excess
-        // ranges from 32 x -192 to 32 x (480 - 192) = 9216.
+        // ranges from 32 x -192 to 32 x (512 - 192) = 10240.
         let excess = fill.cast_signed() - PRIME.cast_signed();
         self.level += excess - self.level / FILTER;
 
