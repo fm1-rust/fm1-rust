@@ -12,6 +12,10 @@ use registers::*;
 
 #[derive(Default)]
 pub(crate) struct Chip {
+    #[cfg(feature = "bluetooth")]
+    radio_trace: Option<RadioTrace>,
+    #[cfg(feature = "bluetooth")]
+    radio_ready: bool,
     regs: BTreeMap<usize, u32>,
     timer2_writes: Vec<(usize, u32)>,
     ticks: u32,
@@ -102,6 +106,13 @@ pub(crate) fn complete_usb_on_timer_read(value: u8) {
 
 pub(crate) fn read(addr: usize) -> u32 {
     CHIP.with_borrow_mut(|chip| match addr {
+        #[cfg(feature = "bluetooth")]
+        0x11978 if chip.radio_ready => {
+            // A detector transition at the first group's upper endpoint
+            // and a ready filter let startup exercise its success path.
+            let bank = (chip.regs[&0x11938] >> 19) & 0x7f;
+            0x20 | (u32::from(bank != 15) << 18)
+        }
         addr if addr == PA + IN => {
             // The PLAY switch can only pull PA6 low when its LED drive is blank.
             let raw = chip.regs.get(&addr).copied().unwrap_or(0);
@@ -157,8 +168,63 @@ pub(crate) fn read(addr: usize) -> u32 {
 pub(crate) fn with_chip<R>(f: impl FnOnce(&mut Chip) -> R) -> R {
     CHIP.with_borrow_mut(f)
 }
+
+#[cfg(feature = "bluetooth")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RadioEvent {
+    Write(usize, u32),
+    WaitCycles(u32),
+}
+
+#[cfg(feature = "bluetooth")]
+struct RadioTrace {
+    events: Vec<RadioEvent>,
+    check_pll: fn(u32),
+}
+
+#[cfg(feature = "bluetooth")]
+pub(crate) fn record_radio_start(
+    ready: bool,
+    check_pll: fn(u32),
+    start: impl FnOnce(),
+) -> Vec<RadioEvent> {
+    with_chip(|chip| {
+        *chip = Chip::default();
+        // Seed unrelated clock and path fields left by the bootloader.
+        chip.regs.insert(0x10010, 0x5aa5_ffff);
+        chip.regs.insert(0x14000, 0xa51f_0300);
+        chip.radio_ready = ready;
+        chip.radio_trace = Some(RadioTrace {
+            events: Vec::new(),
+            check_pll,
+        });
+    });
+    start();
+    with_chip(|chip| {
+        chip.radio_ready = false;
+        chip.radio_trace.take().expect("radio trace").events
+    })
+}
+
+#[cfg(feature = "bluetooth")]
+pub(crate) fn record_wait(span: u32) {
+    with_chip(|chip| {
+        if let Some(trace) = &mut chip.radio_trace {
+            trace.events.push(RadioEvent::WaitCycles(span));
+        }
+    });
+}
+
 pub(crate) fn write(addr: usize, mut value: u32) {
     CHIP.with_borrow_mut(|chip| {
+        #[cfg(feature = "bluetooth")]
+        if let Some(trace) = &mut chip.radio_trace {
+            if addr == 0x2fc88 {
+                // The radio can consume the PLL table as soon as we publish it.
+                (trace.check_pll)(value);
+            }
+            trace.events.push(RadioEvent::Write(addr, value));
+        }
         #[cfg(feature = "usb-embassy")]
         if addr == usb::CON1
             && let Some(sie) = &mut chip.usb_device

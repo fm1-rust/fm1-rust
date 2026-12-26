@@ -5,9 +5,9 @@ operation, identify who owns the resource, what state the board must be
 in, and when reuse is safe. Show where the BSP enforces each condition.
 
 - Claim each peripheral once. Move its non-`Copy` handle into its owner.
-  Consume it to change modes or split resources. Starting the radio
-  consumes `board.bluetooth`. A second start with that port must fail
-  to compile.
+  Consume it to change modes or split resources. Selecting Bluetooth
+  consumes `board.radio`. A second selection or a second start with
+  the same port must fail to compile.
 - Keep CPU-local resources on their owning core. Serialize updates to
   shared registers across tasks and interrupts, even for distinct pins.
   Restore the prior interrupt state across nested calls. End conflicting

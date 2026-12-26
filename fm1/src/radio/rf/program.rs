@@ -278,8 +278,8 @@ mod tests {
         // The host fixture completes BBP writes but has no filter-ready
         // signal. Finish all sections even after the filter times out.
         let mut rf = Rf::new();
-        rf.run(&TRIMS);
-        assert!(rf.ran());
+        rf.run(&TRIMS, &mut Trace::default());
+        assert!(rf.stats.ran);
         assert!(!rf.successful());
         assert_eq!(rf.stats.bbp_timeouts, 0);
         assert!(rf.calibration.bank121().is_some());

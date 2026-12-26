@@ -34,6 +34,8 @@ mod gpio;
 pub mod identity;
 pub mod panel;
 pub mod power;
+#[cfg(feature = "bluetooth")]
+pub mod radio;
 mod registers;
 pub mod stack;
 #[cfg(feature = "flash-storage")]
@@ -78,9 +80,9 @@ pub struct Board {
     /// ALNK0 stereo output. Acquiring the board leaves the codec idle.
     #[cfg(feature = "audio")]
     pub audio: audio::AudioPort,
-    /// Idle WL82 baseband and random source, reserved until reset.
+    /// Idle WL82 radio. Select its client once per boot on CPU0.
     #[cfg(feature = "bluetooth")]
-    pub bluetooth: bluetooth::BluetoothPort,
+    pub radio: radio::RadioPort,
     /// Shared 74HC595 column selector, PLAY LED and button.
     pub panel: panel::Play,
     /// Independent countdown in 24 MHz crystal cycles. Only converting
@@ -195,13 +197,14 @@ impl Board {
                 peripherals.alnk0,
             ),
             #[cfg(feature = "bluetooth")]
-            bluetooth: bluetooth::BluetoothPort {
-                core: Token::new(),
+            radio: radio::RadioPort {
                 supply_setup,
+                startup: radio::Startup::new(
+                    #[cfg(fm1)]
+                    peripherals.clock,
+                ),
                 #[cfg(fm1)]
                 baseband: peripherals.baseband,
-                #[cfg(fm1)]
-                clock: bluetooth::RfClock::new(peripherals.clock),
                 #[cfg(fm1)]
                 rng: peripherals.rng,
             },

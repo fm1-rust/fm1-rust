@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pending scaling measurements.
 - Add `fft-smoke` to check in-place results and DMA guards on the FM-1.
 
+### Changed
+
+- **Breaking** With the `bluetooth` feature, replace `board.bluetooth`
+  with `board.radio.bluetooth()`. Selecting Bluetooth consumes the WL82
+  radio port. Calibration still runs when starting the Bluetooth driver.
+
 ## 0.3.3 (2026-12-25)
 
 ### Added

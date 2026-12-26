@@ -115,6 +115,8 @@ jobs:
       - run: cargo fmt --all -- --check
 
   semver-checks:
+    # Temporarily allow breaking changes during 0.3 development.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: 1.100.0

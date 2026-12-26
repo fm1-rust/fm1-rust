@@ -34,8 +34,7 @@ pub struct Radio {
     pub(super) state: DriverState,
     pub(super) timing: Timing,
     pub(super) stats: Stats,
-    pub(super) rf: super::rf::Rf,
-    pub(super) clock: crate::bluetooth::RfClock,
+    pub(super) trace: crate::radio::Trace,
     pub(super) link: super::registers::Link,
     pub(super) rng: wl82_pac::Rng,
 }
@@ -286,28 +285,21 @@ pub(super) unsafe fn dispatch(rx: bool) {
     }
 }
 
-#[cfg(fm1)]
-fn cpu1_active() -> bool {
-    crate::cpu1_hold::LIVE_REPLY.load(core::sync::atomic::Ordering::Relaxed) != 0
-}
-
 /// # Safety
 /// The port must be the sole CPU0 token issued by Board after timer setup.
 #[cfg(fm1)]
 pub(super) unsafe fn start<C: Handler>(
-    port: crate::bluetooth::BluetoothPort,
+    port: crate::radio::RadioPort,
     storage: &'static Storage<C>,
     init: impl FnOnce(&mut C, &mut Radio, [u8; 6]),
 ) -> Result<Foreground<C>, StartError> {
     use super::registers::irqs_assigned;
-    use super::rf::TRIMS;
 
     let addr = &mut [0; 6];
     // The foreground owns startup on CPU0. Check ownership and
     // mask the two newly attached vectors before restoring other interrupts.
     with_interrupts_masked(|| {
-        let c1_con = crate::registers::read(0x01ee_e004);
-        if cpu1_active() || c1_con & 0xa == 8 {
+        if crate::radio::cpu1_active() {
             return Err(StartError::Cpu1Active);
         }
         if irqs_assigned() {
@@ -323,19 +315,17 @@ pub(super) unsafe fn start<C: Handler>(
     // this slot until startup publishes ACTIVE below.
     let mut slot = storage.0.borrow_mut();
     slot.radio = Installation::Active(Radio {
-        _core: port.core,
+        _core: Token::new(),
         state: DriverState::new(),
         timing: Timing::default(),
         stats: Stats::default(),
-        rf: super::rf::Rf::new(),
-        clock: port.clock,
+        trace: crate::radio::Trace::default(),
         link: super::registers::Link::new(port.baseband),
         rng: port.rng,
     });
     let (device, radio) = slot.parts();
     // SAFETY: CPU0 owns the radio and both radio vectors are masked.
-    unsafe { baseband::start(radio, &TRIMS) };
-    if !radio.rf.successful() {
+    if !unsafe { baseband::start(radio, port.startup) } {
         slot.radio = Installation::Empty;
         return Err(StartError::Calibration);
     }

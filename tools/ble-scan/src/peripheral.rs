@@ -308,7 +308,7 @@ fn run(mut board: Board) -> ! {
     let mut controls = board.panel.into_controls();
     let mut keyboard = Keyboard::default();
     let meter = Monitor::default();
-    let controller = match Controller::start(board.bluetooth) {
+    let controller = match Controller::start(board.radio.bluetooth()) {
         Ok(controller) => controller,
         Err(error) => {
             line(&mut lcd, 62, start_error::message(error), Rgb565::RED);

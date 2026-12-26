@@ -23,7 +23,7 @@ Use a regular Rust toolchain for the protocol and BSP tests on the host.
 ```sh
 cargo test --locked -p fm1-bluetooth --all-features
 cargo test --locked -p fm1-bluetooth --no-default-features
-cargo test --locked -p fm1 --features bluetooth --lib -- bluetooth
+cargo test --locked -p fm1 --features bluetooth
 ```
 
 ## On the FM-1
@@ -85,7 +85,7 @@ code. `PAIR TIMEOUT 0xFF` is the local 30-second pairing timeout.
 The monitor uses [`fm1-bluetooth`][stack] with its default `fm1` feature.
 This enables the [BSP's WL82 radio driver][bsp]. The monitor imports
 `fm1_bluetooth::BluetoothExt` to call
-`board.bluetooth.start_midi_central(pairing)`. The controller name filter
+`board.radio.bluetooth().start_midi_central(pairing)`. The controller name filter
 and retry logic live in [`src/main.rs`](src/main.rs). See the
 [BSP's Bluetooth sources][radio] for radio and assembly credits.
 

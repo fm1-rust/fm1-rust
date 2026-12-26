@@ -214,7 +214,7 @@ fn run(mut board: Board) -> ! {
     } else {
         Pairing::Disabled
     };
-    let mut radio = board.bluetooth.start_midi_central(pairing);
+    let mut radio = board.radio.bluetooth().start_midi_central(pairing);
     if let Err(error) = &radio {
         let message = match error {
             StartError::SupplySetup(fm1::power::Error::Busy) => "P33 BUSY",

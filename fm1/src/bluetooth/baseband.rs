@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0 AND Apache-2.0
 //! WL82 shared memory layout, link setup, and channel programming.
 
-use super::registers::{start_baseband, start_rf};
-use super::rf::{Step, Trims};
+use super::registers::{start_baseband, start_modem};
 use super::{Mode, Radio, dma};
+use crate::radio::{Startup, Step};
 use crate::registers::bus_address;
 use crate::time::cycles;
 use core::mem::offset_of;
@@ -178,14 +178,17 @@ pub(super) static mut BB: Storage = Storage {
 /// CPU0 must own the idle radio after timer setup, with both BLE vectors
 /// masked and no DMA or other user accessing the baseband or PLL storage.
 /// Keep both regions in DMA-accessible SRAM reserved for this radio until reset.
-pub(super) unsafe fn start(radio: &mut Radio, trims: &Trims) {
+pub(super) unsafe fn start(radio: &mut Radio, startup: Startup) -> bool {
     radio.timing.start(cycles());
-    // SAFETY: Startup has masked both vectors. The trims live through RF
-    // initialization, and the linker reserves BB for the entire boot.
+    let calibrated = startup.configure(&mut radio.trace, |rf| {
+        // SAFETY: CPU0 owns the idle radio, both vectors are masked, and
+        // the single-use startup token reserves PLL until reset.
+        unsafe { start_modem(rf) };
+    });
+    radio.trace.step(Step::BasebandInit);
+    // SAFETY: The common program and modem writes finished. CPU0 still
+    // owns the entire aligned BB block and neither IRQ can observe it.
     unsafe {
-        radio.rf.step(Step::RfInit);
-        start_rf(&mut radio.clock, &mut radio.rf, trims);
-        radio.rf.step(Step::BasebandInit);
         #[allow(
             clippy::needless_range_loop,
             reason = "Never borrow the hardware instruction array"
@@ -203,6 +206,7 @@ pub(super) unsafe fn start(radio: &mut Radio, trims: &Trims) {
         start_baseband(radio, bus_address(base), size);
     }
     radio.state.mode = Mode::Off;
+    calibrated
 }
 
 // Preserve the debugger's path numbers and the existing stop budgets.
@@ -235,7 +239,7 @@ pub(super) fn stop(radio: &mut Radio, path: Stop) {
     let max_us = path.budget_us(radio.state.mode, radio.state.in_ble_irq);
     radio.state.stop(|| {
         let tag = u32::from(path as u8) << 16;
-        radio.rf.stop(0x5d00_0000 | tag);
+        radio.trace.stop(0x5d00_0000 | tag);
         // SAFETY: The exclusive CPU0 owner is stopping link zero. Only
         // an idle result permits open() to touch the DMA arena again.
         let result = unsafe { radio.link.stop(max_us) };
@@ -243,7 +247,7 @@ pub(super) fn stop(radio: &mut Radio, path: Stop) {
             Ok(us) => 0x5e00_0000 | us.min(0xffff),
             Err(ref timeout) => 0x5f00_0000 | timeout.elapsed_us.min(0xffff),
         };
-        radio.rf.stop(word | tag);
+        radio.trace.stop(word | tag);
         result.is_ok()
     });
 }
@@ -387,7 +391,7 @@ pub(super) unsafe fn set_window(us: u32) {
 /// On `false`, leave the DMA arena reserved and unused until reset.
 #[must_use]
 pub(super) unsafe fn open(radio: &mut Radio) -> bool {
-    radio.rf.step(Step::LinkStop);
+    radio.trace.step(Step::LinkStop);
     stop(radio, Stop::Open);
     if radio.stop_failed() {
         return false;
@@ -396,7 +400,7 @@ pub(super) unsafe fn open(radio: &mut Radio) -> bool {
     // rebuilding its control block and assigning its two DMA slots. Keep
     // individual volatile accesses and repeated column writes in device order.
     unsafe {
-        radio.rf.step(Step::LinkOpen);
+        radio.trace.step(Step::LinkOpen);
         for column in 0..=16 {
             radio.link.write_column(column, 0);
         }

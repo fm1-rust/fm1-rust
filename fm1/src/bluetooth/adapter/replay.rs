@@ -4,7 +4,7 @@
 
 extern crate std;
 
-use super::super::{Mode, baseband::BB, dma, registers::Link, rf::Rf, state::TxSlot};
+use super::super::{Mode, baseband::BB, dma, registers::Link, state::TxSlot};
 use super::{
     Advertising, Device, DriverState, Handler, Radio, Stats, Timing, Token, advertising,
     initiating, scanning,
@@ -118,8 +118,7 @@ fn run(test: impl FnOnce(&mut Radio, &mut Device<Recorder>)) {
         state: DriverState::new(),
         timing: Timing::default(),
         stats: Stats::default(),
-        rf: Rf::new(),
-        clock: crate::bluetooth::RfClock {},
+        trace: crate::radio::Trace::default(),
         link: Link::new(baseband),
         rng,
     };
