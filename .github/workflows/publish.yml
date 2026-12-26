@@ -14,6 +14,7 @@ on:
       - 'fm1-rticx/v*'
       - 'fm1-usb/v*'
       - 'pi32v2/v*'
+      - '!pi32v2/v0.3.0' # Publish the first version manually before configuring Trusted Publishing.
       - 'rticx-pi32v2-macro/v*'
       - 'rticx-pi32v2/v*'
       - 'wl82-hal/v*'

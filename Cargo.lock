@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "pi32v2"
-version = "0.1.0-pre"
+version = "0.3.0"
 dependencies = [
  "fm1",
  "fm1-graphics",

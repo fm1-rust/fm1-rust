@@ -1,11 +1,22 @@
 # pi32v2
 
+[![crates.io](https://img.shields.io/crates/v/pi32v2?logo=rust)](https://crates.io/crates/pi32v2)
+[![docs.rs](https://docs.rs/pi32v2/badge.svg)](https://docs.rs/pi32v2/)
 [![Build status][ci-badge]][ci]
 [![Project Chat][chat-image]][chat-link]
 
 CPU instructions, register reads, and signal processing for JieLi pi32v2
 cores. This `no_std` crate requires no allocator, board peripherals, or
 interrupt runtime.
+
+```toml
+[dependencies]
+pi32v2 = "0.3.0"
+```
+
+Host builds use portable Rust for integer DSP and `libm` for math. On the
+AC791N, enable the native DSP instructions and COPEX separately as described
+below. The FM-1 benchmark commands run from the [workspace root][workspace].
 
 ## CPU instructions and registers
 
@@ -26,14 +37,31 @@ the AC791N register conventions.
 `pi32v2::dsp::wrapping_dot_i32` sums signed 32 x 32 products into one
 64-bit accumulator, wrapping modulo 2^64. A lossless audio predictor can
 retain the extra bit of a stereo difference channel and shift only after
-summing every product. With `--cfg pi32v2_dsp` on AC791N, the processor
-reads both words and advances both pointers with each multiply.
+summing every product. With `--cfg pi32v2_dsp` on AC791N, lengths 1 through
+32 use instructions that read both words and advance both pointers with
+each multiply.
 
 Run `./fm1/scripts/build-example.sh dot-bench` for the FM-1 test. Each
 row compares a Rust predictor with the two-memory-operand version (MEM2)
 on the same 128 dependent predictions. The display shows the best of
 eight passes in 24 MHz ticks. Lower is faster. Check for PASS before
 comparing timings. PLAY returns to download mode.
+
+One FM-1 run produced these timings. All six lengths passed.
+
+| Taps | Rust (ticks) | MEM2 (ticks) |
+| ---: | ---: | ---: |
+| 4 | 218 | 310 |
+| 6 | 270 | 396 |
+| 8 | 322 | 481 |
+| 10 | 382 | 566 |
+| 12 | 459 | 652 |
+| 32 | 3965 | 1539 |
+
+The benchmark unrolls the Rust predictor through 12 taps so the compiler
+can keep coefficients in registers. At 32 taps it uses a loop to save
+code space. MEM2 wins against that loop. For other lengths, measure with
+the predictor and compiler settings you plan to use.
 
 ## Two-lane integer DSP
 
@@ -130,6 +158,7 @@ from the instruction's.
 See the [measurements of the instruction][copex] for its other modes and its
 behavior outside these ranges.
 
+[workspace]: https://github.com/fm1-rust/fm1-rust
 [full]: https://github.com/fm1-rust/fm1-rust/blob/main/pi32v2/src/copex/full.rs
 [isa]: https://github.com/jvitkauskas/pi32v2-isa/blob/main/docs/ISA.md
 [cpu1]: https://github.com/jvitkauskas/pi32v2-isa/blob/main/docs/CPU1.md
