@@ -259,7 +259,7 @@ latency with the [timing example][timing].
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/wl82-hal.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
-[pac]: https://docs.rs/wl82-pac/0.3.0/wl82_pac/
+[pac]: https://docs.rs/wl82-pac/0.3.1/wl82_pac/
 [gpio]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/gpio.rs
 [display]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/display.rs
 [trs]: https://github.com/fm1-rust/fm1-rust/blob/main/fm1/src/trs_midi.rs
