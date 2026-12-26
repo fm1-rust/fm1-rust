@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Add the optional `fft` driver for in-place integer real and complex
+  transforms, with a single claim and bounded completion polling. Leave
+  the 10-point complex inverse and 960-point real forward disabled
+  pending scaling measurements.
+- Add `fft-smoke` to check in-place results and DMA guards on the FM-1.
+
 ## 0.3.3 (2026-12-25)
 
 ### Added

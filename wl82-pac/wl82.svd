@@ -867,5 +867,26 @@
         </register>
       </registers>
     </peripheral>
+    <!-- WL82 csfr.h group 4. The FFT and vector engines share these
+         words. Restrict CADR to the writes observed in jl_fft.c. -->
+    <peripheral>
+      <name>FFT</name>
+      <description>Shared FFT and vector engine</description>
+      <baseAddress>0x01ee0400</baseAddress>
+      <registers>
+        <register>
+          <name>CON</name>
+          <description>FFT and vector control and completion status</description>
+          <addressOffset>0x00</addressOffset>
+          <access>read-write</access>
+        </register>
+        <register>
+          <name>CADR</name>
+          <description>Internal SRAM job descriptor address</description>
+          <addressOffset>0x04</addressOffset>
+          <access>write-only</access>
+        </register>
+      </registers>
+    </peripheral>
   </peripherals>
 </device>

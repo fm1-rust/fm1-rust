@@ -4133,6 +4133,105 @@ pub mod dcp {
         }
     }
 }
+impl core::ops::Deref for Fft {
+    type Target = fft::RegisterBlock;
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        const BLOCK: fft::RegisterBlock =
+            unsafe { fft::RegisterBlock::from_ptr(Fft::PTR.cast_mut()) };
+        &BLOCK
+    }
+}
+#[doc = "Shared FFT and vector engine"]
+pub type Fft = crate::Periph<FftSpec>;
+pub struct FftSpec;
+impl crate::PeripheralSpec for FftSpec {
+    type RB = fft::RegisterBlock;
+    const ADDRESS: usize = 0x01ee_0400;
+    const NAME: &'static str = "Fft";
+}
+#[doc = "Shared FFT and vector engine"]
+pub mod fft {
+    #[doc = "Register block"]
+    #[repr(transparent)]
+    #[derive(Debug)]
+    pub struct RegisterBlock {
+        ptr: *mut u8,
+    }
+    impl RegisterBlock {
+        #[doc = r" # Safety"]
+        #[doc = r""]
+        #[doc = r" The caller must own the described registers and ensure that"]
+        #[doc = r" their addresses, alignment and access modes match the SVD"]
+        #[doc = r" for the lifetime of this block and its borrowed views."]
+        #[inline(always)]
+        pub(crate) const unsafe fn from_ptr(ptr: *mut u8) -> Self {
+            Self { ptr }
+        }
+        #[doc = "0x00 - FFT and vector control and completion status"]
+        #[inline(always)]
+        pub const fn con(&self) -> crate::generic::RegRef<'_, Con> {
+            let ptr = self.ptr.wrapping_add(0);
+            crate::generic::RegRef::new(self, unsafe { Con::from_ptr(ptr) })
+        }
+        #[doc = "0x04 - Internal SRAM job descriptor address"]
+        #[inline(always)]
+        pub const fn cadr(&self) -> crate::generic::RegRef<'_, Cadr> {
+            let ptr = self.ptr.wrapping_add(4);
+            crate::generic::RegRef::new(self, unsafe { Cadr::from_ptr(ptr) })
+        }
+    }
+    #[doc = "CON (rw) register accessor: FFT and vector control and completion status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`]. You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`]. You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@con`] module"]
+    #[doc(alias = "CON")]
+    pub type Con = crate::Reg<con::ConSpec>;
+    #[doc = "FFT and vector control and completion status"]
+    pub mod con {
+        #[doc = "Register `CON` reader"]
+        pub type R = crate::R<ConSpec>;
+        #[doc = "Register `CON` writer"]
+        pub type W = crate::W<ConSpec>;
+        impl core::fmt::Debug for R {
+            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                write!(f, "{}", self.bits())
+            }
+        }
+        impl W {}
+        #[doc = "FFT and vector control and completion status\n\nYou can [`read`](crate::Reg::read) this register and get [`con::R`](R). You can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`con::W`](W). You can also [`modify`](crate::Reg::modify) this register. See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct ConSpec;
+        impl crate::RegisterSpec for ConSpec {
+            type Ux = u32;
+        }
+        #[doc = "`read()` method returns [`con::R`](R) reader structure"]
+        impl crate::Readable for ConSpec {}
+        #[doc = "`write(|w| ..)` method takes [`con::W`](W) writer structure"]
+        impl crate::Writable for ConSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+    #[doc = "CADR (w) register accessor: Internal SRAM job descriptor address\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`cadr::W`]. See [API](https://docs.rs/svd2rust/#read--modify--write-api).\n\nFor information about available fields see [`mod@cadr`] module"]
+    #[doc(alias = "CADR")]
+    pub type Cadr = crate::Reg<cadr::CadrSpec>;
+    #[doc = "Internal SRAM job descriptor address"]
+    pub mod cadr {
+        #[doc = "Register `CADR` writer"]
+        pub type W = crate::W<CadrSpec>;
+        impl core::fmt::Debug for crate::generic::Reg<CadrSpec> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "(not readable)")
+            }
+        }
+        impl W {}
+        #[doc = "Internal SRAM job descriptor address\n\nYou can [`write_with_zero`](crate::Reg::write_with_zero) this register using [`cadr::W`](W). See [API](https://docs.rs/svd2rust/#read--modify--write-api)."]
+        pub struct CadrSpec;
+        impl crate::RegisterSpec for CadrSpec {
+            type Ux = u32;
+        }
+        #[doc = "`write(|w| ..)` method takes [`cadr::W`](W) writer structure"]
+        impl crate::Writable for CadrSpec {
+            type Safety = crate::Unsafe;
+        }
+    }
+}
 #[doc = r" All the peripherals."]
 #[allow(non_snake_case)]
 #[non_exhaustive]
@@ -4193,6 +4292,8 @@ pub struct Peripherals {
     pub dma: Dma,
     #[doc = "DCP"]
     pub dcp: Dcp,
+    #[doc = "FFT"]
+    pub fft: Fft,
 }
 impl Peripherals {
     #[doc = r" # Safety"]
@@ -4230,6 +4331,7 @@ impl Peripherals {
             alnk0: unsafe { Alnk0::steal() },
             dma: unsafe { Dma::steal() },
             dcp: unsafe { Dcp::steal() },
+            fft: unsafe { Fft::steal() },
         }
     }
 }

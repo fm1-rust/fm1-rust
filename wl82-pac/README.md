@@ -7,8 +7,9 @@
 
 A partial, community-maintained peripheral access crate for the JieLi WL82
 (AC791N) in the M-VAVE FM-1. It covers the BLE baseband, RNG, timers,
-clocks, pin routing, GPIO, SPI, UART, ALNK0, DMA, and DCP. Firmware builds use
-the checked-in Rust code. The PAC has no external dependencies.
+clocks, pin routing, GPIO, SPI, UART, ALNK0, DMA, DCP, and the FFT engine.
+Firmware builds use the checked-in Rust code. The PAC has no external
+dependencies.
 
 `Peripherals` and `Interrupt` are non-exhaustive so the map can grow.
 Use `..` in patterns such as `let Peripherals { timer4, timer5, .. } = p;`
@@ -201,6 +202,22 @@ ALNK0, all four SPI controllers, all three UARTs, and the DMA copy
 interrupt. Interrupt 48 belongs to the DCP copy path. The SDK lists
 LDMA separately at 51. Its relationship to the DMA priority registers
 has not been established here.
+
+### FFT and vector engine
+
+The [WL82 core register header][fft-map] places group 4 at
+`0x01ee0000 + 4 * 0x100 = 0x01ee0400`. The [SDK driver][fft-driver]
+writes the internal SRAM descriptor address to `CADR`, starts work
+through `CON`, polls bit 7, and writes bit 6 to clear completion.
+The SDK declares both registers read/write. This map exposes only
+the observed store for `CADR`. It omits reset values and the other
+two slots. [FM-1 measurements][fft-measured] show that bit 0 reads
+zero after completion. Both cores and both job types share this block.
+Reserve the engine, descriptor, and buffers together until retirement.
+
+[fft-map]: https://github.com/GizClaw/fw-AC791N_SDK/blob/eb04f1966cf2b7cbb72cbb54db906bcb293b5a4a/include_lib/driver/cpu/wl82/asm/csfr.h#L33-L91
+[fft-driver]: https://github.com/GizClaw/fw-AC791N_SDK/blob/eb04f1966cf2b7cbb72cbb54db906bcb293b5a4a/apps/common/jl_math/jl_fft.c#L674-L698
+[fft-measured]: https://github.com/joakimeriksson/fm1-emu/blob/80943d68cb508865701e057a755be468e51d8837/crates/fm1-soc/src/hwdsp.rs#L1-L12
 
 ## Regeneration
 

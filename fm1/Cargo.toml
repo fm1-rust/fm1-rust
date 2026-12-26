@@ -45,6 +45,8 @@ audio = []
 bluetooth = ["dep:crc", "dep:heapless"]
 cpu1-probe = []
 cpu1-stack-test = ["cpu1-probe", "embedded-graphics", "dep:heapless"]
+fft = []
+fft-probe = ["fft", "dep:heapless"]
 flash-storage = ["dep:crc"]
 firmware-update = ["flash-storage"]
 embedded-graphics = ["dep:embedded-graphics", "dep:mipidsi", "dep:oxstack-gfx"]
@@ -58,6 +60,10 @@ usb-dma-probe = []
 usb-midi-copy = ["dep:crc"]
 usb-dma-stress = ["usb-dma-probe"]
 usb-window-probe = ["usb-dma-probe"]
+
+[[example]]
+name = "fft-smoke"
+required-features = ["fft-probe", "embedded-graphics"]
 
 [[example]]
 name = "firmware-update"

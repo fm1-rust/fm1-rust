@@ -28,6 +28,8 @@ mod cpu1_hold;
 pub use cpu0::Cpu0;
 pub mod display;
 mod dma;
+#[cfg(feature = "fft")]
+pub mod fft;
 mod gpio;
 pub mod identity;
 pub mod panel;
