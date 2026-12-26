@@ -160,7 +160,7 @@ is active. Use the built-in host for peripheral pairing.
 During setup the adapter handles the Security Manager Protocol (SMP)
 on L2CAP channel 6.
 It shares the built-in central's LE Legacy Pairing implementation and
-RustCrypto AES and CCM primitives. It reports a successful LE Connection
+uses WL82 AES with RustCrypto CCM. It reports a successful LE Connection
 Complete only after encryption starts in both directions and key
 distribution finishes. The host can then use ACL normally. Pairing
 failure or timeout ends the connection without an open fallback.
@@ -278,27 +278,26 @@ runs ATT, GATT, and pairing, and decides whether to resume scanning or
 advertising after a disconnect. This interface is private. The HCI
 adapter translates the same link events for a separate host.
 
-The stack uses RustCrypto's [`aes`](https://crates.io/crates/aes) and
-[`ccm`](https://crates.io/crates/ccm) without default features. Each
-encrypted link shares one expanded AES-128 key between the two directions
-and tracks their packet counters separately. The stack still implements
-the BLE nonce, header mask, byte order, and LE Legacy Pairing procedures.
+### WL82 AES
 
-### Optional WL82 packet AES
+The built-in host and HCI controller use the CPU0 radio's AES engine for
+LE Legacy Pairing, identity and session key derivation, and packet
+protection. RustCrypto [`ccm`](https://crates.io/crates/ccm) handles CCM.
+Each link stores a 16-byte session key and independent transmit and receive
+counters. The radio prepares the key once per packet. Dropping the handle
+does not erase the hardware key.
 
-In this checkout, enable `hardware-aes` for the built-in host or the
-WL82 HCI controller. The CPU0 radio owns the engine and lends it for one
-CCM operation at a time. Pairing and key derivation stay in software.
-The session retains the key for hardware setup and the software schedule
-for recovery. Dropping the handle does not erase the hardware key.
+The first accelerator failure closes the link locally and disables AES
+until reset. Neither direction advances the packet counter on failure.
+The controller discards partial output and preserves the saved bond.
+A bad MIC still follows the authentication failure path.
+`BleMidi::aes_status` reports completed hardware operations (including
+key derivations) and the first engine error.
 
-A hardware error invalidates the entire operation, even if RustCrypto
-finished the remaining blocks in software. The radio uses software for
-subsequent packets until reset. TX retries the same queued fragment with
-the same counter. RX discards the plaintext and closes the link locally,
-preserving the saved bond. A bad MIC still follows the authentication
-failure path. The built-in host exposes completed hardware operations
-and the first engine error through `BleMidi::aes_status`.
+Custom radios that support encryption must implement `Radio::with_aes`.
+The default returns `None`. The software `aes` crate is a host unit-test
+dependency only. Outside unit tests, `hci::SimulatedRadio` supports open
+links only.
 
 ## Testing
 

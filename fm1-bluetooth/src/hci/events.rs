@@ -392,7 +392,10 @@ impl Events {
 impl<R: crate::Radio> Host<R> for Events {
     fn event(&mut self, link: &mut Controller, radio: &mut R, event: Event<'_>) {
         #[cfg(feature = "hci-pairing")]
-        if self.admission.event(link, radio, &event).is_err() {
+        if let Err(error) = self.admission.event(link, radio, &event) {
+            if error == super::SetupError::Hardware {
+                return link.bind(radio, self).close_local();
+            }
             link.bind(radio, self).disconnect(0x05); // Authentication failure
             return;
         }

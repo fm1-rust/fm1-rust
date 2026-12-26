@@ -45,6 +45,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Keep software AES out of Bluetooth builds
+        run: |
+          cargo tree --locked -p fm1-bluetooth --all-features --edges normal --prefix none > deps.txt
+          if grep -E "^aes v" deps.txt; then exit 1; fi
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --locked
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features hci --locked
       - run: cargo +stable test -p fm1-bluetooth --no-default-features --features hci-pairing --locked
@@ -79,16 +83,6 @@ jobs:
         --features
         proactive-pairing
       artifact-name: ble-hercules
-      artifact-path: tools/ble-hercules/target/firmware/ble-hercules.fwsc
-
-  hercules-aes:
-    uses: ./.github/workflows/pi32v2-build.yml
-    with:
-      script: tools/ble-hercules/build.sh
-      args: |
-        --features
-        proactive-pairing,hardware-aes
-      artifact-name: ble-hercules-aes
       artifact-path: tools/ble-hercules/target/firmware/ble-hercules.fwsc
 
   # Link the published TrouBLE host with the WL82 observer and app runtime.

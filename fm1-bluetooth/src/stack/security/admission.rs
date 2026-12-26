@@ -69,6 +69,8 @@ pub enum SetupError {
     Local(u8),
     /// An SMP opcode arrived outside the pairing exchange.
     Unexpected(u8),
+    /// The local AES engine could not complete pairing.
+    Hardware,
     /// Link-layer encryption failed.
     Encryption(u8),
     /// The encryption state was inconsistent at handoff.
@@ -277,7 +279,7 @@ impl Admission {
     fn receive(
         &mut self,
         controller: &mut Controller,
-        radio: &impl crate::Radio,
+        radio: &mut impl crate::Radio,
         start: bool,
         payload: &[u8],
     ) -> Result<(), SetupError> {
@@ -316,6 +318,7 @@ impl Admission {
             .advance(command, controller, radio)
             .map_err(SetupError::Local)?
         {
+            Action::HardwareFailure => return Err(SetupError::Hardware),
             Action::Send(packet) => {
                 if !controller.link.send(L2CAP_CID_SMP, &packet) {
                     return Err(SetupError::Queue);
@@ -379,7 +382,7 @@ impl Admission {
     pub(crate) fn event(
         &mut self,
         controller: &mut Controller,
-        radio: &impl crate::Radio,
+        radio: &mut impl crate::Radio,
         event: &Event<'_>,
     ) -> Result<(), SetupError> {
         if !self.enabled() {

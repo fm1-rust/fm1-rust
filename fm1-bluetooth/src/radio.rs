@@ -119,9 +119,17 @@ pub struct ConnectionUpdate {
 /// back into the stack. Copy any packet or parameters the radio needs after
 /// a call returns into storage owned by the driver.
 pub trait Radio {
-    /// Lend the CPU-local engine only while processing this callback.
-    #[cfg(feature = "hardware-aes")]
-    fn packet_aes(&mut self) -> Option<&mut fm1::bluetooth::PacketAes> {
+    /// Prepare one AES-128 key and lend the forward block operation for
+    /// pairing or one CCM packet. Return None if unavailable or if any
+    /// block fails. An unencrypted radio may leave this unimplemented.
+    fn with_aes<T>(
+        &mut self,
+        _key: &[u8; 16],
+        _op: impl FnOnce(&mut dyn FnMut(&[u8; 16]) -> Option<[u8; 16]>) -> T,
+    ) -> Option<T>
+    where
+        Self: Sized,
+    {
         None
     }
 

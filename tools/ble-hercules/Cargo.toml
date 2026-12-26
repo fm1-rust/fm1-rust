@@ -9,7 +9,6 @@ publish = false
 [workspace]
 
 [features]
-hardware-aes = ["fm1-bluetooth/hardware-aes"]
 default = ["pairing"]
 proactive-pairing = ["pairing"]
 pairing = []

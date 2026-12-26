@@ -185,6 +185,15 @@ struct Io {
 }
 
 impl crate::Radio for Io {
+    #[cfg(test)]
+    fn with_aes<T>(
+        &mut self,
+        key: &[u8; 16],
+        op: impl FnOnce(&mut dyn FnMut(&[u8; 16]) -> Option<[u8; 16]>) -> T,
+    ) -> Option<T> {
+        crate::stack::simulation::test_aes(key, op)
+    }
+
     fn link(&mut self, _: LinkEvent) {}
     fn midi_in(&mut self, _: Received) {}
     fn midi_peek(&self) -> Option<(EventPacket, u32)> {
