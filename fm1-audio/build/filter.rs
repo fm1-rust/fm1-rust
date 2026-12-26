@@ -174,6 +174,9 @@ pub(super) fn generate(out_dir: &Path) -> io::Result<()> {
     // For double-rate sources, double the tap count to maintain roughly
     // the same time span and transition width in Hz as the 48 kHz bank.
     pairs::<64>(&mut out, "LOW", EDGES / 44_100.0)?;
+    // Fixed 48 kHz streams use the exact phase schedule above.
+    // A user-controlled playhead can land between any two such phases.
+    pairs::<64>(&mut out, "VARIABLE_48", EDGES / 48_000.0)?;
     pairs::<128>(&mut out, "HIGH_88", EDGES / 88_200.0)?;
     pairs::<128>(&mut out, "HIGH_96", EDGES / 96_000.0)?;
     out.flush()

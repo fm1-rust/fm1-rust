@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add `resample::FractionalDelay` for stereo and mono decks that supply
+  their own fractional playback position, including reverse motion.
 - Enable `resample` for streaming mono and stereo PCM16 to Q23 conversion.
   Select exact 44.1 kHz or the nominal FM-1 DAC clock per stream.
   The default `dsp` feature fuses stereo filter rows on AC791N. The

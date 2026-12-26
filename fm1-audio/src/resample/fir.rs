@@ -154,8 +154,12 @@ fn every_exact_tap_matches_the_unfolded_filter() {
 // the tap order and swaps the endpoints, preserving the original Q14 rows.
 fn dual<const C: usize>(samples: &[[i16; C]], weights: &[u32], reverse: bool) -> [[i32; C]; 2] {
     let mut sums = [[0; C]; 2];
+    // The streaming history is word aligned, but a borrowed [i16; 2]
+    // only requires two-byte alignment. Every stereo frame has a four-
+    // byte stride, so the first address decides whether all word loads
+    // are valid. Use the same two dot products in Rust otherwise.
     #[cfg(fm1_dsp)]
-    if C == 2 {
+    if C == 2 && samples.as_ptr().cast::<u32>().is_aligned() {
         let stereo = samples.as_flattened().as_chunks::<2>().0;
         sums.as_flattened_mut()
             .copy_from_slice(native::pair(stereo, weights, reverse).as_flattened());
@@ -178,7 +182,7 @@ fn dual<const C: usize>(samples: &[[i16; C]], weights: &[u32], reverse: bool) ->
 
 #[allow(
     clippy::arithmetic_side_effects,
-    reason = "Bounded phases and tap sums, i64 holds a Q29 value times 256"
+    reason = "The row norm bounds each sum by 32768 * 65535, leaving room to round"
 )]
 pub(super) fn sample<const C: usize>(
     window: &[[i16; C]],
@@ -195,16 +199,7 @@ pub(super) fn sample<const C: usize>(
     }
 
     let position = phase_position(phase, phases);
-    let interval = position >> 8;
-    let fraction = i64::from(u8::try_from(position & 255).expect("eight-bit fraction"));
-
-    // Slots 0..16 store the first half. Slot 16 stores the last interval
-    // explicitly because quantization can break symmetry at the endpoints.
-    let (slot, reverse) = match interval {
-        0..=15 => (interval, false),
-        31 => (16, false),
-        _ => (31 - interval, true),
-    };
+    let (slot, reverse) = interval(position);
     let (samples, weights): (&[_], &[_]) = match input_hz {
         88_200 => (window, &HIGH_88[slot]),
         96_000 => (window, &HIGH_96[slot]),
@@ -212,10 +207,113 @@ pub(super) fn sample<const C: usize>(
     };
     let [left, right] = dual(samples, weights, reverse);
 
-    // Weights sum to 256, so DC gain is unchanged. Round once after
-    // removing the eight interpolation bits and six excess filter bits.
-    core::array::from_fn(|ch| {
-        let value = i64::from(left[ch]) * (256 - fraction) + i64::from(right[ch]) * fraction;
-        i32::try_from((value + 8192) >> 14).expect("convex average fits after downshift")
-    })
+    core::array::from_fn(|ch| blend(left[ch], right[ch], position))
+}
+
+// The high five bits of a 13-bit position select one of 32 intervals.
+// Complementing five bits maps i to 31 - i for the reflected half.
+// Slots 0..16 store the first half. Slot 16 stores the last interval
+// explicitly because quantization can break symmetry at the endpoints.
+#[inline]
+fn interval(position: usize) -> (usize, bool) {
+    match position >> 8 {
+        i @ 0..=15 => (i, false),
+        31 => (16, false),
+        i => (i ^ 31, true),
+    }
+}
+
+// The low byte locates the sample between the two Q29 dot products.
+// Weights sum to 256, so DC gain is unchanged. Round once after
+// removing the eight interpolation bits and six excess filter bits.
+#[inline]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "A convex combination of i32 endpoints scaled by 256 fits i64"
+)]
+fn blend(left: i32, right: i32, position: usize) -> i32 {
+    let fraction = i64::from(position.to_le_bytes()[0]);
+    let value = i64::from(left) * (256 - fraction) + i64::from(right) * fraction;
+    i32::try_from((value + 8192) >> 14).expect("convex average fits after downshift")
+}
+
+/// A stateless fractional-delay FIR for a stereo or mono PCM16 playhead.
+///
+/// Select the bank for the source clock. The caller owns rate, motion,
+/// and boundary extension. The nominal passband ends at 18.5 kHz and
+/// the stopband starts at 22.05 kHz. Fast playback can still alias when
+/// the effective output Nyquist frequency falls below that stopband.
+///
+/// Supply 64 chronological frames, even in reverse. The Q16 fraction
+/// `phase` places the playhead at frame `31 + phase / 65536`. This
+/// requires 31 frames before the integer position and 32 after.
+/// Negative sidelobes can push Q23 output outside the nominal 24-bit
+/// range. Keep this headroom or saturate before use.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FractionalDelay {
+    /// Input sampled at 44,100 Hz.
+    Hz44100,
+    /// Input sampled at 48,000 Hz.
+    Hz48000,
+}
+
+impl FractionalDelay {
+    /// Number of consecutive input frames per output frame.
+    pub const TAPS: usize = 64;
+    /// Index of the integer part of the requested source position.
+    pub const CENTER: usize = 31;
+
+    // There are 32 intervals with 256 steps each, or 2^13 positions.
+    // Discard the low three Q16 bits only here, preserving the caller's
+    // full clock precision across successive frames.
+    #[inline]
+    fn lookup(self, phase: u16) -> (usize, bool, &'static [u32; Self::TAPS]) {
+        let position = usize::from(phase >> 3);
+        let (slot, reverse) = interval(position);
+        let weights = match self {
+            Self::Hz44100 => &LOW[slot],
+            Self::Hz48000 => &VARIABLE_48[slot],
+        };
+        (position, reverse, weights)
+    }
+
+    /// Reconstruct a Q23 `[left, right]` frame at a shared Q16 phase.
+    ///
+    /// On the FM-1 with `dsp`, four-byte-aligned input uses the native
+    /// stereo kernel. Two-byte alignment also works without a copy.
+    #[inline]
+    #[must_use]
+    pub fn interpolate_stereo(self, window: &[[i16; 2]; Self::TAPS], phase: u16) -> [i32; 2] {
+        // Filter both channels against the same pair of phase rows.
+        // Blend between time positions independently in each channel.
+        let (position, reverse, weights) = self.lookup(phase);
+        let [early, late] = dual(window, weights, reverse);
+        core::array::from_fn(|ch| blend(early[ch], late[ch], position))
+    }
+
+    /// Reconstruct a mono Q23 sample at the supplied Q16 phase.
+    #[inline]
+    #[must_use]
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "Each bank row has exactly 64 packed coefficient pairs"
+    )]
+    pub fn interpolate(self, window: &[i16; Self::TAPS], phase: u16) -> i32 {
+        let (position, reverse, weights) = self.lookup(phase);
+
+        // Use both DSP lanes for adjacent phases of one mono sample.
+        // The build bounds every row's L1 norm, so neither lane clips.
+        // Reflect the input index and swap endpoints once at the end.
+        let mut sums = [0; 2];
+        for (i, &pair) in weights.iter().enumerate() {
+            let j = if reverse { 63 - i } else { i };
+            let [a, b, c, d] = pair.to_le_bytes();
+            let taps = [i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d])];
+            sums = pi32v2::dsp::saturating_mac_i16x2(sums, [window[j]; 2], taps);
+        }
+        if reverse {
+            sums.swap(0, 1);
+        }
+        blend(sums[0], sums[1], position)
+    }
 }
