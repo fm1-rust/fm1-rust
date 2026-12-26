@@ -787,8 +787,8 @@ dependencies = [
  "oxstack-gfx",
  "rticx-pi32v2",
  "static_cell",
- "wl82-hal 0.3.1",
- "wl82-pac 0.3.0",
+ "wl82-hal 0.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "wl82-pac 0.3.1 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -2303,16 +2303,6 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "wl82-hal"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e0a0c031b5069aab68f1d4bc93596d7bf85c59e66e8194c25a02ada3314ece2"
-dependencies = [
- "embedded-hal 1.0.0",
- "wl82-pac 0.3.0",
-]
-
-[[package]]
-name = "wl82-hal"
 version = "0.3.2"
 dependencies = [
  "embedded-hal 1.0.0",
@@ -2320,14 +2310,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "wl82-pac"
-version = "0.3.0"
+name = "wl82-hal"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "584522932f8cc87eead7f5a8c6bd17c97eeec52b8475c35fd03be12666b08660"
+checksum = "7d3dae1282509f2c5da8de7e083d78bd82329af9b7c5a029f9a4f19b83cf05c0"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "wl82-pac 0.3.1 (registry+https://github.com/rust-lang/crates.io-index)",
+]
 
 [[package]]
 name = "wl82-pac"
 version = "0.3.1"
+
+[[package]]
+name = "wl82-pac"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddf325ebaa0d7e3646bd32b8ae75436dc76d700801e3496117b981532face9bf"
 
 [[package]]
 name = "xarxa-driver"

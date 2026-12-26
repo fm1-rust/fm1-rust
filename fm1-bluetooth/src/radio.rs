@@ -119,6 +119,12 @@ pub struct ConnectionUpdate {
 /// back into the stack. Copy any packet or parameters the radio needs after
 /// a call returns into storage owned by the driver.
 pub trait Radio {
+    /// Lend the CPU-local engine only while processing this callback.
+    #[cfg(feature = "hardware-aes")]
+    fn packet_aes(&mut self) -> Option<&mut fm1::bluetooth::PacketAes> {
+        None
+    }
+
     /// Report a change in connection or MIDI subscription state.
     fn link(&mut self, event: LinkEvent);
 

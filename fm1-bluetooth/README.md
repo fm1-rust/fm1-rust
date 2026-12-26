@@ -284,6 +284,22 @@ encrypted link shares one expanded AES-128 key between the two directions
 and tracks their packet counters separately. The stack still implements
 the BLE nonce, header mask, byte order, and LE Legacy Pairing procedures.
 
+### Optional WL82 packet AES
+
+In this checkout, enable `hardware-aes` for the built-in host or the
+WL82 HCI controller. The CPU0 radio owns the engine and lends it for one
+CCM operation at a time. Pairing and key derivation stay in software.
+The session retains the key for hardware setup and the software schedule
+for recovery. Dropping the handle does not erase the hardware key.
+
+A hardware error invalidates the entire operation, even if RustCrypto
+finished the remaining blocks in software. The radio uses software for
+subsequent packets until reset. TX retries the same queued fragment with
+the same counter. RX discards the plaintext and closes the link locally,
+preserving the saved bond. A bad MIC still follows the authentication
+failure path. The built-in host exposes completed hardware operations
+and the first engine error through `BleMidi::aes_status`.
+
 ## Testing
 
 Run the host tests with and without the BSP integration.

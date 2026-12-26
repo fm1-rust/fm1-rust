@@ -6,7 +6,7 @@ mod tx;
 
 use super::connection::{self, Initiation};
 use super::controller::{Bound, Event, Host};
-use super::crypto::BleSession;
+use super::crypto::{BleSession, Packet, PacketError};
 use super::prim::valid_channel_map;
 use crate::{Connection, ConnectionUpdate};
 pub(super) use control::Control;
@@ -522,33 +522,57 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
             return None;
         }
         let [header, length, payload @ ..] = pdu;
-        let (llid, n) = if let Some(control) = link.control.pop() {
-            if control[0] == LL_TERMINATE_IND {
-                // Wait for the radio to acknowledge this exact transmission
-                // before closing a locally terminated link.
-                link.local_termination = Some(link.handed.wrapping_add(1));
+        let preview = |payload: &mut [u8]| {
+            if let Some(control) = link.control.peek() {
+                payload[..control.len()].copy_from_slice(control);
+                Some((3, control.len()))
+            } else if link.tx_paused {
+                None
+            } else {
+                link.data.preview(&mut payload[..usize::from(link.max_tx)])
             }
-            payload[..control.len()].copy_from_slice(control);
-            (3, control.len())
-        } else if link.tx_paused {
-            return None;
-        } else {
-            link.data
-                .fragment(&mut payload[..usize::from(link.max_tx)])?
         };
+        let (llid, n) = preview(payload)?;
 
-        // The MD bit (bit 4) asks for another exchange in this event.
-        // The length includes the four-byte MIC on an encrypted link.
-        *header = llid | (u8::from(link.pending()) << 4);
+        // MD is excluded from CCM's authenticated header. Compute it
+        // after committing the queued fragment so a fault loses no data.
         let length_with_mic = if link.enc_tx {
-            let encrypted = payload.get_mut(..n.saturating_add(4))?;
-            if !link.session.as_mut()?.encrypt(*header, encrypted) {
-                return None;
+            let size = n.saturating_add(4);
+            let session = link.session.as_mut()?;
+            match session.protect(
+                #[cfg(feature = "hardware-aes")]
+                self.radio.packet_aes(),
+                llid,
+                Packet::Seal(payload.get_mut(..size)?),
+            ) {
+                Ok(()) => {}
+                Err(PacketError::Rejected) => return None,
+                #[cfg(feature = "hardware-aes")]
+                Err(PacketError::Hardware) => {
+                    // The BSP can request the other free descriptor immediately.
+                    // Returning None here would let it queue this fragment ahead
+                    // of the original slot. Restore the wiped bytes from the
+                    // unchanged queue and retry once with the uncommitted nonce.
+                    if preview(payload)? != (llid, n) {
+                        return None;
+                    }
+                    session
+                        .protect(None, llid, Packet::Seal(payload.get_mut(..size)?))
+                        .ok()?;
+                }
             }
-            encrypted.len()
+            size
         } else {
             n
         };
+        if llid == 3 {
+            if link.control.pop()?[0] == LL_TERMINATE_IND {
+                link.local_termination = Some(link.handed.wrapping_add(1));
+            }
+        } else {
+            link.data.commit(n);
+        }
+        *header = llid | (u8::from(link.pending()) << 4);
         *length = u8::try_from(length_with_mic).expect("at most 251 data bytes and a 4-byte MIC");
         link.handed = link.handed.wrapping_add(1);
         #[cfg(feature = "hci")]
@@ -811,12 +835,22 @@ impl<R: crate::Radio, H: Host<R>> Bound<'_, R, H> {
             // The radio owns the input buffer. Only the receive path borrows
             // this scratch space, and it consumes the plaintext synchronously.
             let plaintext = &mut rxbuf[..payload.len().saturating_sub(4)];
-            let session = &mut self.state.link.session;
-            if !session
-                .as_mut()
-                .is_some_and(|s| s.decrypt(header, payload, plaintext))
-            {
-                self.close(BLE_ERR_MIC_FAILURE);
+            let Some(session) = self.state.link.session.as_mut() else {
+                self.close(BLE_ERR_LOCAL_HOST);
+                return;
+            };
+            if let Err(error) = session.protect(
+                #[cfg(feature = "hardware-aes")]
+                self.radio.packet_aes(),
+                header,
+                Packet::Open(payload, plaintext),
+            ) {
+                // Local faults say nothing about the peer's saved bond.
+                self.close(match error {
+                    PacketError::Rejected => BLE_ERR_MIC_FAILURE,
+                    #[cfg(feature = "hardware-aes")]
+                    PacketError::Hardware => BLE_ERR_LOCAL_HOST,
+                });
                 return;
             }
             payload = plaintext;
@@ -911,6 +945,96 @@ mod tests {
             link.finish_event(87, false, deadline + 1_000_002),
             Some(BLE_ERR_CONN_TIMEOUT)
         );
+    }
+
+    #[cfg(feature = "hardware-aes")]
+    #[test]
+    fn timeout_fills_both_requests_in_fragment_order() {
+        use crate::stack::{link::State, simulation::Peer};
+
+        // A 27-byte PDU takes seven AES blocks. Stall setup, then each
+        // block in turn, including the final one after output has changed.
+        for stall in 0..=7 {
+            let mut peer = Peer::new();
+            peer.install_aes(crate::stack::crypto::model::stalled_engine(stall));
+            let link = &mut peer.state.controller.link;
+            link.state = State::Connected;
+            link.max_tx = 27;
+            link.enc_tx = true;
+            link.session = Some(BleSession::new(&[1; 16], [2; 8], true));
+            assert!(link.send(4, &[7; 30]));
+
+            // The BSP visits the toggle-selected slot first, then its peer,
+            // without an intervening acknowledgment. Neither may be skipped.
+            let mut first = [0; 257];
+            let mut next = [0; 257];
+            let first = peer.stack().transmit(&mut first).expect("first slot");
+            let next = peer.stack().transmit(&mut next).expect("second slot");
+            assert_eq!(first[..2], [0x12, 31]);
+            assert_eq!(next[..2], [1, 11]);
+            let mut rx = BleSession::new(&[1; 16], [2; 8], false);
+            let mut frame = [0; 34];
+            assert!(rx.decrypt(first[0], &first[2..], &mut frame[..27]));
+            assert!(rx.decrypt(next[0], &next[2..], &mut frame[27..]));
+            assert_eq!(frame[..4], [30, 0, 4, 0]);
+            assert_eq!(frame[4..], [7; 30]);
+        }
+    }
+
+    #[cfg(feature = "hardware-aes")]
+    #[test]
+    fn timeout_on_continuation_retries_same_bytes_and_counter() {
+        use fm1::bluetooth::{PacketAes, aes::Aes128};
+        let mut peer = super::super::simulation::Peer::new();
+        let link = &mut peer.state.controller.link;
+        link.state = State::Connected;
+        link.max_tx = 27;
+        link.enc_tx = true;
+        link.session = Some(BleSession::new(&[1; 16], [2; 8], true));
+        assert!(link.send(4, &[7; 30]));
+        let mut rx = BleSession::new(&[1; 16], [2; 8], false);
+        let first = peer.tx();
+        assert_eq!(first[0], 0x12);
+        assert!(rx.decrypt(first[0], &first[2..], &mut [0; 27]));
+
+        peer.install_aes(PacketAes::new(Aes128::simulated(
+            |_| 0,
+            |_, _| {},
+            || 0,
+            core::num::NonZeroU32::MIN,
+        )));
+        let last = peer.tx();
+        assert!(!last.is_empty(), "retry must fill the original slot");
+        assert_eq!(last[0], 1);
+        let mut out = [0; 7];
+        assert!(rx.decrypt(last[0], &last[2..], &mut out));
+        assert_eq!(out, [7; 7]);
+        assert!(peer.tx().is_empty());
+    }
+
+    #[test]
+    fn failed_seal_preserves_control_and_data() {
+        let mut peer = super::super::simulation::Peer::new();
+        let link = &mut peer.state.controller.link;
+        link.state = State::Connected;
+        link.max_tx = 27;
+        assert!(link.send(4, &[7]));
+        assert!(link.control.push(LL_TERMINATE_IND, &[19]));
+        link.enc_tx = true;
+        let mut scratch = [0; 257];
+        assert_eq!(peer.stack().transmit(&mut scratch), None);
+        let link = &mut peer.state.controller.link;
+        assert_eq!(link.local_termination, None);
+        assert_eq!(link.control.pop(), Some([LL_TERMINATE_IND, 19].as_slice()));
+        assert_eq!(peer.stack().transmit(&mut scratch), None);
+        let link = &mut peer.state.controller.link;
+        assert_eq!(link.handed, 0);
+        link.session = Some(BleSession::new(&[1; 16], [2; 8], true));
+        let packet = peer.stack().transmit(&mut scratch).expect("retained frame");
+        let mut rx = BleSession::new(&[1; 16], [2; 8], false);
+        let mut plain = [0; 5];
+        assert!(rx.decrypt(packet[0], &packet[2..], &mut plain));
+        assert_eq!(plain, [1, 0, 4, 0, 7]);
     }
 
     #[test]

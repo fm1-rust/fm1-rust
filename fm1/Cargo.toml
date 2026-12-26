@@ -13,8 +13,8 @@ categories = ["embedded", "hardware-support", "no-std"]
 embedded-hal = "1"
 embedded-hal-nb = "1"
 # Keep the board and its HAL on the same registry PAC so their peripheral handles match.
-wl82-hal = "0.3.1"
-wl82-pac = "0.3.0"
+wl82-hal = "0.3.2"
+wl82-pac = "0.3.1"
 
 # optional dependencies
 crc = { workspace = true, optional = true }
@@ -43,6 +43,7 @@ async-display = ["dep:critical-section", "dep:embedded-hal-async"]
 async-usb = ["dep:critical-section", "dep:embedded-hal-async"]
 audio = []
 bluetooth = ["dep:crc", "dep:heapless"]
+bluetooth-aes = ["bluetooth"]
 cpu1-probe = []
 cpu1-stack-test = ["cpu1-probe", "embedded-graphics", "dep:heapless"]
 fft = []

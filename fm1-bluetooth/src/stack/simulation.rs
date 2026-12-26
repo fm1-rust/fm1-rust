@@ -26,6 +26,8 @@ impl Event {
 }
 
 pub(crate) struct Radio {
+    #[cfg(feature = "hardware-aes")]
+    aes: Option<fm1::bluetooth::PacketAes>,
     events: Vec<Event>,
     scan: Option<Scan>,
     request: Option<[u8; 36]>,
@@ -38,6 +40,8 @@ impl Radio {
     pub(crate) fn new() -> Self {
         Self {
             events: Vec::new(),
+            #[cfg(feature = "hardware-aes")]
+            aes: None,
             scan: None,
             request: None,
             outgoing: None,
@@ -54,6 +58,11 @@ pub(crate) struct Peer {
 }
 
 impl Peer {
+    #[cfg(feature = "hardware-aes")]
+    pub(super) fn install_aes(&mut self, engine: fm1::bluetooth::PacketAes) {
+        self.radio.aes = Some(engine);
+    }
+
     pub(super) const ADDR: [u8; 6] = [0xcd, 0xab, 3, 4, 5, 0xc0];
     pub(super) const REMOTE: [u8; 6] = [0x37, 0x37, 0x4b, 0x65, 0x79, 0xc4];
     pub(super) const TARGET: crate::Peer = crate::Peer {
@@ -132,6 +141,11 @@ impl Peer {
 }
 
 impl crate::Radio for Radio {
+    #[cfg(feature = "hardware-aes")]
+    fn packet_aes(&mut self) -> Option<&mut fm1::bluetooth::PacketAes> {
+        self.aes.as_mut()
+    }
+
     fn link(&mut self, event: LinkEvent) {
         self.events.push(Event::Link(event));
     }

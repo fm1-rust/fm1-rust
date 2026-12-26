@@ -10,6 +10,7 @@ keywords = ["bluetooth", "ble", "midi", "fm1", "no-std"]
 categories = ["embedded", "no-std"]
 
 [features]
+hardware-aes = ["fm1", "fm1/bluetooth-aes"]
 default = ["fm1"]
 fm1 = ["dep:fm1", "dep:heapless"]
 hci = ["dep:bt-hci", "dep:embedded-io"]

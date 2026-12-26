@@ -521,6 +521,49 @@ mod tests {
         assert_eq!(peer.state.failure(), Some((CentralFailure::NeedMitm, 8)));
     }
 
+    #[cfg(feature = "hardware-aes")]
+    #[test]
+    fn local_aes_timeout_keeps_resumable_bond() {
+        use crate::stack::{crypto::BleSession, link::BLE_ERR_LOCAL_HOST};
+        use fm1::bluetooth::{PacketAes, aes::Aes128};
+        let mut peer = Peer::new();
+        peer.set_pairing(crate::Pairing::Proactive);
+        peer.state.host.remembered = super::Peer {
+            addr: Peer::REMOTE,
+            random: true,
+            bonded: true,
+            ltk: [0x5a; 16],
+            ..INITIAL.peer
+        };
+        peer.stack().start(&Peer::ADDR, crate::Role::Central);
+        assert!(peer.stack().connect(Peer::TARGET));
+        peer.stack().central_connected();
+        peer.rx(&[3, 9, 9, 0x21, 0, 0, 0, 0, 0, 0, 0]);
+        peer.central_event(1);
+        assert_eq!(peer.state.encryption().stage, Some(PairingStage::Resume));
+
+        // Stall key setup during the first encrypted response.
+        peer.install_aes(PacketAes::new(Aes128::simulated(
+            |_| 0,
+            |_, _| {},
+            || 0,
+            core::num::NonZeroU32::MIN,
+        )));
+        let link = &mut peer.state.controller.link;
+        link.enc_rx = true;
+        link.session = Some(BleSession::new(&[1; 16], [2; 8], true));
+        let mut packet = [3, 5, 6, 0, 0, 0, 0];
+        assert!(BleSession::new(&[1; 16], [2; 8], false).encrypt(3, &mut packet[2..]));
+        peer.rx(&packet);
+        assert_eq!(
+            peer.state.failure(),
+            Some((CentralFailure::Lost, BLE_ERR_LOCAL_HOST))
+        );
+        assert!(peer.stack().connect(Peer::TARGET));
+        assert!(peer.state.host.central.peer.bonded);
+        assert_eq!(peer.state.host.central.peer.ltk, [0x5a; 16]);
+    }
+
     #[test]
     fn missing_key_restarts_pairing_on_the_next_connection() {
         const ADDR: [u8; 6] = [1, 2, 3, 4, 5, 0xc6];
