@@ -251,6 +251,16 @@ coalesced events across TIMER4 rollover.
 These checks use a host register model. Test interrupt delivery and
 latency with the [timing example][timing].
 
+## License
+
+Licensed under the [MIT License][mit].
+
+### Contribution
+
+Unless you explicitly state otherwise, you license contributions you
+intentionally submit to this crate under the [MIT License][mit].
+
+[mit]: https://github.com/fm1-rust/fm1-rust/blob/main/wl82-hal/LICENSE
 [crate-badge]: https://img.shields.io/crates/v/wl82-hal?logo=rust
 [crate]: https://crates.io/crates/wl82-hal
 [docs-badge]: https://docs.rs/wl82-hal/badge.svg

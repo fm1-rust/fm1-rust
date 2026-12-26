@@ -261,6 +261,19 @@ For example, `fm1` supplies the WL82 radio and `fm1-bluetooth` implements
 BLE MIDI. Its `--no-default-features` tests exchange packets between
 simulated peers without linking the BSP.
 
+# Crate READMEs
+
+When adding a crate or preparing a release, check both READMEs.
+
+- Update the workspace crate table and link new examples or diagnostics.
+- Start the crate README with crates.io, docs.rs, build status, and
+  Project Chat badges. Link the crate's own workflow and use the CLI
+  guide for binary-only crates.
+- Check dependency versions and feature names against Cargo.toml.
+- End with a License section linking the crate's license files. Match
+  the manifest's SPDX expression, preserve upstream notices, and use
+  the standard Contribution footer only where its terms apply.
+
 # CI
 
 Give each workspace crate its own `.github/workflows/<package>.yml`. Set

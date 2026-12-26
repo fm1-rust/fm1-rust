@@ -267,6 +267,13 @@ width against the expanded SVD without touching hardware. The PAC tests
 also check selected offsets against independent evidence, ownership, and
 compile-time restrictions.
 
+## License
+
+Licensed under either the [MIT License][mit] or the
+[Apache License, Version 2.0][apache], at your option.
+
+[mit]: https://github.com/fm1-rust/fm1-rust/blob/main/wl82-pac/LICENSE-MIT
+[apache]: https://github.com/fm1-rust/fm1-rust/blob/main/wl82-pac/LICENSE-APACHE
 [crate-badge]: https://img.shields.io/crates/v/wl82-pac?logo=rust
 [crate]: https://crates.io/crates/wl82-pac
 [docs-badge]: https://docs.rs/wl82-pac/badge.svg
