@@ -8,7 +8,8 @@ use fm1_bluetooth::{
 };
 
 pub(super) fn draw(rows: &mut Rows, report: SetupReport, status: &str, round: &Round) {
-    if report.status == 0 {
+    let fault = report.error == Some(SetupError::Hardware);
+    if report.status == 0 && !fault {
         mtu(rows, report, status, round);
         return;
     }
@@ -37,6 +38,7 @@ pub(super) fn draw(rows: &mut Rows, report: SetupReport, status: &str, round: &R
         Some(SetupError::Unsupported) => ("NO LE ENCRYPTION", None),
         Some(SetupError::Policy) => ("PAIR POLICY", None),
         Some(SetupError::State) => ("ENC STATE", None),
+        Some(SetupError::Hardware) => ("AES FAULT / RESET", None),
         Some(SetupError::Queue) => ("TX QUEUE", None),
         None => ("LINK ENDED", None),
     };
@@ -56,7 +58,9 @@ pub(super) fn draw(rows: &mut Rows, report: SetupReport, status: &str, round: &R
     }
     let _ = write!(text, "     HCI {:02X}", report.status);
     rows.push(162, &text, Rgb565::WHITE);
-    rows.push(182, "TAP PLAY TO RETRY", Rgb565::CYAN);
+    if !fault {
+        rows.push(182, "TAP PLAY TO RETRY", Rgb565::CYAN);
+    }
 }
 
 fn response(text: &mut String<32>, report: SetupReport) {

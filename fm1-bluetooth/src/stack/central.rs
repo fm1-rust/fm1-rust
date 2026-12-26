@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(peer.state.failure(), Some((CentralFailure::NeedMitm, 8)));
     }
 
-    #[cfg(feature = "hardware-aes")]
+    #[cfg(feature = "fm1")]
     #[test]
     fn local_aes_timeout_keeps_resumable_bond() {
         use crate::stack::{crypto::BleSession, link::BLE_ERR_LOCAL_HOST};

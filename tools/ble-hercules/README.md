@@ -12,17 +12,11 @@ directory containing its LLVM tools. From the repository root, run
 `tools/ble-hercules/target/firmware/ble-hercules.fwsc`.
 
 For the hardware AES test, run
-`./tools/ble-hercules/build.sh --features proactive-pairing,hardware-aes`.
+`./tools/ble-hercules/build.sh --features proactive-pairing`.
 Check that encryption is active and the `AES HW` count rises with MIDI
 traffic. Power-cycle only the Hercules and repeat after reconnecting.
-`AES FAULT / SW` indicates a hardware failure even if MIDI resumes.
-
-The firmware build selects the single-block software backend for `aes`
-with `cpubits="16"`. This controls how many blocks the software backend
-processes together. On pi32v2 it avoids a second implementation for
-parallel blocks and reduces peak interrupt stack use. The build script
-applies this setting only to `aes` in the monitor's firmware profile.
-Recheck stack use and timing when changing the backend or toolchain.
+`AES FAULT / RESET` means the engine failed. Record the failure and reset
+the FM-1 before trying again. There is no software fallback.
 
 Use a regular Rust toolchain for the protocol and BSP tests on the host.
 

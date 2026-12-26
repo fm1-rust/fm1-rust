@@ -56,12 +56,29 @@ impl Controller {
     }
 }
 
+/// HCI reports local termination for both a deliberate stop and an AES
+/// failure. Keep the cause until the host has recorded its diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Disconnect {
+    Reason(u8),
+    AesFault,
+}
+
+impl Disconnect {
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Reason(reason) => reason,
+            Self::AesFault => link::BLE_ERR_LOCAL_HOST,
+        }
+    }
+}
+
 /// A data event is one link fragment. A start begins with the L2CAP header.
 /// A continuation belongs to the previous start, even across control PDUs.
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum Event<'a> {
     Connected,
-    Disconnected(u8),
+    Disconnected(Disconnect),
     Data {
         start: bool,
         payload: &'a [u8],
@@ -140,7 +157,7 @@ mod tests {
                 payload: &[14, 0],
             },
             Event::ConnectionEventEnd,
-            Event::Disconnected(0x13),
+            Event::Disconnected(Disconnect::Reason(0x13)),
         ]);
         let mut controller = Controller::new();
         let mut radio = SimRadio::new();

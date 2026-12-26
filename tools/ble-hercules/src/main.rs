@@ -99,6 +99,7 @@ impl Monitor {
                     if !self.paused
                         && (self.attempts == 0 || elapsed >= 100)
                         && hercules(&report.name)
+                        && matches!(central.midi().aes_status(), Some((_, None)))
                         && central.connect(report.peer)
                     {
                         self.attempts = self.attempts.wrapping_add(1);
@@ -127,6 +128,14 @@ impl Monitor {
     }
 
     fn draw(&self, lcd: &mut MipidsiDisplay, central: &mut MidiCentral) {
+        let aes = central.midi().aes_status();
+        if matches!(aes, Some((_, Some(_)))) {
+            line(lcd, 66, "AES FAULT / RESET", Rgb565::RED);
+            for y in [86, 118, 140, 162, 184] {
+                line(lcd, y, "", Rgb565::WHITE);
+            }
+            return;
+        }
         let encryption = central.midi().encryption();
         let status = match self.previous {
             Some(Link::StopFailed) => "WL82 BUSY / RESET",
@@ -183,15 +192,12 @@ impl Monitor {
             let _ = text.write_str("MIDI   -- -- --");
         }
         line(lcd, 162, &text, Rgb565::GREEN);
-        #[cfg(feature = "hardware-aes")]
-        match central.midi().aes_status() {
-            Some((count, None)) => {
-                text.clear();
-                let _ = write!(text, "AES HW {count}");
-                line(lcd, 184, &text, Rgb565::WHITE);
-            }
-            Some((_, Some(_))) => line(lcd, 184, "AES FAULT / SW", Rgb565::RED),
-            None => line(lcd, 184, "AES SW", Rgb565::RED),
+        if let Some((count, _)) = aes {
+            text.clear();
+            let _ = write!(text, "AES HW {count}");
+            line(lcd, 184, &text, Rgb565::WHITE);
+        } else {
+            line(lcd, 184, "NO AES", Rgb565::RED);
         }
     }
 }

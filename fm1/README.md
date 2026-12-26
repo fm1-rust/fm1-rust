@@ -425,10 +425,9 @@ measures the trims, and enables the radio path. `fm1::bluetooth` sets up
 the modem, baseband, DMA, and CPU0 interrupts 29 and 45. Protocol
 implementations supply a `Handler` and use `Storage` for its state.
 
-With `bluetooth-aes`, the radio also owns the CPU0 AES engine. A handler
-can borrow it through `Radio::packet_aes`. The first engine failure
-prevents further hardware use until reset. For BLE MIDI, select
-`fm1-bluetooth/hardware-aes` to enable the driver and its CCM adapter.
+The Bluetooth radio owns the CPU0 AES engine. A handler can borrow
+it through `Radio::packet_aes` for pairing, key derivation, or packet
+protection. The first engine failure prevents further use until reset.
 
 To use TrouBLE, enable `trouble` or `trouble-peripheral` in
 [`fm1-bluetooth`][ble-stack]. Its [in-process HCI controller](../fm1-bluetooth/README.md#using-another-host-over-hci)

@@ -1,38 +1,32 @@
 //! Supply just the forward permutation to RustCrypto. CCM needs it for
 //! both directions, including the CBC-MAC over the plaintext.
 
-use aes::{
-    Aes128Enc,
-    cipher::{
-        Block, BlockCipherEncBackend, BlockCipherEncClosure, BlockCipherEncrypt, BlockSizeUser,
-        InOut, ParBlocksSizeUser,
-        consts::{U1, U16},
-    },
+use cipher::{
+    Block, BlockCipherEncBackend, BlockCipherEncClosure, BlockCipherEncrypt, BlockSizeUser, InOut,
+    ParBlocksSizeUser,
+    consts::{U1, U16},
 };
 use core::cell::{Cell, RefCell};
-use fm1::bluetooth::aes::{Error, Prepared};
 
-/// Private to a single packet. Only the driver holds the peripheral.
-/// The cipher traits take shared references, so borrow it mutably for
-/// the duration of each synchronous block operation.
+type Encrypt<'a> = dyn FnMut(&[u8; 16]) -> Option<[u8; 16]> + 'a;
+
+/// RustCrypto takes shared references. Borrow the prepared key exclusively
+/// for each synchronous call and latch the first failed block.
 pub(super) struct Adapter<'a> {
-    key: RefCell<Prepared<'a>>,
-    software: &'a Aes128Enc,
-    fault: Cell<Option<Error>>,
+    encrypt: RefCell<&'a mut Encrypt<'a>>,
+    failed: Cell<bool>,
 }
 
 impl<'a> Adapter<'a> {
-    /// Both schedules must use the same session key.
-    pub(super) fn new(key: Prepared<'a>, software: &'a Aes128Enc) -> Self {
+    pub(super) fn new(encrypt: &'a mut Encrypt<'a>) -> Self {
         Self {
-            key: RefCell::new(key),
-            software,
-            fault: Cell::new(None),
+            encrypt: RefCell::new(encrypt),
+            failed: Cell::new(false),
         }
     }
 
-    pub(super) fn finish(self) -> Result<(), Error> {
-        self.fault.into_inner().map_or(Ok(()), Err)
+    pub(super) fn finish(self, valid: bool) -> Option<bool> {
+        (!self.failed.get()).then_some(valid)
     }
 }
 
@@ -52,19 +46,16 @@ impl BlockCipherEncrypt for Adapter<'_> {
 
 impl BlockCipherEncBackend for Adapter<'_> {
     fn encrypt_block(&self, mut block: InOut<'_, '_, Block<Self>>) {
-        if self.fault.get().is_none() {
-            match self.key.borrow_mut().encrypt(&block.clone_in().into()) {
-                Ok(bytes) => {
-                    *block.get_out() = bytes.into();
-                    return;
-                }
-                Err(e) => self.fault.set(Some(e)),
+        if !self.failed.get() {
+            if let Some(bytes) = self.encrypt.borrow_mut()(&block.clone_in().into()) {
+                *block.get_out() = bytes.into();
+                return;
             }
+            self.failed.set(true);
         }
-        // The trait has no error channel. Finish this block and any
-        // remaining blocks in software without consulting the engine
-        // again. The enclosing operation discards the packet
-        // on the first hardware error, even if CCM reports success.
-        self.software.encrypt_block_inout(block);
+        // The trait cannot abort CCM. Initialize the remaining scratch
+        // blocks without touching hardware. The caller wipes the output
+        // and rejects even an apparent tag match when finish returns None.
+        block.get_out().fill(0);
     }
 }

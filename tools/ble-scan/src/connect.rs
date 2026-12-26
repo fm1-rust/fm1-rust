@@ -16,6 +16,28 @@ use trouble_host::prelude::{
     ConnectConfig, Connection, ConnectionEvent, DefaultPacketPool, GattClient, RequestedConnParams,
 };
 
+// Check immediately after the host poll that publishes the report.
+// A new client attempt would otherwise clear it, even after handoff
+// where the original Connection Complete status was success.
+#[cfg(feature = "encrypted")]
+pub(super) fn aes_fault(report: Option<SetupReport>) -> Option<&'static str> {
+    (report.and_then(|r| r.error) == Some(SetupError::Hardware)).then_some("AES FAULT / RESET")
+}
+
+#[cfg(all(test, feature = "encrypted"))]
+#[test]
+fn aes_fault_requires_reset_before_and_after_handoff() {
+    for status in [0, 0x16] {
+        let mut report = SetupReport {
+            status,
+            ..SetupReport::default()
+        };
+        assert_eq!(aes_fault(Some(report)), None);
+        report.error = Some(SetupError::Hardware);
+        assert_eq!(aes_fault(Some(report)), Some("AES FAULT / RESET"));
+    }
+}
+
 // Allow room for other primary services when the peer needs enumeration.
 const SERVICES: usize = if cfg!(feature = "midi") { 8 } else { 0 };
 // In encrypted mode connect also waits for pairing or bond resumption.

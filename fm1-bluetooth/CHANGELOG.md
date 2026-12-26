@@ -7,10 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Added
+### Changed
 
-- Enable `hardware-aes` to use WL82 AES for RustCrypto CCM with the
-  built-in host or the WL82 HCI controller. Software remains the default.
+- Use WL82 hardware AES for pairing, key derivation, and RustCrypto CCM.
+  A local hardware fault closes the link and disables AES until reset.
+  Custom radios need `Radio::with_aes` for encrypted links. The default
+  simulated radio supports open links outside unit tests.
 
 ### Fixed
 

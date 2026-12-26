@@ -784,6 +784,89 @@ mod connected {
             failed(&radio, &c);
         }
 
+        #[test]
+        fn aes_failures_survive_pairing_and_bonded_resume() {
+            use crate::hci::SetupError;
+            // Pairing computes two c1 values (two AES operations each)
+            // and s1 before deriving the session key. Resume skips all five.
+            // Each protected packet then prepares the engine once.
+            for (resume, prior) in [
+                (false, 0),
+                (false, 5),
+                (false, 6),
+                (false, 7),
+                (true, 0),
+                (true, 1),
+                (true, 2),
+            ] {
+                let radio = SimulatedRadio::new();
+                let report = core::cell::Cell::new(None);
+                let c = controller(&radio).with_setup_report(&report);
+                let mut peer = Peer::new();
+                peer.set_pairing(crate::Pairing::OnRequest);
+                peer.stack()
+                    .start(&[1, 2, 3, 4, 5, 0xc0], crate::Role::Peripheral);
+                if resume {
+                    exchange_mtu(&radio, &c, &mut peer, 1);
+                    let stop = Disconnect::new(
+                        ConnHandle::new(1),
+                        DisconnectReason::RemoteUserTerminatedConn,
+                    );
+                    ready(stop.exec(&c)).expect("disconnect");
+                    peer.rx(&tx(&radio));
+                    peer.stack().event_end(64, true);
+                    event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x16]);
+                    assert_eq!(
+                        report.take().expect("ordinary local disconnect").error,
+                        None
+                    );
+                }
+                radio.fail_aes_after(prior);
+                ready(create(9, 9).exec(&c)).expect("create");
+                let request = radio.connection_request().expect("CONNECT_IND");
+                assert!(peer.stack().connection_request(&request));
+                radio.central_connected();
+                for counter in 0..64 {
+                    radio.event_end(counter, true, 11_250);
+                    peer.stack().event_end(counter, true);
+                    peer.rx(&tx(&radio));
+                    radio.receive(&peer.tx());
+                }
+                next(&c, |data| assert_eq!(&data[..2], &[1, 0x16]));
+                let failure = report.get().expect("failed establishment");
+                assert_eq!(
+                    failure.error,
+                    Some(SetupError::Hardware),
+                    "resume={resume}, prior={prior}"
+                );
+                if resume {
+                    assert_eq!(failure.stage, Some(crate::PairingStage::Resume));
+                }
+                empty(&c);
+            }
+        }
+
+        #[test]
+        fn aes_failure_after_handoff_keeps_successful_setup_status() {
+            let radio = SimulatedRadio::new();
+            let report = core::cell::Cell::new(None);
+            let c = controller(&radio).with_setup_report(&report);
+            let mut peer = Peer::new();
+            peer.set_pairing(crate::Pairing::OnRequest);
+            peer.stack()
+                .start(&[1, 2, 3, 4, 5, 0xc0], crate::Role::Peripheral);
+            exchange_mtu(&radio, &c, &mut peer, 1);
+            radio.fail_aes_after(0);
+            let data = acl(ConnHandle::new(1), &[0, 0, 4, 0]);
+            ready(c.write_acl_data(&data)).expect("queued");
+            assert!(tx(&radio).is_empty());
+            event(&c, EventKind::DisconnectionComplete, &[0, 1, 0, 0x16]);
+            let trace = report.get().expect("disconnect trace");
+            assert_eq!(trace.status, 0);
+            assert_eq!(trace.error, Some(crate::hci::SetupError::Hardware));
+            empty(&c);
+        }
+
         fn exchange_mtu(radio: &SimulatedRadio, c: &Controller<'_>, peer: &mut Peer, handle: u8) {
             ready(create(9, 9).exec(c)).expect("create");
             let request = radio.connection_request().expect("CONNECT_IND");

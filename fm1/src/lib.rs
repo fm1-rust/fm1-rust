@@ -207,7 +207,7 @@ impl Board {
                 baseband: peripherals.baseband,
                 #[cfg(fm1)]
                 rng: peripherals.rng,
-                #[cfg(all(fm1, feature = "bluetooth-aes"))]
+                #[cfg(fm1)]
                 aes: peripherals.aes,
             },
             panel,

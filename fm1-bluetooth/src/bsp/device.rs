@@ -91,7 +91,6 @@ pub(super) fn start(
 }
 
 impl Foreground {
-    #[cfg(feature = "hardware-aes")]
     pub(super) fn aes_status(&mut self) -> Option<(u32, Option<hw::aes::Error>)> {
         self.0.with(|_, r| r.packet_aes().map(|a| a.status()))
     }
@@ -202,9 +201,12 @@ fn connection(conn: &Connection) -> hw::Connection {
 }
 
 impl Radio for Io<'_> {
-    #[cfg(feature = "hardware-aes")]
-    fn packet_aes(&mut self) -> Option<&mut hw::PacketAes> {
-        self.radio.packet_aes()
+    fn with_aes<T>(
+        &mut self,
+        key: &[u8; 16],
+        op: impl FnOnce(&mut dyn FnMut(&[u8; 16]) -> Option<[u8; 16]>) -> T,
+    ) -> Option<T> {
+        self.radio.packet_aes()?.with_aes(key, op)
     }
 
     fn pairing(&self) -> Pairing {
