@@ -115,6 +115,7 @@ queries return `None` on the host.
 | `board.take_cache_ram()` | Use 1 to 7 of the eight 4 KiB data-cache ways as extra SRAM with `into_words(ways)`. Each word is tested first. For CPU0 only, with CPU1 held. Large constant tables in flash become slower to read. |
 | `board.take_usb()` | Claim USB0 once for a USB device or a USB drive host. |
 | `board.audio.into_stream()` | With the `audio` feature, consume the port and stream signed Q23 stereo samples to the DAC through ALNK0. |
+| `board.take_fft(&STORAGE)` | With the `fft` feature, claim the shared FFT and vector engine once before moving the board fields. |
 
 Call methods that borrow the whole board, such as `board.take_usb()`,
 before moving `board.audio`. The stream owns ALNK0 and the codec pins.
@@ -183,6 +184,46 @@ register value, calibration pattern, or guard offset. On CPU0,
 and issues the receive barrier on a clean completion. Even a late completion
 leaves the buffers quarantined. The report lasts
 until reset. Applications own any persistent crash record.
+
+### FFT hardware
+
+Enable `fft` for the AC791N integer FFT. Prepare `fft::Plan::real` or
+`fft::Plan::complex` at startup. The constructors return `None` for
+lengths absent from the SDK tables and for two disputed schedules.
+The 10-point complex inverse and 960-point real forward differ in
+bit 4 between the archive and the public SDK. The opposite directions
+remain available.
+
+For a maximum length N, reserve a static `fft::Storage` with
+N + 2 words for real FFTs or 2N for complex
+FFTs in ordinary internal SRAM. One allocation serves both directions
+and every smaller supported transform that fits.
+
+The engine divides inverse results by the largest power of two P at
+most N. To recover a unity-gain round trip, apply P/N once. At 160
+points P = 128, so the correction is 4/5. At 240 points it is 8/15.
+Scale before submission to leave headroom for signed 29-bit results.
+
+The completion limit counts register reads. Measure a suitable limit
+on the board before putting the driver on an audio deadline. A timeout
+permanently quarantines the storage until reset, including after a late
+completion. The handle may move to CPU1. Do not also run a vendor FFT
+or vector driver on either core.
+
+The [recorded FM-1 runs](https://github.com/joakimeriksson/fm1-emu/blob/80943d68cb508865701e057a755be468e51d8837/tests/hwdsp/fm1.txt)
+use separate buffers. To check the in-place path on a board, build
+`./fm1/scripts/build-example.sh fft-smoke` and load
+`target/firmware/fft-smoke.fwsc`. The test starts with the 128-point
+real pair. It checks a pulse and a dense frame for each of the 72
+accepted configurations, including the 2048-point jobs. Each submission
+has at least 16 guard words on both sides of its exact DMA footprint.
+
+Look for `FFT PASS 72/72` and the maximum absolute error. A guard
+change, driver error, or difference above four integer units stops
+the run and leaves the first failure on screen. Press PLAY to return
+to download mode. These symmetric inputs check gain and buffer bounds.
+They cannot distinguish the sign of the Fourier exponent or qualify
+the two excluded schedules.
 
 ### USB-MIDI SysEx
 
@@ -1034,8 +1075,9 @@ export PI32V2_BIN=/path/to/pi32v2-llvm/bin
 From the `fm1-rust` workspace root, `./fm1/scripts/build-example.sh blink`
 writes `target/firmware/blink.fwsc` alongside its ELF and raw application
 binary. Use `display` for the native RGB test card, `graphics` for the
-embedded-graphics card or `tone` for the audio test. The script enables
-each example's required features.
+embedded-graphics card, `tone` for the audio test, or `fft-smoke` for
+the [in-place FFT diagnostic](#fft-hardware). The script enables each
+example's required features.
 
 1. On an FM-1 with M-Bootloader installed, hold **REC** while powering on to
    enter USB download mode. Connect the device with a USB data cable.

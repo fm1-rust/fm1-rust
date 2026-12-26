@@ -409,3 +409,22 @@ fn dcp_layout() {
     check_at::<u32>(base, 0, dcp.con().as_ptr());
     check_at::<u32>(base, 4, dcp.adr().as_ptr());
 }
+
+#[test]
+fn fft_layout_and_access_widths() {
+    assert_eq!(super::Fft::ptr().addr(), 0x01ee_0400);
+    let mut words = [0x80u32, 0];
+    let base = words.as_ptr().addr();
+    // SAFETY: Two aligned words back the complete mapped register pair.
+    let engine = unsafe { super::fft::RegisterBlock::from_ptr(words.as_mut_ptr().cast()) };
+    check_at::<u32>(base, 0, engine.con().as_ptr());
+    check_at::<u32>(base, 4, engine.cadr().as_ptr());
+    assert_eq!(engine.con().read().bits(), 0x80);
+
+    // SAFETY: Both stores target test RAM. No hardware can act on them.
+    unsafe {
+        engine.cadr().write_with_zero(|w| w.bits(0x01c0_1000));
+        engine.con().write_with_zero(|w| w.bits(0x141));
+    }
+    assert_eq!(words, [0x141, 0x01c0_1000]);
+}

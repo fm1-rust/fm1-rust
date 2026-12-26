@@ -97,6 +97,15 @@
 //!     unsafe { uart.hrxcnt().write_with_zero(|w| w.bits(0)) };
 //! }
 //! ```
+//!
+//! A published descriptor must remain reserved while the FFT engine
+//! owns it. The PAC exposes only the descriptor address store.
+//!
+//! ```compile_fail,E0599
+//! fn read_descriptor(engine: &wl82_pac::Fft) {
+//!     let _ = engine.cadr().read();
+//! }
+//! ```
 
 #![no_std]
 
@@ -116,6 +125,7 @@ mod generated;
 pub use generated::generic::*;
 pub use generated::{Baseband, Peripherals, Rng, baseband, generic, rng};
 pub use generated::{Clock, Iomap, clock, iomap};
+pub use generated::{Fft, fft};
 
 pub use generated::{
     Alnk0, Dcp, Dma, Spi0, Spi1, Spi2, Spi3, Uart0, Uart1, Uart2, alnk0, dcp, dma, spi0, spi1,

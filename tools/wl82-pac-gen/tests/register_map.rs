@@ -96,6 +96,7 @@ fn every_svd_register_matches_its_pac_accessor() {
     registers!(alnk0, [con0, con1, con2, con3, len]);
     registers!(dma, [msg, msg_ch, rdh, wrl, wrh]);
     registers!(dcp, [con, adr]);
+    registers!(fft, [con, cadr]);
 
     for (index, reg) in p.alnk0.adr_iter().enumerate() {
         check(&mut expected, &format!("ALNK0.ADR{index}"), reg.as_ptr());

@@ -7,6 +7,7 @@ image=$example
 unset FM1_DMA_PROFILE
 case "$example" in
     blink|display) set -- ;;
+    fft-smoke) set -- --features fft-probe,embedded-graphics ;;
     button-lights|button-panel) package=fm1-controls; set -- ;;
     firmware-update)
         export FM1_PRODUCT_ID="${FM1_PRODUCT_ID:-FM-1_00000002}"
