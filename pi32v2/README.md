@@ -11,7 +11,7 @@ interrupt runtime.
 
 ```toml
 [dependencies]
-pi32v2 = "0.3.0"
+pi32v2 = "0.3.1"
 ```
 
 Host builds use portable Rust for integer DSP and `libm` for math. On the
