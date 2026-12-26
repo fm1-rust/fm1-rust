@@ -145,15 +145,11 @@ pub(super) unsafe fn event(radio: &mut Radio, device: &mut Device<impl Handler>)
             }
             Mode::Off | Mode::StopFailed => {}
             Mode::Advertising | Mode::Connected => {
-                if pending {
-                    dma::receive(radio, device);
-                } else if radio.state.mode == Mode::Advertising {
+                if !pending && radio.state.mode == Mode::Advertising {
                     advertising::receive_late(radio, device);
-                } else if read_volatile(
-                    &raw const BB.block.cb.rxbufcntl[usize::from(radio.state.rx_next)],
-                ) & 1
-                    != 0
-                {
+                } else {
+                    // A late completion can occupy either inherited slot.
+                    // Let the drain acquire flags in connected order.
                     dma::receive(radio, device);
                 }
                 // RX may have accepted a connection. Check the live mode

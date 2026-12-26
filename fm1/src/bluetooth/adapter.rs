@@ -18,7 +18,7 @@ use crate::bluetooth::{Connection, ConnectionUpdate, Handler, Scan};
 use crate::registers::with_interrupts_masked;
 use core::{cell::RefCell, fmt};
 
-#[cfg(all(test, not(fm1)))]
+#[cfg(all(any(test, kani), not(fm1)))]
 mod replay;
 
 /// The CPU0 radio. Startup, interrupt callbacks, and [`Foreground::with`]
@@ -144,7 +144,8 @@ impl Radio {
         initiating::stop(self)
     }
 
-    /// Schedule peripheral connection events after accepting a connection.
+    /// Schedule peripheral events once inside [`Handler::connection_request`].
+    /// Calls outside that callback or after a stop or restart are ignored.
     pub fn conn_start(&mut self, conn: &Connection) {
         connection::start_peripheral(self, conn)
     }

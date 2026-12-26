@@ -69,11 +69,7 @@ impl Bus<'_> {
         self.bbp_read(base + 3)
     }
 
-    pub(super) fn spi(&mut self, addr: u32, cmd: u32, data: u32) {
-        let addr = addr & 0xff;
-        let cmd = cmd & 0xf;
-        self.trace.address(0x5b0000 | (cmd << 8) | addr);
-
+    fn wait_spi_idle(&mut self) {
         // Every busy sample requires a clear write, even the final one.
         if timed_out(|| {
             let busy = read(SPI_CONTROL) & (7 << 20) != 0;
@@ -82,7 +78,23 @@ impl Bus<'_> {
             }
             busy
         }) {
-            self.stats.spi_timeouts = self.stats.spi_timeouts.wrapping_add(1);
+            self.stats.spi_timeouts = 1;
+        }
+    }
+
+    pub(super) fn spi(&mut self, addr: u32, cmd: u32, data: u32) {
+        // A compressed LUT instruction can request several writes before
+        // control returns to the interpreter. Never retry a stuck bus.
+        if self.stats.spi_timeouts != 0 {
+            return;
+        }
+        let addr = addr & 0xff;
+        let cmd = cmd & 0xf;
+        self.trace.address(0x5b0000 | (cmd << 8) | addr);
+
+        self.wait_spi_idle();
+        if self.stats.spi_timeouts != 0 {
+            return;
         }
         write(SPI_DATA, data);
         write(SPI_CONTROL, 0x10000 | (addr << 8) | cmd);
@@ -95,6 +107,11 @@ impl Bus<'_> {
         for _ in 0..5 {
             write(SPI_CONTROL, read(SPI_CONTROL) & !0x10);
         }
+
+        // The falling edge can start a transfer. Finish this command
+        // before the interpreter proceeds, even on the last LUT entry
+        // where no subsequent SPI access would observe a stalled bus.
+        self.wait_spi_idle();
     }
 
     /// Select a VCO band when running the program without measured trims.

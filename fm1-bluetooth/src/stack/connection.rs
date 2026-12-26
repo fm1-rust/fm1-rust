@@ -3,7 +3,7 @@
 //! CONNECT_IND and LL_CONNECTION_UPDATE_IND, and the peripheral decodes
 //! them. Both roles can receive connection parameter requests.
 
-use super::prim::valid_channel_map;
+use super::prim::{ble_aa_valid, valid_channel_map};
 use crate::{Connection, ConnectionUpdate};
 
 pub(crate) fn valid_timing(interval: u16, latency: u16, timeout: u16) -> bool {
@@ -16,6 +16,13 @@ pub(crate) fn valid_timing(interval: u16, latency: u16, timeout: u16) -> bool {
         && (10..=3200).contains(&timeout)
         && latency <= 499
         && u32::from(timeout) * 4 > (u32::from(latency) + 1).saturating_mul(u32::from(interval))
+}
+
+// CONNECT_IND and LL_CONNECTION_UPDATE_IND use units of 1.25 ms. The
+// offset may equal the interval, but the window must leave at least
+// one unit and cannot exceed 10 ms (Core, Vol 6, Part B, 4.5.3, 5.1.1).
+pub(super) fn valid_window(size: u8, offset: u16, interval: u16) -> bool {
+    (1..=8).contains(&size) && u16::from(size) < interval && offset <= interval
 }
 
 // L2CAP Connection Parameter Update and LL_CONNECTION_PARAM_REQ start
@@ -104,12 +111,10 @@ impl Initiation {
             sca: p[35] >> 5,
         };
         if !valid_timing(interval, latency, timeout)
-            || !(1..=8).contains(&connection.win_size)
-            || u16::from(connection.win_size) >= interval
-            || win_offset > interval
+            || !valid_window(connection.win_size, win_offset, interval)
             || !(5..=16).contains(&connection.hop)
             || !valid_channel_map(&chm)
-            || connection.aa == 0x8e89_bed6
+            || !ble_aa_valid(connection.aa)
         {
             return None;
         }
@@ -230,6 +235,19 @@ mod tests {
         assert_eq!((conn.hop, conn.sca), (5, 2));
         p[30] = 1;
         assert!(Initiation::decode(p, &[0; 6], 1).is_none());
+        p[30] = 3;
+        p[14..18].copy_from_slice(&0x8e89_bed7u32.to_le_bytes());
+        assert!(Initiation::decode(p, &[0; 6], 1).is_none());
+    }
+
+    #[test]
+    fn transmit_window_limits_apply_to_both_procedures() {
+        assert!(valid_window(5, 6, 6));
+        assert!(valid_window(8, 0, 9));
+        assert!(!valid_window(0, 1, 6));
+        assert!(!valid_window(6, 0, 6));
+        assert!(!valid_window(9, 0, 24));
+        assert!(!valid_window(1, 7, 6));
     }
 
     #[test]

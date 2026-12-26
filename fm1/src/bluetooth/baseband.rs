@@ -180,11 +180,13 @@ pub(super) static mut BB: Storage = Storage {
 /// Keep both regions in DMA-accessible SRAM reserved for this radio until reset.
 pub(super) unsafe fn start(radio: &mut Radio, startup: Startup) -> bool {
     radio.timing.start(cycles());
-    let calibrated = startup.configure(&mut radio.trace, |rf| {
+    let Ok(calibrated) = startup.configure(&mut radio.trace, |rf| {
         // SAFETY: CPU0 owns the idle radio, both vectors are masked, and
         // the single-use startup token reserves PLL until reset.
         unsafe { start_modem(rf) };
-    });
+    }) else {
+        return false;
+    };
     radio.trace.step(Step::BasebandInit);
     // SAFETY: The common program and modem writes finished. CPU0 still
     // owns the entire aligned BB block and neither IRQ can observe it.

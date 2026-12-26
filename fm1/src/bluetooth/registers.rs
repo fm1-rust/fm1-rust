@@ -158,7 +158,7 @@ impl Link {
     #[cfg(all(test, not(fm1)))]
     pub(super) unsafe fn write_column(&mut self, _: u8, _: u32) {}
 
-    #[cfg(any(fm1, test))]
+    #[cfg(any(fm1, test, kani))]
     pub(super) fn new(bb: wl82_pac::Baseband) -> Self {
         Self(bb)
     }
@@ -326,6 +326,9 @@ pub(super) unsafe fn start_modem(rf: &crate::radio::Rf) {
     for (channel, entry) in (0u32..).zip(table) {
         *entry = [channel | (channel << 8), 0, 0];
     }
+    // Publish ordinary SRAM writes before the first possible PLL fetch.
+    compiler_barrier();
+    sync_peripherals();
     write(0x2fc88, crate::registers::bus_address(pll));
 
     write(0x2fd98, 0);
@@ -372,6 +375,9 @@ pub(super) unsafe fn start_baseband(radio: &mut Radio, base: u32, size: u32) {
     // The RF gate and DMA window reside outside the baseband register
     // block. Program the window after starting the block and before the
     // remaining CON transitions.
+    // Order the cleared baseband tail before even the first enable.
+    compiler_barrier();
+    sync_peripherals();
     write(0x2fc80, read(0x2fc80) | 1);
     // SAFETY: The caller owns the idle radio during initialization. Both
     // words are complete WL82 startup values, independent of reset state.
@@ -438,7 +444,7 @@ mod tests {
                     let startup = Startup::new();
                     if let Some(ready) = detector {
                         let calibrated = startup.configure(&mut Trace::default(), modem);
-                        assert_eq!(calibrated, ready);
+                        assert_eq!(calibrated, Ok(ready));
                     } else {
                         modem(&startup.enable_uncalibrated_path());
                     }

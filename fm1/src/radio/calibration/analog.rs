@@ -7,7 +7,12 @@ use super::{Calibration, Status, cycles, expired};
 use crate::registers::{read, write};
 
 pub(super) fn rmw(address: usize, mask: u32, value: u32) {
-    write(address, (read(address) & !mask) | (value & mask));
+    if address == 0x11900 {
+        // WLA_CON0 is shared with the panel ADC on CPU0.
+        crate::registers::modify(address, mask, value & mask);
+    } else {
+        write(address, (read(address) & !mask) | (value & mask));
+    }
 }
 
 pub(super) fn bit(address: usize, index: u32, high: bool) {

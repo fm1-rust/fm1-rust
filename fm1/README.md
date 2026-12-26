@@ -560,13 +560,107 @@ length must be 34 bytes for `CONNECT_IND`. A shorter transfer can leave
 connection parameters from the previous packet in the slot. The inline
 layout supplies its own type and length.
 
-Entering a connection resets `RXTOG` to zero and inherits the discovery
-slots. On the first handoff of each slot consumed without a flag during
-advertising, the peripheral checks for a late `SCAN_REQ` or `CONNECT_IND`
-report. Its data header has zero flags and a length of 12 or 34 bytes.
-Valid connected packets of those lengths have a nonzero LLID. The driver
-releases a late report without advancing the connected cursor or sequence
-number. This assumes the late flag leaves the new hardware cursor unchanged.
+Advertising samples the toggle again after acquiring a filled slot.
+A late flag for an already processed connection request only returns
+ownership. Another request with identical bytes needs a new transition.
+An unflagged scan is different. Even if both samples miss the movement,
+a good separate-header report with type 5, length 34, and the right
+destination cannot be the old type 3, length 12 scan. Only that explicit
+report can establish reuse without a transition after a scan.
+
+Call `Radio::conn_start` once inside `Handler::connection_request` to
+accept a peripheral connection. Returning from the callback or stopping
+the link cancels that permission. This relies on the radio permitting
+advertising TX descriptor reset at request acceptance.
+
+Both roles inherit two discovery slots. Before resetting `RXTOG` to
+zero, the driver remembers which slots it returned while accepting the
+request or matching the peer and returns any other flagged slots. These
+releases preserve the initial cursor at zero. A release from an earlier
+unmatched interrupt does not count because the slot may have been reused.
+An unflagged match leaves the slot eligible for a delayed flag.
+If the initiator returns the slot its earlier toggle sample named,
+the first movement past it may describe that same completion. The
+driver preserves the return for that movement only. This assumes the
+radio does not reuse a returned slot for another unseen discovery
+report during handoff.
+
+The discovery reports seen so far have a zero data LLID, even when
+other flag bits are set. Each outstanding slot can retire one late
+discovery report after setup without advancing the cursor or sequence
+number. A zero LLID after the slot returned its discovery report counts
+as an error. The driver assumes the WL82 does not acknowledge a reserved
+LLID of zero as new connected data, even with a good status. If it does,
+the software sequence number can fall behind the peer. There is also a
+second assumption. An inherited slot must not report a good connected
+LLID zero that looks like late discovery. Even without an ACK, treating
+that report as discovery can leave the cursor one slot behind. Check
+both descriptor publication and on-air acknowledgements on hardware.
+
+When either RXSTAT error bit (`0x04` or `0x08`) is set, the driver
+counts an error and releases the slot without trusting the header,
+copying payload bytes, or consuming a sequence number. The cursor
+advances provisionally. An initial error in an outstanding slot with
+no apparent toggle movement can be a late discovery completion or a
+connected error followed by a packet whose flag is still hidden. If
+there is no other connected report, either slot can be first after it.
+This includes a damaged slot 1 published alongside clean discovery
+in slot 0. A following lone 0 with the toggle back at 0 can precede
+that error, so the driver must allow 0 to be reused next.
+After one slot carries data, an error in the other inherited slot can
+still belong to discovery. Neither role needs to have observed the
+error before handoff. The driver releases the bad report and waits for
+a full pair to establish order again.
+
+A late completion in slot zero can leave either slot first. The driver
+samples `RXTOG` around the two filled flags, retrying once if it changes.
+With two connected reports held, it treats the next slot to refill as
+the oldest. A lone valid SN 1 waits for its predecessor. A lone valid
+SN 0 can be delivered immediately. If the opposite slot then appears
+alone with the toggle pointing back at it, only a valid SN 0 followed
+by a valid SN 1 confirms their order. A repeat or an error in either
+position leaves the order ambiguous. A full pair resolves it.
+
+While waiting for that pair, a lone valid packet in the slot opposite
+the producer toggle can still supply the expected SN. At most one
+earlier report is hidden. If that report advanced the peer's sequence,
+the observed packet must repeat it. This assumes retransmissions carry
+the same logical payload. The driver accepts the packet once and keeps
+its slot filled. When both flags appear, it retires the accepted slot
+without another callback. An older valid report accounts for one repeat
+across the pair. A younger report goes through normal reception.
+
+This trades one held slot for delivery during silence. It depends on the
+radio continuing to fill the other slot and on a stable full-ring toggle.
+A lone error or repeat may still wait for another completion. The handler
+returns without spinning. Test this behavior on the board.
+
+Supervision uses the first observation of a filled, valid connected
+descriptor, independently of packet delivery. This includes an empty
+PDU, a retry, or a packet waiting for its predecessor. Each slot keeps
+its credit until release or reset. A fresh event counter consumes the
+accumulated activity, while a duplicate interrupt leaves it intact.
+For example, a valid retry followed by silence refreshes the timer in
+the retry's event only. A delayed flag cannot reveal the original
+on-air event, so the driver credits the event that observes the flag.
+
+Once aligned, the driver waits for the expected slot even when the other
+flag appears first. Skipping a hidden repeat could make it look new
+after the sequence bit wraps. Only a slot's own filled flag authorizes
+connected reads. Unflagged discovery still uses the checks above.
+
+This assumes each slot publishes at most one late discovery report
+before its first connected completion, that a filled descriptor stays
+stable until release, and that an error-free late discovery report has
+a zero data LLID. The ordering model also assumes alternating slots,
+including on CRC errors, and a stable full-ring toggle identifying the
+oldest completion. If an error leaves the toggle unmoved, software can
+wait for the wrong slot.
+[Optimist's RX notes][rx-order] describe sampling
+the toggle around both flags. The observed filled flags and host replays
+cannot establish every publication order on silicon.
+
+[rx-order]: https://github.com/w0ts/optimist/blob/0c8769e946f89d3a463155b0a17982fe69774558/docs/BLE-HW-FACTS.md#L257-L271
 
 Return `Some(&scratch[..len])` from `Handler::transmit` for a complete data packet
 or `None` if the queue is empty. The driver checks the header length before
@@ -616,7 +710,9 @@ Run the same bounded checks as CI from the workspace root on Linux.
 ```sh
 cargo +stable install --locked kani-verifier --version 0.68.0
 cargo kani setup
-cargo kani -p fm1 --lib --features audio,bluetooth,firmware-update,cpu1-probe,usb-host,usb-log -Z stubbing --output-format terse -j 2
+cargo kani -p fm1 --lib --features audio,bluetooth,firmware-update,cpu1-probe,usb-host,usb-log \
+    -Z stubbing --output-format terse -j 1 -Z unstable-options \
+    --harness-timeout 180 --cbmc-args --max-field-sensitivity-array-size 4
 ```
 
 The startup harnesses run sequentially with modeled register accesses.
@@ -657,6 +753,53 @@ tables and model register accesses. The baseband responds on the first
 poll. The harnesses run on the host and cover only those routines.
 Check pi32v2 code generation separately and test power stability, timing
 and RF behavior on the board.
+
+The Bluetooth Kani harnesses use a sequential SRAM fixture. The driver
+reads the actual control words. Two disjoint 40-byte buffers replace
+the payload slots for the setup wipe, address match, and one-byte PDUs.
+The focused checks exercise damaged reports, sequence wrap, quiet
+retries, callback restart, and both handoff roles. The advertising
+check varies the toggle samples around acquisition. The event check
+varies the counter, the boundary between drains, and whether a damaged
+partner ever appears. A single-drain check varies the damaged header
+and status. Longer CI checks use specific error bits and flag schedules.
+
+The native four-reception sweep runs in ordinary Bluetooth tests.
+After every drain, delivered IDs must be a prefix of the independent
+producer's log. The committed cursor must name the oldest live report
+or the next producer slot. The sweep requires exact delivery once all
+flags appear, before further traffic. One empty continuation must then
+retire any held evidence. The sweep allows at most one stale report.
+
+The seven symbolic versions of that sweep exceed the CI budget.
+To opt into a partition, run the following from the workspace root.
+
+```sh
+FM1_KANI_RX_EXTENDED=1 cargo kani -p fm1 --lib --features bluetooth -Z stubbing --harness rx_delivery_is_ordered_fresh
+```
+
+The same switch varies the entire status in longer error histories and
+enables the full publication combinations across sequence wrap. Neither
+the focused checks nor a timed-out sweep proves general ordering.
+
+The native `reachable_histories` test also includes setup releases and
+two independently clean or damaged discovery reports. It groups
+histories by order, origins, cursor, SN, event activity, and held credits.
+At each new state it tries every legal fill and publication mask, with
+and without event retirement. The producer computes expected activity
+from newly published valid reports. Duplicate interrupts cannot consume
+it, and held descriptors alone cannot refresh a silent event. Once all
+flags appear, delivery must be complete and the producer slot free.
+
+The search identifies states up to renaming opaque payload IDs and
+removing matched callback prefixes. It retains the last unconfirmed
+packet, outstanding counts, pending IDs, toggle and both live reports.
+The oldest of two live connected reports follows from alternation.
+Neither absolute counts nor released bytes select the next report.
+This closure argument applies to the modeled packet classes and
+serialized drains. It does not establish the timing or ACK policy of
+the hardware. The reserved-LLID replay shows what changes if the
+radio acknowledges such a packet.
 
 The storage harnesses check the Rust partition arithmetic for panics,
 overlap with the installed image, out-of-range access, and misaligned

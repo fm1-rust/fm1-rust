@@ -4,7 +4,7 @@
 
 use super::adapter::{Device, Radio};
 use super::baseband::{BB, Baseband, RxBuffer, TxBuffer};
-use super::state::{AdvertisingRx, TxSlot};
+use super::state::{RxOrder, RxOrigin, TxSlot};
 use super::{Mode, advertising, compiler_barrier, sync_peripherals};
 use crate::bluetooth::Handler;
 use crate::registers::ssync;
@@ -333,6 +333,341 @@ fn rx_packet(header: u16) -> ([u8; 2], Option<usize>) {
     )
 }
 
+// RXTOG describes ring position. Only the filled flags transfer ownership.
+// Bracket the flags with matching toggle samples (Optimist, BLE-HW-FACTS,
+// section 8, IRQ 29). Once aligned, follow the software cursor.
+// A moving snapshot must not turn into an unbounded loop in the IRQ.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RxWindow {
+    toggle: u8,
+    filled: [bool; 2],
+}
+
+impl RxWindow {
+    fn sample(
+        mut toggle: impl FnMut() -> u8,
+        mut flags: impl FnMut() -> [bool; 2],
+    ) -> Option<Self> {
+        let mut before = toggle();
+        for _ in 0..2 {
+            let filled = flags();
+            let after = toggle();
+            if before == after {
+                return Some(Self {
+                    toggle: after,
+                    filled,
+                });
+            }
+            before = after;
+        }
+        // Leave both slots alone. The event IRQ also services RX.
+        None
+    }
+
+    /// # Safety
+    /// CPU0 must hold the connected link against reconfiguration and
+    /// release. This snapshot alone does not permit payload access.
+    unsafe fn read(_radio: &Radio) -> Option<Self> {
+        // SAFETY: Only sample the live, naturally aligned control words
+        // in permanent SRAM. The radio may update them between reads.
+        let window = unsafe {
+            Self::sample(
+                || u8::from(read_volatile(&raw const BB.block.cb.rxtog) & 1 != 0),
+                || {
+                    [
+                        read_volatile(&raw const BB.block.cb.rxbufcntl[0]) & 1 != 0,
+                        read_volatile(&raw const BB.block.cb.rxbufcntl[1]) & 1 != 0,
+                    ]
+                },
+            )
+        }?;
+        #[cfg(feature = "bluetooth-trace")]
+        super::handoff::observe(_radio, window.toggle, window.filled);
+        Some(window)
+    }
+}
+
+/// Credit each valid connected report on first observation. A duplicate
+/// interrupt can see the same slot after the event counter has advanced.
+/// Its filled bit then still protects the same report, with no new credit.
+///
+/// # Safety
+/// The serialized CPU0 handler must own the connected link and select
+/// slot 0 or 1. A filled descriptor stays stable until release or reset.
+unsafe fn observe_rx(radio: &mut Radio, index: usize) -> Option<(u16, u16)> {
+    // SAFETY: Acquire this slot independently before reading either word.
+    // No release, callback, or link reconfiguration intervenes.
+    let (header, status) = unsafe {
+        if !rx_ready(index) {
+            return None;
+        }
+        (
+            read_volatile(&raw const BB.block.cb.rxdhdr[index]),
+            read_volatile(&raw const BB.block.cb.rxstat[index]),
+        )
+    };
+    if valid_connected(header, status) && !radio.state.rx_credited[index] {
+        radio.state.rx_credited[index] = true;
+        radio.state.rx_seen = true;
+    }
+    Some((header, status))
+}
+
+/// # Safety
+/// The serialized connected handler must have acquired slot 0 or 1
+/// and finished using it without an intervening release or link reset.
+unsafe fn retire_rx(radio: &mut Radio, index: usize) {
+    // The next fill is a different reception, even for identical bytes.
+    // Keep this event's activity until the scheduler consumes it.
+    radio.state.rx_credited[index] = false;
+    // SAFETY: The caller owns this filled slot through its final store.
+    unsafe { release_rx(index) };
+}
+
+/// Acquire one connected descriptor, retiring a late discovery report.
+///
+/// # Safety
+/// The serialized CPU0 handler must own the connected link and choose
+/// slot 0 or 1. A filled descriptor stays stable until CPU0 releases
+/// the slot. A returned descriptor remains held by the caller.
+unsafe fn connected_report(radio: &mut Radio, slot: u8) -> Option<(u8, u16, u16)> {
+    let index = usize::from(slot);
+    // SAFETY: This is a live slot of the serialized connected link.
+    let (header, status) = unsafe { observe_rx(radio, index) }?;
+    // Optimist (BLE-HW-FACTS, section 8, IRQ 29) identifies RXSTAT
+    // bits 2 and 3 as receive errors. A damaged data header cannot
+    // identify discovery. Keep the raw words for the trace only.
+    let failed = status & 0x0c != 0;
+    // Discovery reports have LLID 0 even with other bits set (e.g.
+    // 0x40). Only a slot still awaiting its discovery flag can retire
+    // one here. After release, even before the toggle reset, a zero
+    // LLID consumes a connected slot as an error.
+    if !failed && radio.state.rx_origin[index] == RxOrigin::Inherited && header & 3 == 0 {
+        radio.state.rx_origin[index] = RxOrigin::Late;
+        // SAFETY: The filled flag protects the diagnostic sample. Release
+        // is the last access. Never read the discovery payload here.
+        unsafe {
+            #[cfg(feature = "bluetooth-trace")]
+            super::handoff::record(radio, Some((index, header, status)));
+            retire_rx(radio, index);
+        }
+        return None;
+    }
+    Some((slot, header, status))
+}
+
+// A reserved LLID cannot establish order, advance SN, or authorize
+// delivery of payload bytes, even if the status word looks good.
+fn valid_connected(header: u16, status: u16) -> bool {
+    status & 0xf == 1 && header & 3 != 0
+}
+
+/// Find the first connected report while both slots may still hold discovery.
+///
+/// # Safety
+/// The connected CPU0 handler must serialize the link and both RX slots.
+/// A filled slot must remain stable until released.
+unsafe fn first_connected(radio: &mut Radio) -> Option<(u8, u16, u16)> {
+    let next = radio.state.rx_next;
+    let expected = usize::from(next);
+    // SAFETY: Sample before returning any discovery slot to the radio.
+    // A slot absent from this snapshot waits for a later drain.
+    let window = unsafe { RxWindow::read(radio) }?;
+    let mut reports = [None; 2];
+    for slot in [next, next ^ 1] {
+        let index = usize::from(slot);
+        if window.filled[index] {
+            // SAFETY: Acquire each slot independently. Retiring one cannot
+            // release the other. No callback runs during selection.
+            reports[index] = unsafe { connected_report(radio, slot) };
+        }
+    }
+    let mut order = RxOrder::Ordered;
+    let first = if radio.state.rx_order == RxOrder::Initial
+        && radio.state.rx_origin[expected] != RxOrigin::Late
+    {
+        reports[expected]?
+    } else if let [Some(a), Some(b)] = reports {
+        // After a possible late completion either slot can be first. With
+        // both held, the next slot to refill is the oldest. A repeat can
+        // have exactly the same SN as its predecessor.
+        if window.toggle == 0 { a } else { b }
+    } else {
+        let report = reports[expected].or(reports[expected ^ 1])?;
+        // A lone valid SN 1 cannot start a connection. Keep it filled.
+        if valid_connected(report.1, report.2) && report.1 & 8 != 0 {
+            return None;
+        }
+        if window.filled != [true; 2] {
+            // Retire this report now. The other slot could still publish
+            // an earlier copy or an error from before this reception.
+            // After returning a damaged 1, a lone 0 with the toggle
+            // back at 0 may precede that error. We can take SN 0, but
+            // must not require slot 1 next: 0 may already be reusable.
+            order = if radio.state.rx_order == RxOrder::Uncertain
+                && next == 0
+                && report.0 == 0
+                && window.toggle == 0
+            {
+                RxOrder::NeedPair
+            } else {
+                RxOrder::Single
+            };
+        }
+        report
+    };
+    // With the reset toggle, even an error alongside a recognized
+    // discovery flag could itself predate handoff. Either slot may
+    // still supply the first connected report.
+    let slot = usize::from(first.0);
+    if first.2 & 0x0c != 0
+        && radio.state.rx_origin[slot] == RxOrigin::Inherited
+        && window.toggle == 0
+        && reports[slot ^ 1].is_none()
+    {
+        order = RxOrder::Uncertain;
+    }
+    radio.state.rx_order = order;
+    Some(first)
+}
+
+/// Select a filled slot without consuming a connected sequence number.
+///
+/// # Safety
+/// The serialized CPU0 handler must own the connected link. Filled slots
+/// must remain stable until released or the link is reset.
+unsafe fn connected_slot(radio: &mut Radio) -> Option<(u8, u16, u16)> {
+    let next = radio.state.rx_next;
+    #[cfg(feature = "bluetooth-trace")]
+    let origin = radio.state.rx_origin;
+    let selected = match radio.state.rx_order {
+        // SAFETY: Both slots still belong to this serialized link.
+        RxOrder::Initial | RxOrder::Uncertain => unsafe { first_connected(radio) }?,
+        RxOrder::Single => {
+            // SAFETY: Check the opposite slot without skipping a missing
+            // completion. Reacquire its flag before reading its header.
+            let window = unsafe { RxWindow::read(radio) }?;
+            if !window.filled[usize::from(next)] {
+                return None;
+            }
+            // SAFETY: No callback or release since sampling the flags.
+            let report = unsafe { connected_report(radio, next) }?;
+            // If the producer points back at this lone slot, its flag
+            // could have been delayed. Only a valid SN 0 followed by a
+            // valid SN 1 establishes order. After exactly one report,
+            // expecting SN 1 proves the first was accepted. An error in
+            // either position, like a repeat, leaves the order ambiguous.
+            let (_, header, status) = report;
+            let consecutive =
+                radio.state.rx_sn == 1 && valid_connected(header, status) && header & 8 != 0;
+            let uncertain = window.toggle == next && window.filled != [true; 2];
+            radio.state.rx_order = if uncertain && !consecutive {
+                RxOrder::NeedPair
+            } else {
+                RxOrder::Ordered
+            };
+            report
+        }
+        RxOrder::NeedPair => {
+            // SAFETY: Both slots have retired their first report. No
+            // callback or release intervenes between sampling and acquire.
+            let window = unsafe { RxWindow::read(radio) }?;
+            if window.filled == [true; 2] {
+                // SAFETY: Acquire the oldest slot by its own filled bit.
+                let report = unsafe { connected_report(radio, window.toggle) }?;
+                radio.state.rx_order = RxOrder::Ordered;
+                report
+            } else {
+                // If the radio goes quiet, the most recent completion
+                // may be the last one we get. Keep its slot filled so a
+                // later full pair can still distinguish an older repeat
+                // from new data. The other slot is next for the producer.
+                let last = window.toggle ^ 1;
+                if !window.filled[usize::from(last)] {
+                    return None;
+                }
+                // SAFETY: Recheck ownership before inspecting the header.
+                let report = unsafe { connected_report(radio, last) }?;
+                let (_, header, status) = report;
+                if !valid_connected(header, status)
+                    || (header >> 3) & 1 != u16::from(radio.state.rx_sn)
+                {
+                    return None;
+                }
+                // At most one earlier report is hidden. If that report
+                // was new, this matching SN must repeat the same packet.
+                // Otherwise this is the next new packet itself.
+                radio.state.rx_order = RxOrder::Accepted;
+                report
+            }
+        }
+        RxOrder::Accepted => {
+            // SAFETY: receive kept the accepted slot. No second access
+            // to its payload is necessary. Wait for the other filled bit.
+            let window = unsafe { RxWindow::read(radio) }?;
+            if window.filled != [true; 2] {
+                return None;
+            }
+            // SAFETY: Acquire the other slot before releasing either one.
+            let report = unsafe { connected_report(radio, next) }?;
+            let held = usize::from(next ^ 1);
+            radio.state.rx_order = RxOrder::Ordered;
+            if window.toggle == next {
+                // The other report preceded the one already accepted.
+                // Either it was a repeat, or the accepted copy repeated
+                // it. Count exactly one repeat across those two reports,
+                // or one error if the older report was damaged. After
+                // both retire, the producer returns to this same slot.
+                if valid_connected(report.1, report.2) {
+                    radio.stats.rx_repeat = radio.stats.rx_repeat.wrapping_add(1);
+                } else {
+                    radio.stats.rx_error = radio.stats.rx_error.wrapping_add(1);
+                }
+                // SAFETY: Both acquired flags are still set. No reads or
+                // callbacks follow either release on this path.
+                unsafe {
+                    retire_rx(radio, usize::from(next));
+                    retire_rx(radio, held);
+                }
+                return None;
+            }
+            // SAFETY: The accepted slot was older. Release just that slot.
+            // The other flag still protects the report returned below.
+            unsafe { retire_rx(radio, held) };
+            report
+        }
+        RxOrder::Ordered => {
+            // Once aligned, a delayed flag can hide a retransmission. Taking
+            // the other slot first would make the repeat look new after SN
+            // wraps. A recognized discovery report leaves the cursor alone.
+            #[cfg(feature = "bluetooth-trace")]
+            // SAFETY: Both IRQs are serialized. Only sample the control
+            // words for diagnostics. Even an unstable sample cannot
+            // change the cursor or replace the ownership check below.
+            let _ = unsafe { RxWindow::read(radio) };
+            // SAFETY: Only the next slot can be consumed on this link.
+            let report = unsafe { connected_report(radio, next) }?;
+            let index = usize::from(next);
+            if radio.state.rx_origin[index] == RxOrigin::Inherited && report.2 & 0x0c != 0 {
+                // Either role can inherit a discovery error without
+                // having seen it. Advancing past that slot may skip a
+                // repeat. Recover order from the next complete pair.
+                radio.state.rx_order = RxOrder::NeedPair;
+            }
+            report
+        }
+    };
+
+    let index = usize::from(selected.0);
+    radio.state.rx_origin[index] = RxOrigin::Connected;
+    #[cfg(feature = "bluetooth-trace")]
+    if origin[index] != RxOrigin::Connected {
+        // SAFETY: Selection retained this acquired slot and ran no callbacks.
+        unsafe { super::handoff::record(radio, Some((index, selected.1, selected.2))) };
+    }
+    Some(selected)
+}
+
 /// # Safety
 /// Call from a serialized CPU0 BLE handler with the installed device and
 /// both RX slots configured for the current mode. Connected slots with
@@ -346,43 +681,14 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
         return;
     }
     while radio.state.mode == Mode::Connected {
-        let index = usize::from(radio.state.rx_next);
-        // SAFETY: CPU0 serializes both vectors. Check slot ownership before
-        // reading its descriptor and preserve the final toggle sample.
-        let (header, status) = unsafe {
-            if !rx_ready(index) {
-                return;
-            }
-            let header = read_volatile(&raw const BB.block.cb.rxdhdr[index]);
-            let status = read_volatile(&raw const BB.block.cb.rxstat[index]);
-            let _ = read_volatile(&raw const BB.block.cb.rxtog);
-            (header, status)
+        // SAFETY: Both vectors serialize on CPU0. No callback or release
+        // intervenes between slot selection and the CPU-owned packet copy.
+        let Some((slot, header, status)) = (unsafe { connected_slot(radio) }) else {
+            break;
         };
-
-        // A peripheral inherits both advertising slots but starts a new
-        // toggle sequence at zero. The handler may have accepted a request
-        // before the old slot's filled bit arrived. Retire that late flag
-        // without consuming a connected packet or its sequence number.
-        // Check only the first handoff of a consumed slot. A real first
-        // data PDU, even of the same length, has nonzero LLID bits.
-        if !radio.state.master && radio.state.adv_rx[index] == AdvertisingRx::Consumed {
-            radio.state.adv_rx[index] = AdvertisingRx::Idle;
-            // The old report has zero data flags and the payload length
-            // of SCAN_REQ or CONNECT_IND. We assume its delayed filled
-            // bit leaves the new RXTOG unchanged.
-            if matches!(header.to_le_bytes(), [0, 12 | 34]) {
-                // SAFETY: rx_ready acquired this slot. No callback ran,
-                // and the CPU has finished reading both descriptor words.
-                unsafe { release_rx(index) };
-                return;
-            }
-        }
-
-        radio.state.rx_next ^= 1;
-        let valid = status & 0xf == 1;
-        if valid {
-            radio.state.rx_seen = true;
-        }
+        let index = usize::from(slot);
+        radio.state.rx_next = slot ^ 1;
+        let valid = valid_connected(header, status);
         if !valid {
             radio.stats.rx_error = radio.stats.rx_error.wrapping_add(1);
         } else if (header >> 3) & 1 != u16::from(radio.state.rx_sn) {
@@ -410,10 +716,54 @@ pub(super) unsafe fn receive(radio: &mut Radio, device: &mut Device<impl Handler
                 return;
             }
         }
+        // Keep the accepted slot as evidence of ring order. A later
+        // drain retires it without repeating its callback or advancing SN.
+        if radio.state.rx_order == RxOrder::Accepted {
+            break;
+        }
         // SAFETY: No callback has repurposed this slot, and the CPU has
         // finished all accesses to its bytes.
-        unsafe { release_rx(index) };
+        unsafe { retire_rx(radio, index) };
     }
+
+    // The cursor can block behind an unpublished predecessor. The other
+    // slot's own flag suffices for supervision even when it cannot yet
+    // be delivered. Never infer a physical reception time for a hidden
+    // flag. Credit the event in which the driver first sees it.
+    if radio.state.mode == Mode::Connected {
+        for index in [0, 1] {
+            if !radio.state.rx_credited[index] {
+                // SAFETY: The driver still owns this link. A callback
+                // that reconfigured it returned above. Reacquire each
+                // flag separately and leave payload and order untouched.
+                unsafe { observe_rx(radio, index) };
+            }
+        }
+    }
+}
+
+#[test]
+fn rx_snapshot_retries_motion_once_and_defers_if_still_moving() {
+    let first = [true, false];
+    let full = [true; 2];
+    let mut toggles = [0, 1, 1].into_iter();
+    let mut flags = [first, full].into_iter();
+    let stable = RxWindow::sample(
+        || toggles.next().expect("at most three toggle reads"),
+        || flags.next().expect("at most two flag samples"),
+    );
+    assert_eq!(
+        stable,
+        Some(RxWindow {
+            toggle: 1,
+            filled: full
+        })
+    );
+    let mut toggles = [1, 0, 1].into_iter();
+    assert_eq!(
+        RxWindow::sample(|| toggles.next().expect("bounded retries"), || full),
+        None
+    );
 }
 
 #[test]

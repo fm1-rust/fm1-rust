@@ -16,6 +16,10 @@ pub(crate) struct Chip {
     radio_trace: Option<RadioTrace>,
     #[cfg(feature = "bluetooth")]
     radio_ready: bool,
+    #[cfg(feature = "bluetooth")]
+    pub(crate) rf_spi_stall_on: Option<usize>,
+    #[cfg(feature = "bluetooth")]
+    pub(crate) rf_spi_stuck: bool,
     regs: BTreeMap<usize, u32>,
     timer2_writes: Vec<(usize, u32)>,
     ticks: u32,
@@ -113,6 +117,8 @@ pub(crate) fn complete_usb_on_timer_read(value: u8) {
 
 pub(crate) fn read(addr: usize) -> u32 {
     CHIP.with_borrow_mut(|chip| match addr {
+        #[cfg(feature = "bluetooth")]
+        0x14028 if chip.rf_spi_stuck => 1 << 20,
         #[cfg(feature = "bluetooth")]
         0x11978 if chip.radio_ready => {
             // A detector transition at the first group's upper endpoint
@@ -227,6 +233,20 @@ pub(crate) fn write(addr: usize, mut value: u32) {
         #[cfg(feature = "usb-host")]
         if let Some(trace) = &mut chip.usb_trace {
             trace.push((addr, value));
+        }
+
+        // Count the falling edges of RF SPI_CONTROL bit 4. On the selected
+        // command, the busy bit stays high even after the strobe ends.
+        #[cfg(feature = "bluetooth")]
+        if addr == 0x14028
+            && let Some(left) = &mut chip.rf_spi_stall_on
+            && value & 0x10 == 0
+            && chip.regs.get(&addr).is_some_and(|old| old & 0x10 != 0)
+        {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                chip.rf_spi_stuck = true;
+            }
         }
         #[cfg(feature = "bluetooth")]
         if let Some(trace) = &mut chip.radio_trace {

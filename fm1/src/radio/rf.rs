@@ -67,14 +67,22 @@ impl Rf {
         }
     }
 
-    pub(super) fn run(&mut self, trims: &Trims, trace: &mut Trace) {
+    pub(super) fn run(
+        &mut self,
+        trims: &Trims,
+        trace: &mut Trace,
+    ) -> Result<(), super::SpiTimeout> {
         let mut bus = Bus {
             stats: &mut self.stats,
             trace,
         };
         program::run(&mut bus, trims, Some(&mut self.calibration));
+        if self.stats.spi_timeouts != 0 {
+            return Err(super::SpiTimeout);
+        }
         self.calibration.finish();
         self.stats.ran = true;
+        Ok(())
     }
 
     pub(super) fn section(&mut self, section: u8, trace: &mut Trace) {

@@ -112,6 +112,16 @@ pub(super) fn status(grid: &mut TextGrid, (label, ink): crate::Status) {
     line(grid, 1, ink, format_args!("{label}"));
 }
 
+#[cfg(feature = "handoff")]
+fn rx_counts(grid: &mut TextGrid, row: usize, label: &str, (total, other): (u16, u16)) {
+    let ink = if other == 0 {
+        palette::MUTED
+    } else {
+        palette::AMBER
+    };
+    line(grid, row, ink, format_args!("{label} {total} OFF {other}"));
+}
+
 pub(super) fn draw(
     grid: &mut TextGrid,
     link: Link,
@@ -121,6 +131,74 @@ pub(super) fn draw(
     (polls, phase): (u32, &'static str),
 ) {
     use palette::{AMBER, CYAN, GREEN, MUTED, RED, WHITE};
+    #[cfg(feature = "handoff")]
+    if panel.fx {
+        use fm1::bluetooth::handoff;
+        let log = handoff::snapshot();
+        let start = log[0].map_or(0, |sample| sample.ticks);
+        line(grid, 0, CYAN, format_args!("RX FL ADVR DATA STAT"));
+        // IN and UP have no headers. Share one row for their flags and
+        // setup duration to keep both single-slot counters on screen.
+        if let [Some(before), Some(after), ..] = log {
+            let us = after.ticks.wrapping_sub(start) / TICKS_PER_US;
+            let (time, unit) = if us < 1_000_000 {
+                (us, "US")
+            } else {
+                (us / 1000, "MS")
+            };
+            line(
+                grid,
+                1,
+                WHITE,
+                format_args!(
+                    "IN {:02X} UP {:02X} {time}{unit}",
+                    before.flags, after.flags
+                ),
+            );
+        } else {
+            line(grid, 1, MUTED, format_args!("IN -- UP --"));
+        }
+        rx_counts(grid, 2, "PRE", handoff::early_single_counts());
+        for (row, (name, sample)) in ["L0", "L1", "D0", "D1"]
+            .into_iter()
+            .zip(log.into_iter().skip(2))
+            .enumerate()
+        {
+            if let Some(sample) = sample {
+                let [adv, data, status] = sample.report;
+                let ink = if name.starts_with('L') { AMBER } else { WHITE };
+                line(
+                    grid,
+                    row + 3,
+                    ink,
+                    format_args!(
+                        "{name} {:02X} {adv:04X} {data:04X} {status:04X}",
+                        sample.flags
+                    ),
+                );
+            } else {
+                line(grid, row + 3, MUTED, format_args!("{name} --"));
+            }
+        }
+        for (row, (name, pair)) in ["OLD", "NEW"]
+            .into_iter()
+            .zip(log.as_chunks::<2>().0.iter().skip(1))
+            .enumerate()
+        {
+            let us = |i: usize| pair[i].map_or(0, |s| s.ticks.wrapping_sub(start) / TICKS_PER_US);
+            line(
+                grid,
+                row + 11,
+                CYAN,
+                format_args!("{name} {:7} {:7}", us(0), us(1)),
+            );
+        }
+        rx_counts(grid, 13, "ONE", handoff::single_counts());
+        let (pairs, different) = handoff::pair_counts();
+        let ink = if different == 0 { MUTED } else { AMBER };
+        line(grid, 14, ink, format_args!("PAIR {pairs} DIF {different}"));
+        return;
+    }
     let title = if link.encrypted {
         "RTICX D / ENCRYPTED"
     } else {
@@ -189,6 +267,25 @@ pub(super) fn draw(
 mod tests {
     use super::*;
     use fm1_audio::OUTPUT_FRAMES;
+
+    #[cfg(feature = "handoff")]
+    #[test]
+    fn single_counts_fit_the_grid_at_saturation() {
+        let mut grid = TextGrid::new();
+        rx_counts(&mut grid, 2, "PRE", (u16::MAX, 0));
+        rx_counts(&mut grid, 13, "ONE", (u16::MAX, u16::MAX));
+        let update = grid.pending().unwrap();
+        for (row, text) in [(2, "PRE 65535 OFF 0"), (13, "ONE 65535 OFF 65535")] {
+            let mut actual = [b' '; TextGrid::COLUMNS];
+            for cell in update
+                .cells()
+                .filter(|c| c.y / TextGrid::CELL_HEIGHT == row)
+            {
+                actual[usize::from(cell.x / TextGrid::CELL_WIDTH)] = cell.ch;
+            }
+            assert_eq!(&actual[..text.len()], text.as_bytes());
+        }
+    }
 
     #[test]
     fn redraw_preserves_the_plot_and_clears_stale_labels() {
