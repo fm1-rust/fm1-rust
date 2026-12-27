@@ -135,6 +135,81 @@ impl<D: DelayNs> AsyncDisplay<'_, D> {
         Ok(())
     }
 
+    /// Stream one panel window in complete rows. The callback receives
+    /// the absolute panel y coordinate and exactly `width` RGB565 pixels,
+    /// starting at `x`. Overwrite every pair, most significant byte first.
+    /// The previous contents are unspecified.
+    ///
+    /// Rectangles up to 1,920 pixels use one pixel transfer. Larger draws
+    /// alternate halves of the existing strip. The synchronous callback
+    /// can render ahead while SPI1 is still reading the previous half.
+    /// Success includes the final flush. Cancellation can leave a partial
+    /// image. The display retains any submitted DMA until it finishes.
+    ///
+    /// The callback cannot keep a row after handing it back to SPI1.
+    ///
+    /// ```compile_fail,E0521
+    /// async fn retain<D: embedded_hal_async::delay::DelayNs>(
+    ///     lcd: &mut fm1::display::AsyncDisplay<'_, D>,
+    /// ) {
+    ///     let mut saved = None;
+    ///     lcd.write_rect_rows(0, 0, 1, 1, |_, row| saved = Some(row)).await.unwrap();
+    ///     saved.unwrap()[0] = [0; 2];
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidRegion`] for an out-of-bounds rectangle or
+    /// [`Error::Timeout`] on transport failure. Empty rectangles do nothing.
+    pub async fn write_rect_rows(
+        &mut self,
+        x: u16,
+        mut y: u16,
+        width: u16,
+        mut height: u16,
+        mut render: impl FnMut(u16, &mut [[u8; 2]]),
+    ) -> Result<(), Error> {
+        let bytes = self.lcd.region_bytes(x, y, width, height)?;
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.flush().await?;
+        self.lcd.window(x, y, width, height)?;
+        if bytes <= CHUNK {
+            let strip = self
+                .lcd
+                .spi
+                .staging()?
+                .get_mut(..bytes)
+                .ok_or(Error::InvalidRegion)?;
+            let pixels = strip.as_chunks_mut::<2>().0;
+            super::rows::fill_rows(pixels, y, usize::from(width), height, &mut render)?;
+            self.lcd.spi.start_dma(bytes, true)?;
+            return self.flush().await;
+        }
+
+        // A nonempty panel row is at most 240 pixels. Each half holds
+        // 960 pixels, so at least four complete rows always fit.
+        let capacity = super::rows::PIXELS
+            .checked_div(usize::from(width))
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|&n| n != 0)
+            .ok_or(Error::InvalidRegion)?;
+        while height != 0 {
+            let rows = height.min(capacity);
+            let (half, len) = self.lcd.spi.render_half(y, width, rows, &mut render)?;
+
+            // Render first, then retire the previous DMA. A display flush
+            // here could send DISPON in the middle of the first RAMWR.
+            self.wait_for_dma().await;
+            self.lcd.spi.wait_dma()?;
+            self.lcd.spi.start_half(half, len)?;
+            y = y.checked_add(rows).ok_or(Error::InvalidRegion)?;
+            height = height.checked_sub(rows).ok_or(Error::InvalidRegion)?;
+        }
+        self.flush().await
+    }
+
     /// Await the last buffered pixels and reveal the first completed rectangle.
     /// Cancelling a wait leaves the pending transfer owned by the display.
     ///
@@ -154,7 +229,7 @@ impl Spi1 {
     // Only wait for notification. The owner still has to retire the
     // transfer after observing DONE, including on timer expiry.
     pub(super) async fn wait_for_dma(&mut self, delay: &mut impl DelayNs) {
-        let Transfer::Pending(start) = self.transfer else {
+        let Transfer::Pending(start, _) = self.transfer else {
             return;
         };
         let remaining = Budget::new(start, TIMEOUT_CYCLES).remaining(cycles());
@@ -198,5 +273,18 @@ impl<D> Drop for AsyncDisplay<'_, D> {
     fn drop(&mut self) {
         // A blocking caller can now finish any staged transfer using DONE.
         with_interrupts_masked(|| self.lcd.spi.port.mask_interrupt());
+    }
+}
+
+// Exercise the real Drop implementation without polling a timer. A
+// cancelled draw owns no part of the transport's DMA reservation.
+#[cfg(kani)]
+pub(super) fn abandon_writer(lcd: &mut Display, forget: bool) {
+    let writer = AsyncDisplay {
+        lcd,
+        delay: &mut (),
+    };
+    if forget {
+        core::mem::forget(writer);
     }
 }

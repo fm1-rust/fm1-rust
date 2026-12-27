@@ -710,7 +710,7 @@ Run the same bounded checks as CI from the workspace root on Linux.
 ```sh
 cargo +stable install --locked kani-verifier --version 0.68.0
 cargo kani setup
-cargo kani -p fm1 --lib --features audio,bluetooth,firmware-update,cpu1-probe,usb-host,usb-log \
+cargo kani -p fm1 --lib --features async-display,audio,bluetooth,firmware-update,cpu1-probe,usb-host,usb-log \
     -Z stubbing --output-format terse -j 1 -Z unstable-options \
     --harness-timeout 180 --cbmc-args --max-field-sensitivity-array-size 4
 ```
@@ -729,7 +729,12 @@ two frames per half for the copy and covers all supported frame
 counts for interval estimation. The SPI1 proofs run
 a reset command and a DMA transfer through the simulated HAL. They check
 strip bounds and show that late completion after timeout cannot release
-the strip. The full startup proof models the HAL transfers and checks
+the strip. The row harnesses check both DMA base addresses, arbitrary
+byte counts, and a one-row render while the other half is reserved.
+They model cancellation at the wait by discarding the prepared row and
+dropping or forgetting the writer. Host replays poll the drawing future
+itself and check the bytes observed at completion.
+The full startup proof models the HAL transfers and checks
 success or a stall at any of the eight submissions. Host tests also
 exercise the final UTF-8 conversion.
 These checks cannot establish bus timing, DMA coherence, or behavior
@@ -1162,6 +1167,26 @@ handle that can mask the interrupt while leaving DONE latched. The
 display checks and acknowledges DONE before reusing the strip. Dropping
 a waiter leaves any pending transfer with the display. A timeout disables
 SPI1 and reserves the strip until reset, even if DONE arrives later.
+
+For a palette or another pixel format, render directly into SPI1's existing
+3,840-byte strip. The callback gets the absolute panel row and exactly
+`width` pairs. Fill every pair in big-endian RGB565 order. For example,
+this draws alternating black and white lines without a second allocation.
+
+```rust,ignore
+writer.write_rect_rows(x, y, width, height, |row, pixels| {
+    let color = if row & 1 == 0 { 0xffff_u16 } else { 0 };
+    pixels.fill(color.to_be_bytes());
+}).await?;
+```
+
+The driver opens one window. Up to 1,920 pixels fit in one transfer.
+For larger rectangles it renders up to 960 pixels in complete rows while
+SPI1 sends the previous half. A 240 x 240 draw uses two DMA transfers
+for the window parameters and 60 for pixels. Success includes the last
+transfer. Dropping the future can leave a partial rectangle. Start a fresh
+rectangle to redraw it. The display waits for outstanding DMA before
+reusing that memory, even if the writer was forgotten.
 
 For a solid color, call `writer.fill_rect(x, y, width, height, rgb565).await?`.
 SPI1 replays one strip from the BSP's SRAM across a single panel window.

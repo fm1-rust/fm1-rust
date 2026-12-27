@@ -379,7 +379,7 @@ impl<'a> Session<'a> {
         }
         let len = self.spi.dma_count(count)?;
         let bytes = (&raw mut DMA_BUFFER).cast::<u8>();
-        self.spi.transfer = Transfer::Pending(cycles());
+        self.spi.transfer = Transfer::Pending(cycles(), super::Region::Whole);
         with_interrupts_masked(|| {
             self.spi.port.prepare(true);
             // SAFETY: The session owns full-duplex SPI1. The priming byte
@@ -399,7 +399,7 @@ impl<'a> Session<'a> {
     }
 
     fn retire(&mut self) -> Result<(), Error> {
-        if let Transfer::Pending(start) = self.spi.transfer {
+        if let Transfer::Pending(start, _) = self.spi.transfer {
             self.spi.wait_done(start)?;
             // The same ordering is required when cancellation discards RX.
             ssync();
@@ -449,7 +449,7 @@ impl<'a> Session<'a> {
             self.spi.staging()?[..chunk.len()].copy_from_slice(chunk);
             let count = self.spi.dma_count(chunk.len())?;
             with_interrupts_masked(|| self.spi.port.prepare(true));
-            self.spi.submit_tx(count);
+            self.spi.submit_tx(count, super::Region::Whole);
             self.spi.wait_for_dma(delay).await;
             self.retire()?;
             words = rest;
