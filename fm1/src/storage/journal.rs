@@ -49,10 +49,28 @@ pub struct Save<'a, 's> {
 
 #[derive(Clone, Copy, Debug)]
 enum Phase {
-    Compare(usize),
+    Compare { offset: usize, confirming: bool },
     Program(Part),
     Verify(Part),
     Finished(Result<Progress, Error>),
+}
+
+// As in Store::save, a single stale read must not acknowledge an edit.
+// Only a complete second pass may finish without programming (None).
+fn compared(end: usize, len: usize, confirming: bool, equal: bool) -> Result<Option<Phase>, Error> {
+    match (equal, confirming) {
+        (false, false) => Ok(Some(Phase::Program(Part::Tag))),
+        (false, true) => Err(Error::Io),
+        (true, _) if end < len => Ok(Some(Phase::Compare {
+            offset: end,
+            confirming,
+        })),
+        (true, false) => Ok(Some(Phase::Compare {
+            offset: 0,
+            confirming: true,
+        })),
+        (true, true) => Ok(None),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -279,7 +297,10 @@ impl<'s> Journal<'s> {
             .latest
             .is_some_and(|(_, r)| r.len == bytes.len() && r.payload_crc == payload_crc)
         {
-            Phase::Compare(0)
+            Phase::Compare {
+                offset: 0,
+                confirming: false,
+            }
         } else {
             Phase::Program(Part::Tag)
         };
@@ -321,7 +342,7 @@ impl Save<'_, '_> {
         let mut scratch = [0; PAGE];
         let part = match self.phase {
             Phase::Finished(result) => return result,
-            Phase::Compare(offset) => {
+            Phase::Compare { offset, confirming } => {
                 if offset == self.bytes.len() {
                     return Ok(Progress::Complete);
                 }
@@ -333,13 +354,11 @@ impl Save<'_, '_> {
                     .store
                     .flash
                     .try_read(base + PAGE + offset, actual)?;
-                if actual != &self.bytes[offset..end] {
-                    self.phase = Phase::Program(Part::Tag);
-                } else if end == self.bytes.len() {
+                let equal = actual == &self.bytes[offset..end];
+                let Some(next) = compared(end, self.bytes.len(), confirming, equal)? else {
                     return Ok(Progress::Complete);
-                } else {
-                    self.phase = Phase::Compare(end);
-                }
+                };
+                self.phase = next;
                 return Ok(Progress::Pending);
             }
             Phase::Program(part) | Phase::Verify(part) => part,
@@ -392,6 +411,46 @@ impl Save<'_, '_> {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    // An arbitrary page on stable media. Either pass may misread it.
+    // Successful reads only, since Busy retries leave the phase intact.
+    #[kani::proof]
+    fn a_single_bad_comparison_cannot_skip_a_changed_page() {
+        let end: usize = kani::any();
+        let len: usize = kani::any();
+        kani::assume(0 < end && end <= len);
+        let same: bool = kani::any();
+        let fault_on_first: bool = kani::any();
+        let observed: bool = kani::any();
+        let first = compared(
+            end,
+            len,
+            false,
+            if fault_on_first { observed } else { same },
+        );
+        match first {
+            Ok(Some(Phase::Program(Part::Tag))) => return,
+            Ok(Some(Phase::Compare { offset, confirming })) => {
+                assert_eq!(confirming, end == len);
+                assert_eq!(offset, if confirming { 0 } else { end });
+            }
+            _ => panic!("a first pass cannot acknowledge a save"),
+        }
+        // When the second pass revisits this page, it must catch a
+        // previously hidden mismatch before advancing or completing.
+        let second = compared(end, len, true, if fault_on_first { same } else { observed });
+        kani::cover!(!same && end < len);
+        kani::cover!(!same && end == len);
+        kani::cover!(matches!(second, Ok(None)));
+        match second {
+            Err(Error::Io) => (),
+            Ok(None) => assert!(same && end == len),
+            Ok(Some(Phase::Compare { offset, confirming })) => {
+                assert!(same && end < len && offset == end && confirming);
+            }
+            _ => panic!("unexpected confirmation result"),
+        }
+    }
 
     // One rotation step for any valid geometry. The caller stops preparing
     // after copies - 1 destinations if a committed copy exists.

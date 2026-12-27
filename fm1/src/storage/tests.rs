@@ -16,6 +16,8 @@ struct Model {
     ignore_write: bool,
     // Address, number of matching reads to skip, then reads to distort.
     bad_reads: Option<(usize, u8, u8)>,
+    // Address, matching reads to skip, then alternate source for one read.
+    stale_page: Option<(usize, u8, usize)>,
 }
 
 impl Default for Model {
@@ -42,6 +44,7 @@ impl Model {
             fail_read: None,
             ignore_write: false,
             bad_reads: None,
+            stale_page: None,
         }
     }
 
@@ -75,6 +78,16 @@ impl Nor for Model {
         assert!(out.len() <= PAGE);
         if self.fail_read == Some(off) {
             return Err(Error::Io);
+        }
+        if let Some((address, skip, source)) = self.stale_page
+            && address == off
+        {
+            if skip == 0 {
+                self.stale_page = None;
+                out.copy_from_slice(&self.bytes[source..source + out.len()]);
+                return Ok(());
+            }
+            self.stale_page = Some((address, skip - 1, source));
         }
         out.copy_from_slice(&self.bytes[off..off + out.len()]);
         // Corrupt only the bytes returned to the driver.
