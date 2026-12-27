@@ -61,6 +61,17 @@ frame first. If accepted, the returned tail borrows only the staging block.
 The worker can reuse the input planes before the USB writer receives the
 tail. Neither operation adds a queue.
 
+### Rendering ahead on CPU1
+
+Place a [`queue::PcmQueue`] in shared SRAM and split it once. CPU1 can
+prepare up to two 128-frame mixes while CPU0 services ALNK0. This adds
+up to two blocks of latency. The hardware refill period stays at 2.90 ms.
+[`queue::Consumer::take_window`] lets a lower-priority task check whether
+both slots have filled again within a chosen time after a good refill.
+Measure any background work on the board and track late refills and
+missing blocks. Neither interrupt latency nor transfer duration is bounded
+by this check.
+
 ### Deadline and starvation reporting
 
 Use `Stats::record_detailed` once per service to get the entry gap, total

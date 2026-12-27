@@ -140,32 +140,48 @@ pub(super) fn check(elf: &Elf<'_>) -> Result<()> {
         (NoAck, 0, 0, 1),
         (StaleAck, 0, 0, 1),
     ] {
-        run(elf, case, op, address, result)?;
+        run(elf, case, op, address, result, &PAYLOAD)?;
+    }
+    // Compare both rendezvous policies on a full page. A stale or absent
+    // acknowledgment must leave the NOR untouched under either policy.
+    let page: Vec<_> = (0..=u8::MAX).collect();
+    for (case, op) in [(ReadPage, 1), (Program, 2), (ReadPage, 5), (Program, 6)] {
+        run(elf, case, op, 0xd_8f00, 0, &page)?;
+        run(elf, NoAck, op, 0xd_8f00, 1, &page)?;
+        run(elf, StaleAck, op, 0xd_8f00, 1, &page)?;
     }
     Ok(())
 }
 
-fn run(elf: &Elf<'_>, case: Case, op: u32, address: u32, result: u32) -> Result<()> {
+fn run(
+    elf: &Elf<'_>,
+    case: Case,
+    op: u32,
+    address: u32,
+    result: u32,
+    payload: &[u8],
+) -> Result<()> {
     let mut mem = Memory::with_code(elf, 0x01c0_0000..0x01c8_0000)?;
     mem.data.push(Region {
         start: STACK - 1024,
         data: vec![0; 1024],
         writable: true,
     });
-    let len = if matches!(op, 1 | 2) {
-        PAYLOAD.len() as u32
+    let reading = matches!(op, 1 | 5);
+    let len = if reading || matches!(op, 2 | 6) {
+        u32::try_from(payload.len())?
     } else {
         0
     };
     if len != 0 {
         mem.data.push(Region {
             start: PAGE,
-            data: if op == 1 {
-                vec![0x55; PAYLOAD.len()]
+            data: if reading {
+                payload.iter().map(|b| !b).collect()
             } else {
-                PAYLOAD.to_vec()
+                payload.to_vec()
             },
-            writable: op == 1,
+            writable: reading,
         });
     }
     // LLVM can lower the peer dispatch to a table of branch offsets or
@@ -187,12 +203,16 @@ fn run(elf: &Elf<'_>, case: Case, op: u32, address: u32, result: u32) -> Result<
     let live = symbol(elf, "fm1_cpu1_live_reply")?;
     let reset = matches!(case, StuckBusy | StuckSpi);
     let q = &mut bus.events;
-    // The 5 ms deadline spans both waits and a TIMER4 wrap. A stale
-    // acknowledgment permits neither a request nor a flash command.
+    // TIMER4 runs at 24 MHz. The two try operations wait 250 us, all
+    // others wait 5 ms. A single deadline spans both waits and a wrap.
+    let peer_ticks = if matches!(op, 5 | 6) { 6_000 } else { 120_000 };
+    // Starting at MAX, the first tick after wrap has elapsed time 1.
+    // Check the last permitted poll and the first expired one.
+    let expired = peer_ticks - 1;
     q.push_back(Csync);
     if case == Held {
         q.extend([Read(live, 0), Read(0x01ee_e004, 2)]);
-        transfer(&mut bus, case);
+        transfer(&mut bus, case, address, payload);
     } else {
         // A peer outside the managed bootstrap still needs to acknowledge
         // if its hardware reports RUN with HOLD clear.
@@ -203,14 +223,24 @@ fn run(elf: &Elf<'_>, case: Case, op: u32, address: u32, result: u32) -> Result<
         }
         q.extend([Read(TICKS, u32::MAX), Read(TICKS, 0)]);
         if case == StaleAck {
-            q.extend([Read(ack, ACK), Read(TICKS, 119_999)]);
+            q.extend([
+                Read(ack, ACK),
+                Read(TICKS, expired - 1),
+                Read(ack, ACK),
+                Read(TICKS, expired),
+            ]);
         } else {
             q.extend([Read(ack, 0), Write(request, REQUEST), Csync, Read(TICKS, 1)]);
             if case == NoAck {
-                q.extend([Read(ack, 0), Read(TICKS, 119_999)]);
+                q.extend([
+                    Read(ack, 0),
+                    Read(TICKS, expired - 1),
+                    Read(ack, 0),
+                    Read(TICKS, expired),
+                ]);
             } else {
                 q.extend([Read(ack, ACK), Ssync, Csync]);
-                transfer(&mut bus, case);
+                transfer(&mut bus, case, address, payload);
             }
             if !reset {
                 bus.events.extend([Ssync, Csync, Write(request, 0), Csync]);
@@ -253,7 +283,7 @@ fn run(elf: &Elf<'_>, case: Case, op: u32, address: u32, result: u32) -> Result<
             assert_eq!((cpu.regs[0], cpu.sp), (result, STACK), "{case:?}");
             assert_eq!(cpu.ie, icfg & 0x200 != 0);
             if case == ReadPage {
-                assert_eq!(bus.mem.data[1].data, PAYLOAD);
+                assert_eq!(bus.mem.data[1].data, payload);
             }
             return Ok(());
         }
@@ -264,7 +294,7 @@ fn run(elf: &Elf<'_>, case: Case, op: u32, address: u32, result: u32) -> Result<
     Err(format!("{case:?} exceeded instruction budget").into())
 }
 
-fn transfer(bus: &mut Flash, case: Case) {
+fn transfer(bus: &mut Flash, case: Case, address: u32, payload: &[u8]) {
     if case == ContinuousRead {
         bus.events.push_back(Read(SFC, 0x401));
         return;
@@ -293,6 +323,7 @@ fn transfer(bus: &mut Flash, case: Case) {
         Write(SPI, 0x5029),
         Csync,
     ]);
+    let [_, hi, mid, lo] = address.to_be_bytes();
     match case {
         Probe(id) => bus.command(&[0x9f], &[id, 0x60, 0x14]),
         Held => bus.command(&[0x9f], &[0x85, 0x60, 0x14]),
@@ -310,12 +341,16 @@ fn transfer(bus: &mut Flash, case: Case) {
             expect_reset(bus, 0xa4);
             return;
         }
-        ReadPage => bus.command(&[3, 0x0d, 0x81, 0x23], &PAYLOAD),
+        ReadPage => bus.command(&[3, hi, mid, lo], payload),
         Program | Erase | Rejected | StuckBusy => {
             bus.command(&[6], &[]);
             bus.command(&[5], &[if case == Rejected { 1 } else { 2 }]);
             match case {
-                Program => bus.command(&[2, 0x0d, 0x81, 0x23, 0x80, 0, 0xff], &[]),
+                Program => {
+                    let mut tx = vec![2, hi, mid, lo];
+                    tx.extend_from_slice(payload);
+                    bus.command(&tx, &[]);
+                }
                 Erase | StuckBusy => bus.command(&[0x20, 0x0d, 0x90, 0], &[]),
                 _ => (),
             }
@@ -328,7 +363,8 @@ fn transfer(bus: &mut Flash, case: Case) {
                 expect_reset(bus, 0xa5);
                 return;
             }
-            bus.events.push_back(Read(TICKS, 1));
+            // Even a brief rendezvous must wait for the NOR after issue.
+            bus.events.push_back(Read(TICKS, 47_999_999));
             bus.command(&[5], &[0]);
             bus.command(&[4], &[]);
         }

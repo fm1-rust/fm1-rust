@@ -161,9 +161,10 @@ const BUF: usize = 0x11c08;
 const TICKS: usize = 0x10804;
 const RESET: usize = 0x10000;
 // TIMER4 counts 24,000 ticks per millisecond. Use wrapping differences
-// for the 5 ms rendezvous and 2 s NOR deadlines, both below one wrap.
+// for the rendezvous and NOR deadlines, all below one wrap.
 const TICKS_PER_MS: u32 = 24_000;
 const PEER_TIMEOUT: u32 = 5 * TICKS_PER_MS;
+const TRY_PEER_TIMEOUT: u32 = TICKS_PER_MS / 4;
 const NOR_TIMEOUT: u32 = 2_000 * TICKS_PER_MS;
 
 // These accessors must inline even when normal BSP helpers live in XIP.
@@ -188,7 +189,7 @@ fn sync() {
 }
 
 #[inline(always)]
-fn acquire() -> Peer {
+fn acquire(timeout: u32) -> Peer {
     let mut start = 0;
     Peer::acquire(
         LIVE_REPLY.load(SeqCst),
@@ -199,11 +200,11 @@ fn acquire() -> Peer {
                 start = read(TICKS);
             }
             let expected = if requested { ACK } else { 0 };
-            // Share one 5 ms deadline between draining and acknowledging.
+            // Share one deadline between draining and acknowledging.
             // The poll count also bounds refusal if TIMER4 has stopped.
             let mut remaining = 100_000u32;
             while remaining != 0 {
-                if read(TICKS).wrapping_sub(start) >= PEER_TIMEOUT {
+                if read(TICKS).wrapping_sub(start) >= timeout {
                     break;
                 }
                 if ACK_WORD.0.load(SeqCst) == expected {
@@ -225,6 +226,13 @@ fn acquire() -> Peer {
 #[unsafe(link_section = ".fm1_storage_ram")]
 #[inline(never)]
 unsafe extern "C" fn transfer(op: Op, address: usize, page: &mut [u8; PAGE], len: usize) -> u32 {
+    // A deferred page can retry if CPU1 misses the 250 us rendezvous.
+    // Once admitted, use the same NOR commands and completion deadline.
+    let (op, timeout) = match op {
+        Op::TryRead => (Op::Read, TRY_PEER_TIMEOUT),
+        Op::TryProgram => (Op::Program, TRY_PEER_TIMEOUT),
+        _ => (op, PEER_TIMEOUT),
+    };
     let Some((data, _)) = page.split_at_mut_checked(len) else {
         return RANGE;
     };
@@ -241,7 +249,7 @@ unsafe extern "C" fn transfer(op: Op, address: usize, page: &mut [u8; PAGE], len
     }
     let mut result = BUSY;
     if core == 0 {
-        let peer = acquire();
+        let peer = acquire(timeout);
         #[cfg(feature = "cpu1-probe")]
         let check = op == Op::CheckPeer;
         #[cfg(not(feature = "cpu1-probe"))]

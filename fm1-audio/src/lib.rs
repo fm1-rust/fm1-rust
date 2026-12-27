@@ -4,6 +4,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod mix;
+pub mod queue;
 #[cfg(feature = "resample")]
 pub mod resample;
 mod timing;

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Queue two pre-rendered stereo mixes with `queue::PcmQueue`. A consumer
+  can check once per successful, current refill whether both slots have
+  filled again soon enough to attempt a short background operation.
+
 ## 0.3.1 (2026-12-26)
 
 ### Added

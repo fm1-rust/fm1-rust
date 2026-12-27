@@ -5,6 +5,8 @@
 //! With a live CPU1, each raw transfer can wait up to 5 ms with CPU0
 //! interrupts masked. Even a probe or read can miss a 2.90 ms audio refill
 //! deadline and return [`Error::Busy`] before issuing a flash command.
+//! For incremental writes to pre-erased space, see [`Store::journal`].
+//! The application must qualify its own scheduling window on hardware.
 //!
 //! Choose a stable four-byte application identifier. Version and validate
 //! the application's byte encoding separately from this storage format.
@@ -13,8 +15,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crc::{Digest, NoTable};
 
 mod chip;
+mod journal;
 #[cfg(all(fm1, feature = "firmware-update"))]
 pub(crate) use chip::Staging;
+pub use journal::{Journal, Progress, Save};
 #[cfg(any(fm1, test, kani))]
 mod partition;
 #[cfg(test)]
@@ -124,6 +128,15 @@ trait Nor: core::fmt::Debug {
     fn read(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error>;
     fn program(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Error>;
     fn erase(&mut self, offset: usize) -> Result<(), Error>;
+
+    // Busy must mean no command was issued. The board overrides these
+    // methods to shorten only the wait for a CPU1 checkpoint.
+    fn try_read(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
+        self.read(offset, out)
+    }
+    fn try_program(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Error> {
+        self.program(offset, bytes)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -146,14 +159,16 @@ pub struct Store<'a> {
     layout: Layout,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Record {
     generation: u32,
     len: usize,
     payload_crc: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Bank {
     Blank,
     Occupied,
@@ -161,16 +176,61 @@ enum Bank {
     Valid(Record),
 }
 
+// A bad read can hide a commit or temporarily complete a torn one. On
+// stable media with at most one faulty inspection, two matching results
+// include at least one accurate observation. Never erase on a split vote.
+fn confirm(
+    first: Bank,
+    second: Bank,
+    retry: impl FnOnce() -> Result<Bank, Error>,
+) -> Result<Bank, Error> {
+    if first == second {
+        return Ok(first);
+    }
+    // Only an independently confirmed commit can resolve a disagreement.
+    // A conflict about free space or ownership requires a fresh scan.
+    let candidate = match (first, second) {
+        (Bank::Valid(_), Bank::Valid(_)) => return Err(Error::Io),
+        (Bank::Valid(_), _) => first,
+        (_, Bank::Valid(_)) => second,
+        _ => return Err(Error::Io),
+    };
+    if retry()? == candidate {
+        Ok(candidate)
+    } else {
+        Err(Error::Io)
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn one_bad_inspection_cannot_change_the_selected_bank() {
+    // Abstract one complete scan, including its header and payload reads.
+    // At most one of the three observations can differ from stable NOR.
+    let real: Bank = kani::any();
+    let fault: Bank = kani::any();
+    let bad: u8 = kani::any();
+    let read = |i: u8| if i == bad { fault } else { real };
+    let result = confirm(read(0), read(1), || Ok(read(2)));
+    assert!(result == Ok(real) || result == Err(Error::Io));
+    if matches!(real, Bank::Valid(_)) && matches!(fault, Bank::Occupied) {
+        assert_eq!(result, Ok(real));
+        kani::cover!(bad == 0);
+    }
+    kani::cover!(bad == 0 && matches!(real, Bank::Incomplete) && matches!(fault, Bank::Valid(_)));
+}
+
+fn newer(candidate: u32, current: u32) -> bool {
+    (1..0x8000_0000).contains(&candidate.wrapping_sub(current))
+}
+
 fn newest(banks: [Bank; 2]) -> Option<(usize, Record)> {
     match banks {
-        [Bank::Valid(a), Bank::Valid(b)] => {
-            let distance = b.generation.wrapping_sub(a.generation);
-            Some(if (1..0x8000_0000).contains(&distance) {
-                (1, b)
-            } else {
-                (0, a)
-            })
-        }
+        [Bank::Valid(a), Bank::Valid(b)] => Some(if newer(b.generation, a.generation) {
+            (1, b)
+        } else {
+            (0, a)
+        }),
         [Bank::Valid(a), _] => Some((0, a)),
         [_, Bank::Valid(b)] => Some((1, b)),
         _ => None,
@@ -226,7 +286,14 @@ impl Store<'_> {
         Ok(true)
     }
 
+    // Blocking scans only. A live save uses the prevalidated destinations.
     fn inspect(&mut self, base: usize, tag: &[u8; 12]) -> Result<Bank, Error> {
+        let first = self.inspect_once(base, tag)?;
+        let second = self.inspect_once(base, tag)?;
+        confirm(first, second, || self.inspect_once(base, tag))
+    }
+
+    fn inspect_once(&mut self, base: usize, tag: &[u8; 12]) -> Result<Bank, Error> {
         let mut found = [0; 12];
         self.flash.read(base, &mut found)?;
         if found != *tag {
@@ -288,16 +355,20 @@ impl Store<'_> {
                 _ => Err(Error::Corrupt),
             };
         };
+        self.load_record(bases[index], record, out).map(Some)
+    }
+
+    fn load_record(&mut self, base: usize, record: Record, out: &mut [u8]) -> Result<usize, Error> {
         if out.len() < record.len {
             return Err(Error::BufferTooSmall(record.len));
         }
         for (page, part) in out[..record.len].chunks_mut(PAGE).enumerate() {
-            self.flash.read(bases[index] + (1 + page) * PAGE, part)?;
+            self.flash.read(base + (1 + page) * PAGE, part)?;
         }
         if RECORD.checksum(&out[..record.len]) != record.payload_crc {
             return Err(Error::Io);
         }
-        Ok(Some(record.len))
+        Ok(record.len)
     }
 
     fn matches(&mut self, offset: usize, bytes: &[u8]) -> Result<bool, Error> {
@@ -347,7 +418,13 @@ impl Store<'_> {
         let (bases, tag) = self.pair(slot)?;
         let banks = self.banks(bases, &tag)?;
         let (next, generation) = if let Some((current, record)) = newest(banks) {
-            if bytes.len() == record.len && self.matches(bases[current] + PAGE, bytes)? {
+            let payload = bases[current] + PAGE;
+            if bytes.len() == record.len && self.matches(payload, bytes)? {
+                // A false match would acknowledge bytes that were never
+                // written. Confirm equality before skipping the write.
+                if !self.matches(payload, bytes)? {
+                    return Err(Error::Io);
+                }
                 return Ok(());
             }
             (1 - current, record.generation.wrapping_add(1))
@@ -383,6 +460,7 @@ impl Store<'_> {
     /// Explicitly erase unrecognized copies in this slot. This destroys any
     /// foreign contents there. It preserves every valid record for this owner.
     /// Use after an intentional firmware change or a torn ownership tag/erase.
+    /// Both inspections must agree that a copy is foreign before erasure.
     ///
     /// # Errors
     /// Reports invalid slot indices, bus errors, or an erase that failed verification.

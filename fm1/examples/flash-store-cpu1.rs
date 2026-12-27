@@ -25,7 +25,7 @@ mod target {
         },
         embedded_hal::delay::DelayNs,
         panel::{Button, Leds},
-        storage::{self, Error, Store},
+        storage::{self, Error, Progress, Store},
         time::{Timers, cycles},
     };
     use static_cell::ConstStaticCell;
@@ -291,15 +291,17 @@ mod target {
             }
             if let (Ok(s), Ok(old)) = (&mut store, current) {
                 let next = old.map_or(0, |i| i ^ 1);
-                let result = s.save(0, &PATCH[next]).map_err(flash_error).and_then(|()| {
-                    if variation(s)? != Some(next) {
-                        Err("Patch readback mismatch")
-                    } else if !send_job(JOB.load(Ordering::Relaxed).wrapping_add(1)) {
-                        Err("Saved - CPU1 stalled")
-                    } else {
-                        Ok(())
-                    }
-                });
+                let result = save_patch(s, &PATCH[next])
+                    .map_err(flash_error)
+                    .and_then(|()| {
+                        if variation(s)? != Some(next) {
+                            Err("Patch readback mismatch")
+                        } else if !send_job(JOB.load(Ordering::Relaxed).wrapping_add(1)) {
+                            Err("Saved - CPU1 stalled")
+                        } else {
+                            Ok(())
+                        }
+                    });
                 match result {
                     Ok(()) => {
                         line(
@@ -321,6 +323,28 @@ mod target {
                 details(&mut line, boot, negative, positive);
             }
         }
+    }
+
+    fn save_patch(store: &mut Store<'_>, bytes: &[u8; 4]) -> Result<(), Error> {
+        // A one-slot journal keeps the ordinary demo's exact layout. The
+        // worker is live but audio is stopped, so preparation can erase.
+        let mut journal = store.journal(0..1)?;
+        if journal.prepared() == 0 {
+            journal.prepare_one()?;
+        }
+        // The tag, single payload page, and commit each take a program
+        // and a read. Allow a comparison and nine missed checkpoints.
+        // A playing application would wait for a new window each time.
+        let mut save = journal.begin_save(bytes)?;
+        for _ in 0..16 {
+            match save.try_step() {
+                Ok(Progress::Complete) => return Ok(()),
+                Ok(Progress::Pending) | Err(Error::Busy) => (),
+                Ok(Progress::NeedsErase) => return Err(Error::Io),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::Busy)
     }
 
     fn flash_error(error: Error) -> &'static str {
