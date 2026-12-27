@@ -22,8 +22,21 @@ static TRANSFERS: AtomicU32 = AtomicU32::new(0);
 static STALL: AtomicU32 = AtomicU32::new(0);
 static TIME: AtomicU32 = AtomicU32::new(0);
 
+// All existing callers publish from the base. The row proofs select the
+// expected address independently of the production offset calculation.
+static SECOND: AtomicBool = AtomicBool::new(false);
+
+fn expected_base() -> *const u8 {
+    let base = (&raw const DMA_BUFFER).cast::<u8>();
+    if SECOND.load(Relaxed) {
+        base.wrapping_add(CHUNK / 2)
+    } else {
+        base
+    }
+}
+
 unsafe extern "C" fn publish(bytes: *const u8, len: u32) {
-    assert_eq!(bytes, (&raw const DMA_BUFFER).cast::<u8>());
+    assert_eq!(bytes, expected_base());
     assert!(len != 0 && len as usize <= CHUNK);
     assert_eq!(PUBLISHED.swap(len, Relaxed), 0);
 }
@@ -47,7 +60,7 @@ fn write(address: usize, value: u32) {
         0x11d04 => BAUD.store(value, Relaxed),
         0x11d0c => {
             assert_ne!(PUBLISHED.load(Relaxed), 0);
-            assert_eq!(value, bus_address(&raw const DMA_BUFFER));
+            assert_eq!(value, bus_address(expected_base()));
             assert!(!ADDRESSED.swap(true, Relaxed));
         }
         0x11d10 => {
@@ -78,7 +91,7 @@ fn spi1_dma_footprint() {
     let mut spi = display_port().start_spi();
     let initial = match kani::any::<u8>() {
         0 => Transfer::Idle,
-        1 => Transfer::Pending(kani::any()),
+        1 => Transfer::Pending(kani::any(), Region::Whole),
         _ => Transfer::Faulted,
     };
     spi.transfer = initial;
@@ -87,10 +100,16 @@ fn spi1_dma_footprint() {
     let idle = initial == Transfer::Idle;
     assert_eq!(spi.staging().is_ok(), idle);
 
+    #[cfg(feature = "async-display")]
+    if !idle {
+        let result = spi.render_half(0, 1, 1, &mut |_, _| unreachable!());
+        assert_eq!(result, Err(Error::Timeout));
+    }
+
     let result = spi.start_dma(len, kani::any());
     if idle && len != 0 && len <= CHUNK {
         assert_eq!(result, Ok(()));
-        assert!(matches!(spi.transfer, Transfer::Pending(_)));
+        assert!(matches!(spi.transfer, Transfer::Pending(_, Region::Whole)));
         assert_eq!(COUNT.load(Relaxed) as usize, len);
     } else {
         assert_eq!(
@@ -194,6 +213,129 @@ fn spi1_reset_command() {
     assert_eq!(CONTROL.load(Relaxed) & (IRQ_ENABLE | DONE), 0);
     assert_eq!(spi.transfer == Transfer::Faulted, stall);
     assert_eq!(result, if stall { Err(Error::Timeout) } else { Ok(()) });
+}
+
+// A row writer can be dropped or forgotten while the next half has
+// already been rendered. Start at that suspension point. Only the
+// transport survives. The IRQ merely masks the source and never retires
+// a transfer. One row and a single completion poll fit in three unwinds.
+#[cfg(feature = "async-display")]
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(crate::gpio::update_latch, ignore_gpio)]
+#[kani::stub(crate::registers::read, read)]
+#[kani::stub(crate::registers::write, write)]
+#[kani::stub(crate::registers::modify, init_modify)]
+#[kani::stub(crate::time::cycles, clock)]
+#[kani::stub(super::fm1_dma_publish, publish)]
+fn spi1_cancelled_rows_keep_dma_owned() {
+    let mut lcd = Display {
+        spi: display_port().start_spi(),
+        visible: true,
+    };
+    let second: bool = kani::any();
+    let forget: bool = kani::any();
+    let complete: bool = kani::any();
+    let (active, free) = if second {
+        (rows::Half::Second, rows::Half::First)
+    } else {
+        (rows::Half::First, rows::Half::Second)
+    };
+    SECOND.store(second, Relaxed);
+    CONTROL.fetch_or(DONE, Relaxed);
+    let spi = &mut lcd.spi;
+    assert_eq!(spi.start_half(active, CHUNK / 2), Ok(()));
+    assert_eq!(CONTROL.load(Relaxed) & DONE, 0);
+    let pending = spi.transfer;
+    assert!(matches!(pending, Transfer::Pending(_, Region::Half(h)) if h == active));
+    assert!(spi.staging().is_err());
+    assert_eq!(spi.start_half(free, 2), Err(Error::Timeout));
+
+    // Derive the expected interval independently from the submitted
+    // address. Collapse the packed rows into one synthetic row so every
+    // possible nonempty half length is checked without a symbolic loop.
+    let width: u16 = kani::any();
+    kani::assume(width > 0 && usize::from(width) <= CHUNK / 4);
+    let expected =
+        (&raw mut DMA_BUFFER)
+            .cast::<u8>()
+            .wrapping_add(if second { 0 } else { CHUNK / 2 });
+    let mut called = false;
+    let rendered = spi.render_half(0, width, 1, &mut |y, line| {
+        assert!(!called);
+        called = true;
+        assert_eq!(y, 0);
+        assert_eq!(line.as_mut_ptr().cast::<u8>(), expected);
+        assert_eq!(line.len(), usize::from(width));
+        assert!(size_of_val(line) <= CHUNK / 2);
+        let index: usize = kani::any();
+        kani::assume(index < line.len());
+        line[index] = [0xaa, 0x55];
+    });
+    assert!(called);
+    assert_eq!(rendered, Ok((free, usize::from(width) * 2)));
+    kani::cover!(second && usize::from(width) == CHUNK / 4);
+
+    // Discard the prepared half and exercise both writer cleanup paths.
+    asynchronous::abandon_writer(&mut lcd, forget);
+    let spi = &mut lcd.spi;
+    assert!(spi.transfer == pending);
+    assert!(spi.staging().is_err());
+    assert_eq!(spi.start_dma(1, false), Err(Error::Timeout));
+    kani::cover!(second && forget && complete);
+    kani::cover!(!second && !forget && !complete);
+    if complete {
+        CONTROL.fetch_or(DONE, Relaxed);
+        assert!(spi.staging().is_err());
+        assert_eq!(spi.wait_dma(), Ok(()));
+        assert_eq!(CONTROL.load(Relaxed) & (DONE | IRQ_ENABLE), 0);
+        assert!(spi.staging().is_ok());
+    } else {
+        assert_eq!(spi.wait_dma(), Err(Error::Timeout));
+        CONTROL.fetch_or(DONE, Relaxed);
+        assert_eq!(spi.wait_dma(), Err(Error::Timeout));
+        assert!(spi.staging().is_err());
+        assert_eq!(spi.start_half(free, 2), Err(Error::Timeout));
+        let result = spi.render_half(0, 1, 1, &mut |_, _| unreachable!());
+        assert_eq!(result, Err(Error::Timeout));
+    }
+}
+
+// Both half offsets are exercised with arbitrary lengths, including
+// zero, odd lengths, and lengths that would cross the bank boundary.
+#[cfg(feature = "async-display")]
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(crate::gpio::update_latch, ignore_gpio)]
+#[kani::stub(crate::registers::read, read)]
+#[kani::stub(crate::registers::write, write)]
+#[kani::stub(crate::registers::modify, init_modify)]
+#[kani::stub(crate::time::cycles, clock)]
+#[kani::stub(super::fm1_dma_publish, publish)]
+fn spi1_half_dma_footprint() {
+    let mut spi = display_port().start_spi();
+    let second: bool = kani::any();
+    let bytes: usize = kani::any();
+    SECOND.store(second, Relaxed);
+    let half = if second {
+        rows::Half::Second
+    } else {
+        rows::Half::First
+    };
+    let writes = WRITES.load(Relaxed);
+    let result = spi.start_half(half, bytes);
+    if bytes > 0 && bytes <= CHUNK / 2 && bytes & 1 == 0 {
+        assert_eq!(result, Ok(()));
+        assert_eq!(COUNT.load(Relaxed) as usize, bytes);
+        assert!(matches!(spi.transfer, Transfer::Pending(_, Region::Half(h)) if h == half));
+        assert!(spi.staging().is_err());
+        kani::cover!(second && bytes == CHUNK / 2);
+    } else {
+        assert_eq!(result, Err(Error::InvalidRegion));
+        assert!(spi.transfer == Transfer::Idle);
+        assert_eq!(WRITES.load(Relaxed), writes);
+        kani::cover!(bytes == CHUNK / 2 + 2);
+    }
 }
 
 // Check each kind of transfer through the HAL above. For the eight-transfer

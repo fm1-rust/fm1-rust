@@ -15,6 +15,8 @@ pub mod sd;
 
 #[cfg(kani)]
 mod proofs;
+#[cfg(feature = "async-display")]
+mod rows;
 
 use crate::{
     dma::{Budget, Decision},
@@ -75,12 +77,31 @@ struct Spi1 {
     clock: SpiClock,
 }
 
-// Only Idle lends out the strip. Neither cancelling the waiter nor
-// disabling the controller can move a timed-out transfer back to Idle.
+// Legacy writes and card transfers reserve the entire allocation. Only
+// a row transfer permits simultaneous rendering in the other half.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Region {
+    Whole,
+    #[cfg(feature = "async-display")]
+    Half(rows::Half),
+}
+
+impl Region {
+    fn offset(self) -> usize {
+        match self {
+            Self::Whole => 0,
+            #[cfg(feature = "async-display")]
+            Self::Half(half) => half.offset(),
+        }
+    }
+}
+
+// The transport retains this reservation even if the future is forgotten.
+// Faulted permanently excludes both halves, including after a late DONE.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Transfer {
     Idle,
-    Pending(u32),
+    Pending(u32, Region),
     Faulted,
 }
 
@@ -239,7 +260,7 @@ impl Display {
     /// Returns [`Error::Timeout`] if SPI1 stalls or a previous transfer failed.
     pub fn flush(&mut self) -> Result<(), Error> {
         self.spi.check_panel()?;
-        if matches!(self.spi.transfer, Transfer::Pending(_)) {
+        if matches!(self.spi.transfer, Transfer::Pending(..)) {
             self.spi.wait_dma()?;
             if !self.visible {
                 self.spi.command(0x29)?;
@@ -339,7 +360,7 @@ impl Spi1 {
     fn check_idle(&self) -> Result<(), Error> {
         match self.transfer {
             Transfer::Idle => Ok(()),
-            Transfer::Pending(_) | Transfer::Faulted => Err(Error::Timeout),
+            Transfer::Pending(..) | Transfer::Faulted => Err(Error::Timeout),
         }
     }
 
@@ -364,7 +385,7 @@ impl Spi1 {
         self.check_panel()?;
         let len = self.dma_count(len)?;
         self.begin(true, interrupt);
-        self.submit_tx(len);
+        self.submit_tx(len, Region::Whole);
         Ok(())
     }
 
@@ -379,17 +400,18 @@ impl Spi1 {
             .ok_or(Error::InvalidRegion)
     }
 
-    // Both the display and the card prepare an idle transmitter and use
-    // a count checked against this strip by dma_count.
-    fn submit_tx(&mut self, len: NonZeroU32) {
-        self.transfer = Transfer::Pending(cycles());
-
-        let bytes = (&raw const DMA_BUFFER).cast::<u8>();
-        // SAFETY: The checked prefix fits the sole four-byte-aligned,
-        // initialized SRAM strip, permanently reserved for SPI1. Publish
-        // it through the opaque CSYNC call before writing ADR and CNT.
-        // Pending excludes CPU mutation until fresh DONE is acknowledged.
-        // On timeout Faulted keeps the strip reserved even after late DONE.
+    fn submit_tx(&mut self, len: NonZeroU32, region: Region) {
+        self.transfer = Transfer::Pending(cycles(), region);
+        let bytes = (&raw const DMA_BUFFER)
+            .cast::<u8>()
+            .wrapping_add(region.offset());
+        // SAFETY: All callers checked Idle and a nonzero length <= CHUNK
+        // with dma_count and prepared SPI1 for fresh DONE. start_half also
+        // checks the half length. Both offsets are multiples of four in
+        // the permanently allocated, initialized, aligned strip. Publish
+        // through CSYNC before ADR and CNT. Pending excludes whole-strip
+        // access and writes to this region until DONE is acknowledged.
+        // A timeout permanently excludes both halves.
         unsafe {
             fm1_dma_publish(bytes, len.get());
             self.port.start_dma(bus_address(bytes), len);
@@ -399,7 +421,7 @@ impl Spi1 {
     fn wait_dma(&mut self) -> Result<(), Error> {
         match self.transfer {
             Transfer::Idle => Ok(()),
-            Transfer::Pending(start) => self.finish(start),
+            Transfer::Pending(start, _) => self.finish(start),
             Transfer::Faulted => Err(Error::Timeout),
         }
     }
