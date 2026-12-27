@@ -8,8 +8,8 @@ use core::cell::Cell;
 
 fn finish(journal: &mut Journal<'_>, bytes: &[u8]) -> Result<Progress, Error> {
     let mut save = journal.begin_save(bytes)?;
-    // At most one compare, one program, and one read per payload page,
-    // plus program/read for the ownership tag and the commit.
+    // A changed save can compare once before programming and verifying
+    // the payload, tag and commit. An unchanged save only compares twice.
     for _ in 0..=4 + 3 * bytes.len().div_ceil(PAGE) {
         match save.try_step()? {
             Progress::Pending => (),
@@ -299,9 +299,9 @@ fn six_page_snapshot_uses_one_short_transfer_per_step_even_after_busy() {
     let mut ring = store.journal(0..1).expect("mount");
     live.set(true);
     // First write and verify tag, six payload pages and DONE. An
-    // identical retry only reads the six payload pages.
+    // identical retry reads the six payload pages twice.
     let bytes = [42; 6 * PAGE];
-    for steps in [16, 6] {
+    for steps in [16, 12] {
         let mut save = ring.begin_save(&bytes).expect("valid request");
         for n in 1..=steps {
             let before = calls.get();
@@ -317,7 +317,7 @@ fn six_page_snapshot_uses_one_short_transfer_per_step_even_after_busy() {
         }
         assert_eq!(save.try_step(), Ok(Progress::Complete));
     }
-    assert_eq!(calls.get(), 44);
+    assert_eq!(calls.get(), 56);
     assert_eq!(meter.flash.ops.len(), 8);
 }
 
@@ -475,4 +475,55 @@ fn a_single_read_cannot_finish_a_torn_commit_and_displace_the_survivor() {
         assert_eq!(reboot.load(&mut out), Ok(Some(3)));
         assert_eq!(&out, b"old");
     }
+}
+
+fn stale_page_case() -> (Model, [u8; 5], [u8; 5]) {
+    // An application appending its own little-endian CRC to each message
+    // naturally produces different payloads with the same outer checksum.
+    let message = |value: u8| {
+        let mut bytes = [value; 5];
+        bytes[1..].copy_from_slice(&RECORD.checksum(&[value]).to_le_bytes());
+        bytes
+    };
+    let a = message(b'A');
+    let b = message(b'B');
+    assert_ne!(a, b);
+    assert_eq!(RECORD.checksum(&a), RECORD.checksum(&b));
+
+    let mut flash = Model::default();
+    let mut store = flash.store();
+    let mut ring = store.journal(0..1).expect("mount");
+    assert_eq!(finish(&mut ring, &a), Ok(Progress::Complete));
+    assert_eq!(finish(&mut ring, &b), Ok(Progress::Complete));
+    // Skip both accurate inspections of B. Return A in place of B
+    // on the first payload read after inspection, exactly once.
+    flash.stale_page = Some((SECTOR + PAGE, 2, PAGE));
+    flash.ops.clear();
+    (flash, a, b)
+}
+
+#[test]
+fn a_stale_page_cannot_replace_the_latest_payload_on_load() {
+    let (mut flash, _, b) = stale_page_case();
+    let mut out = [0; 5];
+    assert_eq!(flash.store().load(0, &mut out), Err(Error::Io));
+    assert_eq!(flash.store().load(0, &mut out), Ok(Some(5)));
+    assert_eq!(out, b);
+    assert!(flash.ops.is_empty());
+}
+
+#[test]
+fn a_stale_page_cannot_acknowledge_a_return_to_the_previous_value() {
+    let (mut flash, a, b) = stale_page_case();
+    let mut store = flash.store();
+    let mut ring = store.journal(0..1).expect("mount");
+    assert_eq!(ring.prepared(), 0);
+    let result = finish(&mut ring, &a);
+    let mut reboot = store.journal(0..1).expect("reboot");
+    let mut out = [0; 5];
+    assert_eq!(reboot.load(&mut out), Ok(Some(5)));
+    assert_eq!(out, b);
+    assert_eq!(result, Err(Error::Io));
+    assert_eq!(finish(&mut reboot, &a), Ok(Progress::NeedsErase));
+    assert!(flash.ops.is_empty());
 }

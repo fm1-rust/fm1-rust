@@ -1,6 +1,6 @@
 [package]
 name = "fm1-audio"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version.workspace = true
 description = "Allocation-free stereo output, mixing, and resampling for the M-VAVE FM-1"

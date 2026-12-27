@@ -320,7 +320,7 @@ impl Store<'_> {
             self.flash.read(base + PAGE + offset, part)?;
             digest.update(part);
         }
-        // Keep the payload-only checksum to validate the second read in load().
+        // Keep the payload-only checksum to validate the bytes returned by load().
         let checksum = record_crc(digest.clone(), tag, &header);
         Ok(if checksum == u32::from_le_bytes(expected) {
             Bank::Valid(Record {
@@ -365,7 +365,10 @@ impl Store<'_> {
         for (page, part) in out[..record.len].chunks_mut(PAGE).enumerate() {
             self.flash.read(base + (1 + page) * PAGE, part)?;
         }
-        if RECORD.checksum(&out[..record.len]) != record.payload_crc {
+        // A stale page can have the same checksum as the selected
+        // payload. Confirm the caller's bytes against a fresh read.
+        let bytes = &out[..record.len];
+        if RECORD.checksum(bytes) != record.payload_crc || !self.matches(base + PAGE, bytes)? {
             return Err(Error::Io);
         }
         Ok(record.len)

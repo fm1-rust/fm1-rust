@@ -994,8 +994,9 @@ snapshot, at most three more fit before the next erase. Never mix other
 saves into that range. To spread wear further, reserve more slots at link
 time. Changing the geometry requires a migration.
 
-While stopped, mount the journal, restore with `load`, and call
-`prepare_one` until there is enough room or it returns false. Each call
+While stopped, mount the journal and restore with `load`. Both load APIs
+check the returned bytes against the checksum and a fresh payload read.
+Call `prepare_one` until there is enough room or it returns false. Each call
 can erase and verify one old copy. Preparation preserves the most recent
 commit and refuses unrecognized data. A torn tag or interrupted erase can
 block access to blank copies further around the ring. If `prepare_one`
@@ -1023,7 +1024,9 @@ match save.try_step() {
 
 A changed six-page payload normally takes sixteen successful steps. One
 program and one readback each cover the owner tag, six payload pages, and
-the final commit. A matching checksum triggers byte comparison first.
+the final commit. A matching length and checksum trigger a byte comparison
+first. An unchanged six-page payload takes twelve reads across two passes.
+If the second pass disagrees, the save returns `Error::Io` without writing.
 After cancellation or failure during a write, remount with playback
 stopped. This resolves a power loss or cancellation between writing and
 verifying the commit. Dropping the save does no work.
@@ -1582,13 +1585,13 @@ overstate free space. Keep the hardware stack monitor enabled.
 
 ## Use from another crate
 
-Add `fm1 = "0.3.4"` under `[dependencies]` in your application's
+Add `fm1 = "0.3.5"` under `[dependencies]` in your application's
 `Cargo.toml`, or create a new binary crate with the [published BSP][crate].
 
 ```sh
 cargo new --bin my-app
 cd my-app
-cargo add fm1@0.3.4
+cargo add fm1@0.3.5
 ```
 
 Keep the target specification in the application root so Cargo can load it
@@ -1596,7 +1599,7 @@ before building dependencies. The [blink example][blink-example] shows how
 to use `fm1::entry!` and supply a panic handler in `src/main.rs`.
 
 ```sh
-release=https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1/v0.3.4/fm1
+release=https://raw.githubusercontent.com/fm1-rust/fm1-rust/refs/tags/fm1/v0.3.5/fm1
 curl -fsSLo pi32v2-none.json "$release/targets/pi32v2-none.json"
 # For a new project, replace Cargo's generated main.rs with the blink example.
 curl -fsSLo src/main.rs "$release/examples/blink.rs"
@@ -1611,7 +1614,7 @@ startup code and linker script.
 (
   unset RUSTC RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET
   cargo install --locked --git https://github.com/fm1-rust/fm1-rust \
-    --tag fm1/v0.3.4 --no-default-features fm1-cli
+    --tag fm1/v0.3.5 --no-default-features fm1-cli
 )
 export RUSTC_BOOTSTRAP=1
 export CARGO_TARGET_PI32V2_NONE_LINKER="$PI32V2_BIN/ld.lld"
@@ -1784,7 +1787,7 @@ intentionally submit to this crate under the [MIT License][mit].
 [ble-cal]: https://github.com/hugelton/felucca-bsp/blob/135fe4ba3ae1c7988a0c95e41eda4cf22d556844/chip/fm1_rf_cal.h
 [blink-origin]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink-rust
 [c-blink]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink
-[blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/fm1/examples/blink.rs
+[blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.5/fm1/examples/blink.rs
 [rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-4
 [llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
 [audio-clock]: https://github.com/fm1-rust/fm1-rust/blob/main/docs/audio-clock/README.md
