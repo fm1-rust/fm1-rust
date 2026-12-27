@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.4 (2026-12-26)
 
 ### Added
 
@@ -13,7 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   peer with `UsbPort::probe`, monitor MIDI with `poll_for_disconnect`, and
   recover the port from either driver with `into_port`. The `usb-role`
   diagnostic exercises both directions without rebooting.
-
 - Let Bluetooth handlers borrow the CPU0 radio's WL82 AES engine.
   Track the first accelerator error until reset.
 - Add optional `bluetooth-trace` snapshots of the discovery handoff.
@@ -31,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking** Call `Radio::conn_start` once inside the current
   `Handler::connection_request` callback. The driver ignores deferred
   calls and calls after stopping or restarting the link.
+- Keep USB capture packets at 44 or 45 stereo frames while correcting
+  clock drift. Increase the FIFO from 384 to 512 frames to accommodate
+  brief polling gaps with 128-frame DAC blocks.
 
 ### Fixed
 

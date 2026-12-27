@@ -1,6 +1,6 @@
 [package]
 name = "fm1-rticx"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version.workspace = true
 description = "RTICX application support for the M-VAVE FM-1"
@@ -20,7 +20,8 @@ rtt-target = { version = "0.6.2", optional = true }
 [dev-dependencies]
 heapless = "0.9.4"
 fm1-audio.workspace = true
-fm1-controls.workspace = true
+# The lamp calibration example uses FunctionButtons and ButtonLights.
+fm1-controls = { version = "0.3.1", path = "../fm1-controls" }
 fm1-graphics = { workspace = true, features = ["async-display"] }
 futures-util = { version = "0.3", default-features = false }
 

@@ -1,6 +1,6 @@
 [package]
 name = "fm1-bluetooth"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version.workspace = true
 description = "Bluetooth Low Energy stack with MIDI support in safe, no_std Rust for the M-VAVE FM-1"
@@ -24,7 +24,7 @@ trouble-peripheral = [
 ]
 
 [dependencies]
-fm1 = { version = "0.3.1", path = "../fm1", features = ["bluetooth"], optional = true }
+fm1 = { version = "0.3.4", path = "../fm1", features = ["bluetooth"], optional = true }
 heapless = { version = "0.9.4", default-features = false, optional = true }
 cipher = { version = "0.5.2", default-features = false }
 ccm = { version = "0.6.1", default-features = false }

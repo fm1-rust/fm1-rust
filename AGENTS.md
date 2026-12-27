@@ -100,6 +100,44 @@ Leave unknown reset values and fields unspecified. Regenerate the PAC
 from the SVD and keep board wiring, sequencing, and synchronization in
 the BSP.
 
+## Verifying stateful drivers
+
+When adding a driver or changing how it carries state across interrupts,
+polls, or callbacks, add or extend host replays and focused Kani proofs
+for the affected transitions. State who owns each resource, what makes
+each transition legal, and what must happen if no more input arrives.
+
+Check each effect at the event where it belongs. A host replay during
+[#304](https://github.com/fm1-rust/fm1-rust/pull/304) exposed a BLE
+retry credited one event late despite correct delivery and final
+counters. The first observation of a valid descriptor must count for
+supervision even if delivery waits. Seeing the same descriptor again
+during a quiet event must leave the timer alone.
+
+- **Replay regressions.** Reduce each failure to a short event sequence
+  that fails before the fix. Keep it as a test. Run replays that exercise
+  unsafe buffer access or callback reentry under Miri.
+- **Model the producer independently.** Derive expected results from
+  what the device or peer did, without consulting the driver's cursor
+  or flags. Enumerate short legal histories in native tests. Where the
+  device permits it, delay the flag after completion. Repeat interrupts,
+  inject errors, wrap counters, and restart with old work pending.
+  Check ownership, delivery, and accounting after each step. For each
+  progress guarantee, state the prerequisite and bound the number of
+  steps to completion.
+- **Prove the transitions.** Exercise production code with symbolic
+  inputs and event boundaries. Stub hardware access and document the
+  assumptions and unwind bounds. Use `kani::cover!` to show the hard
+  cases are reachable, as in the
+  [USB disconnect proofs](fm1/src/usb_midi/unplug/proofs.rs).
+  Check that the old bug or a deliberate local mutation breaks the
+  relevant assertion.
+- **Keep the checks in CI.** Enable the required features. Split slow
+  proofs by starting state or event order. Keep the native sweep and
+  focused proofs mandatory. Report any timed-out or skipped case as
+  unproved. Validate assumptions about timing, DMA, and device behavior
+  on hardware and record what remains unconfirmed.
+
 # Board startup and hardware tests
 
 When porting a driver, trace the reference firmware from reset to the
