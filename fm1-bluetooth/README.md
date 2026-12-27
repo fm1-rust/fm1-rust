@@ -19,8 +19,8 @@ For an FM-1 application, add both crates to `Cargo.toml`. The default
 
 ```toml
 [dependencies]
-fm1 = "0.3.1"
-fm1-bluetooth = "0.3"
+fm1 = "0.3.4"
+fm1-bluetooth = "0.3.1"
 ```
 
 Use the built-in host to connect to a MIDI controller as a central or
@@ -28,9 +28,9 @@ advertise the FM-1 as a peripheral. To use TrouBLE instead, see
 [Using another host over HCI](#using-another-host-over-hci).
 
 The `BluetoothExt` trait adds both startup methods to the BSP's
-`BluetoothPort`. In this checkout, select the port once with
-`board.radio.bluetooth()`. For the published `fm1` 0.3.3 API, use
-`board.bluetooth`. Choose a role and pairing policy on CPU0
+`BluetoothPort`. When upgrading from `fm1` 0.3.3, replace
+`board.bluetooth` with `board.radio.bluetooth()`. Selecting Bluetooth
+consumes the radio port. Choose a role and pairing policy on CPU0
 before launching CPU1. For example, start a central with proactive pairing.
 
 ```rust
@@ -64,6 +64,8 @@ LE Legacy Pairing on request or when discovery requires it.
 `Pairing::Proactive` also lets a central request encryption before
 discovery when both peers support it. All three policies allow open
 links. Check `encrypted()` on the MIDI endpoint for the current state.
+An encrypted reconnect can use a new key. See
+[Reconnecting with a saved key](#reconnecting-with-a-saved-key).
 
 ## Using the MIDI codec with another host
 
@@ -72,7 +74,7 @@ pulling in the FM-1 BSP.
 
 ```toml
 [dependencies]
-fm1-bluetooth = { version = "0.3", default-features = false }
+fm1-bluetooth = { version = "0.3.1", default-features = false }
 ```
 
 `fm1_bluetooth::midi` reads and writes the I/O characteristic value,
@@ -184,6 +186,8 @@ peer authentication or protection against an active intermediary. It
 does not implement passkeys or LE Secure Connections. The controller
 can retain one peer encryption key in RAM for reconnects with the same
 addresses. HCI Reset clears that key and keeps the encryption requirement.
+See [Reconnecting with a saved key](#reconnecting-with-a-saved-key) for
+when the controller can replace it automatically.
 
 ### ACL flow control
 
@@ -277,6 +281,24 @@ MIDI host during the radio callback. The host reassembles L2CAP frames,
 runs ATT, GATT, and pairing, and decides whether to resume scanning or
 advertising after a disconnect. This interface is private. The HCI
 adapter translates the same link events for a separate host.
+
+### Reconnecting with a saved key
+
+Both central implementations try to reuse a saved key for the same
+peer. If the peer reports a missing key during that attempt, the HCI
+pairing adapter discards the key and starts Just Works pairing. The
+built-in central can also start pairing on the same link after a
+rejected resume. If the link closes during resume with a missing key
+or a message integrity check (MIC) failure, the built-in central clears
+the saved key on the next `connect` call.
+
+Pairing can replace the key without asking the user. An encrypted
+connection alone cannot establish that the device at a familiar address
+is the one you paired with earlier. A local AES fault preserves the key.
+
+The peripheral cannot refresh a key on an encrypted link. It replies
+to `LL_PAUSE_ENC_REQ` with `LL_UNKNOWN_RSP`. Disconnect and establish
+a new link before changing keys.
 
 ### WL82 AES
 
@@ -382,21 +404,21 @@ their attribution and license terms.
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/fm1-bluetooth.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
-[bsp]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/fm1/README.md#bluetooth-le-radio
-[radio]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/fm1/README.md#bluetooth-sources
-[module example]: https://docs.rs/fm1-bluetooth/0.3.0/fm1_bluetooth/midi/
-[client]: https://docs.rs/fm1-bluetooth/0.3.0/fm1_bluetooth/midi/trouble/
-[server]: https://docs.rs/fm1-bluetooth/0.3.0/fm1_bluetooth/midi/peripheral/
-[host-tests]: https://docs.rs/crate/fm1-bluetooth/0.3.0/source/src/hci/tests/trouble.rs
-[peripheral-test]: https://docs.rs/crate/fm1-bluetooth/0.3.0/source/src/hci/tests/trouble/peripheral.rs
-[pairing-test]: https://docs.rs/crate/fm1-bluetooth/0.3.0/source/src/hci/tests/trouble/pairing.rs
-[monitor]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-hercules/README.md
-[scan]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/README.md
-[rticx]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/README.md#rticx-audio-and-bluetooth
-[connect]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/src/connect.rs
-[central]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/src/central.rs
-[input]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/src/midi.rs
-[keyboard]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.1/tools/ble-scan/src/peripheral.rs
+[bsp]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/fm1/README.md#bluetooth-le-radio
+[radio]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/fm1/README.md#bluetooth-sources
+[module example]: https://docs.rs/fm1-bluetooth/0.3.1/fm1_bluetooth/midi/
+[client]: https://docs.rs/fm1-bluetooth/0.3.1/fm1_bluetooth/midi/trouble/
+[server]: https://docs.rs/fm1-bluetooth/0.3.1/fm1_bluetooth/midi/peripheral/
+[host-tests]: https://docs.rs/crate/fm1-bluetooth/0.3.1/source/src/hci/tests/trouble.rs
+[peripheral-test]: https://docs.rs/crate/fm1-bluetooth/0.3.1/source/src/hci/tests/trouble/peripheral.rs
+[pairing-test]: https://docs.rs/crate/fm1-bluetooth/0.3.1/source/src/hci/tests/trouble/pairing.rs
+[monitor]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/tools/ble-hercules/README.md
+[scan]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/tools/ble-scan/README.md
+[rticx]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/tools/ble-scan/README.md#rticx-audio-and-bluetooth
+[connect]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/tools/ble-scan/src/connect.rs
+[central]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/tools/ble-scan/src/central.rs
+[input]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/tools/ble-scan/src/midi.rs
+[keyboard]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.4/tools/ble-scan/src/peripheral.rs
 [ble]: https://github.com/charlesvestal/fm1-base/tree/a62027dd80f663e1bec8e22662c8343872d76cb8/bt/ble
 [tests]: https://github.com/charlesvestal/fm1-base/tree/a62027dd80f663e1bec8e22662c8343872d76cb8/tests/bt
 [offer]: https://github.com/w0ts/optimist/commit/3274ce561fcf95c77fecdb1cbb6b838d1fbe7ee3

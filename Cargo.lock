@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "crc",
  "critical-section",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-audio"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fm1",
  "fm1-graphics",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-bluetooth"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes",
  "bt-hci",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-rticx"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "critical-section",
  "fm1",
