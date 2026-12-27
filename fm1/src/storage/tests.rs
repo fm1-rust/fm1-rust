@@ -14,7 +14,8 @@ struct Model {
     ops: Vec<usize>,
     fail_read: Option<usize>,
     ignore_write: bool,
-    distort_second_read: Option<(usize, bool)>,
+    // Address, number of matching reads to skip, then reads to distort.
+    bad_reads: Option<(usize, u8, u8)>,
 }
 
 impl Default for Model {
@@ -26,7 +27,7 @@ impl Default for Model {
 impl Model {
     #[allow(
         clippy::arithmetic_side_effects,
-        reason = "Tests use at most four slots and four sectors per copy."
+        reason = "Tests use at most 35 slots and four sectors per copy."
     )]
     fn with_layout(slots: u8, copy_sectors: u8) -> Self {
         let layout = Layout {
@@ -40,7 +41,7 @@ impl Model {
             ops: Vec::new(),
             fail_read: None,
             ignore_write: false,
-            distort_second_read: None,
+            bad_reads: None,
         }
     }
 
@@ -76,13 +77,18 @@ impl Nor for Model {
             return Err(Error::Io);
         }
         out.copy_from_slice(&self.bytes[off..off + out.len()]);
-        if let Some((address, seen)) = &mut self.distort_second_read
+        // Corrupt only the bytes returned to the driver.
+        if let Some((address, skip, remaining)) = &mut self.bad_reads
             && *address == off
+            && *remaining != 0
+            && !out.is_empty()
         {
-            if *seen {
+            if *skip == 0 {
+                *remaining -= 1;
                 out[0] ^= 1;
+            } else {
+                *skip -= 1;
             }
-            *seen = true;
         }
         Ok(())
     }
@@ -246,8 +252,26 @@ fn crc_covers_generation_length_and_payload_and_can_fall_back() {
 fn load_checks_the_bytes_actually_returned() {
     let mut chip = Model::default();
     chip.store().save(0, b"patch").expect("save");
-    chip.distort_second_read = Some((PAGE, false));
+    // Skip both inspections and corrupt only the caller's buffer.
+    chip.bad_reads = Some((PAGE, 2, 1));
     assert_eq!(chip.store().load(0, &mut [0; 5]), Err(Error::Io));
+}
+
+#[test]
+fn a_single_false_match_cannot_acknowledge_a_changed_save() {
+    let mut chip = Model::default();
+    chip.store().save(0, b"A").expect("seed");
+    // The first direct comparison sees '@', one bit away from 'A'.
+    chip.bad_reads = Some((PAGE, 2, 1));
+    chip.ops.clear();
+    assert_eq!(chip.store().save(0, b"@"), Err(Error::Io));
+    assert!(chip.ops.is_empty());
+    let mut out = [0];
+    assert_eq!(chip.store().load(0, &mut out), Ok(Some(1)));
+    assert_eq!(&out, b"A");
+    chip.store().save(0, b"@").expect("retry");
+    assert_eq!(chip.store().load(0, &mut out), Ok(Some(1)));
+    assert_eq!(&out, b"@");
 }
 
 #[test]
@@ -427,3 +451,5 @@ fn later_sectors_and_other_geometries_require_explicit_reclamation() {
         Err(Error::Occupied)
     );
 }
+
+mod journal;

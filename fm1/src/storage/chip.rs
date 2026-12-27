@@ -35,6 +35,8 @@ enum Op {
     Erase = 3,
     #[cfg(feature = "cpu1-probe")]
     CheckPeer = 4,
+    TryRead = 5,
+    TryProgram = 6,
 }
 
 #[cfg(fm1)]
@@ -67,24 +69,24 @@ impl StoragePort {
         unsafe { ram::run(op, address, page, len) }
     }
 
-    fn read_page(&mut self, address: usize, dst: &mut [u8]) -> Result<(), Error> {
+    fn read_page(&mut self, op: Op, address: usize, dst: &mut [u8]) -> Result<(), Error> {
         if dst.len() > PAGE {
             return Err(Error::OutOfRange);
         }
         let mut page = [0; PAGE];
-        status(self.transfer(Op::Read, address, &mut page, dst.len()))?;
+        status(self.transfer(op, address, &mut page, dst.len()))?;
         dst.copy_from_slice(&page[..dst.len()]);
         Ok(())
     }
 
-    fn program_page(&mut self, address: usize, src: &[u8]) -> Result<(), Error> {
+    fn program_page(&mut self, op: Op, address: usize, src: &[u8]) -> Result<(), Error> {
         if src.len() > partition::page_room(address) {
             return Err(Error::OutOfRange);
         }
         // The source may itself reside in XIP. Finish the copy before the call.
         let mut page = [0; PAGE];
         page[..src.len()].copy_from_slice(src);
-        status(self.transfer(Op::Program, address, &mut page, src.len()))
+        status(self.transfer(op, address, &mut page, src.len()))
     }
 
     fn erase_sector(&mut self, address: usize) -> Result<(), Error> {
@@ -119,11 +121,23 @@ impl StoragePort {
 #[cfg(fm1)]
 impl Nor for StoragePort {
     fn read(&mut self, off: usize, dst: &mut [u8]) -> Result<(), Error> {
-        self.read_page(reservation()?.0.address(off, dst.len())?, dst)
+        self.read_page(Op::Read, reservation()?.0.address(off, dst.len())?, dst)
     }
 
     fn program(&mut self, off: usize, src: &[u8]) -> Result<(), Error> {
-        self.program_page(reservation()?.0.address(off, src.len())?, src)
+        self.program_page(Op::Program, reservation()?.0.address(off, src.len())?, src)
+    }
+
+    fn try_read(&mut self, off: usize, dst: &mut [u8]) -> Result<(), Error> {
+        self.read_page(Op::TryRead, reservation()?.0.address(off, dst.len())?, dst)
+    }
+
+    fn try_program(&mut self, off: usize, src: &[u8]) -> Result<(), Error> {
+        self.program_page(
+            Op::TryProgram,
+            reservation()?.0.address(off, src.len())?,
+            src,
+        )
     }
 
     fn erase(&mut self, off: usize) -> Result<(), Error> {
@@ -154,13 +168,13 @@ impl Staging<'_> {
 
     pub(crate) fn program_pages(&mut self, address: usize, src: &[u8]) -> Result<(), Error> {
         partition::staging_pages(address, src.len(), |addr, range| {
-            self.0.program_page(addr, &src[range])
+            self.0.program_page(Op::Program, addr, &src[range])
         })
     }
 
     pub(crate) fn read_pages(&mut self, address: usize, dst: &mut [u8]) -> Result<(), Error> {
         partition::staging_pages(address, dst.len(), |addr, range| {
-            self.0.read_page(addr, &mut dst[range])
+            self.0.read_page(Op::Read, addr, &mut dst[range])
         })
     }
 }

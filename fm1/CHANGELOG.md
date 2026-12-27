@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Rotate one record through a dedicated range of flash slots with
+  `Store::journal`. Prepare copies while stopped. Each `Save::try_step`
+  attempts at most one read or program and never erases a sector.
+
+### Fixed
+
+- Confirm flash records before selecting or erasing a copy. A single
+  incorrect read could hide a valid commit, make a damaged commit look
+  valid, or cause a changed save to be skipped.
+
 ## 0.3.4 (2026-12-26)
 
 ### Added

@@ -952,6 +952,13 @@ A power cut during erase or the ownership tag can also require reclamation
 before the next save. With a previously committed record, loading it needs
 no cleanup.
 
+Blocking scans inspect each copy twice. A single bad read can hide a valid
+commit or make a torn commit look valid. When only one inspection finds a
+valid record, a third must confirm its generation, length, and payload
+checksum. Other disagreements return `Error::Io`. This costs extra reads
+while stopped and assumes stable media with at most one faulty inspection.
+Repeated, consistent read errors can still misidentify a copy.
+
 The driver supports the P25Q80 and UC25HQ80 on the stock 1 MiB FM-1.
 Rust checks the linker layout and installed image before opening a store.
 The updater uses its own 20 KiB staging area. It checks each complete request
@@ -976,7 +983,56 @@ regardless of how the CPU1 control register reads.
 CPU0 releases a parked peer after restoring the controller and pins on each
 raw transfer. A load or save can contain several transfers, and an erase keeps
 interrupts masked while the flash is busy. Schedule storage operations when
-audio can be paused.
+audio can be paused. For a single incremental transfer, see below.
+
+#### Incremental saves
+
+Give one logical record a dedicated range of slots under a stable owner.
+`Store::journal(0..2)` rotates through four F1S2 copies in physical order.
+An empty ring accepts four snapshots. After a restart with one committed
+snapshot, at most three more fit before the next erase. Never mix other
+saves into that range. To spread wear further, reserve more slots at link
+time. Changing the geometry requires a migration.
+
+While stopped, mount the journal, restore with `load`, and call
+`prepare_one` until there is enough room or it returns false. Each call
+can erase and verify one old copy. Preparation preserves the most recent
+commit and refuses unrecognized data. A torn tag or interrupted erase can
+block access to blank copies further around the ring. If `prepare_one`
+reports `Error::Occupied`, keep edits in RAM. Only when authorized to erase
+all unrecognized contents of the reservation, release the journal, call
+`reclaim` on each reserved slot while stopped, and remount. Otherwise keep
+the foreign data intact. Keep the journal alive between saves.
+
+Freeze the bytes with `begin_save` outside the refill window. Supply a
+fresh opportunity for every step, including retries. This example assumes
+the application has already admitted one transfer.
+
+```rust
+# #[cfg(feature = "flash-storage")]
+# fn one_window(save: &mut fm1::storage::Save<'_, '_>) -> Result<(), fm1::storage::Error> {
+use fm1::storage::{Error, Progress};
+match save.try_step() {
+    Ok(Progress::Complete) => { /* acknowledge just this snapshot */ }
+    Ok(Progress::Pending) | Err(Error::Busy) => { /* retry next window */ }
+    Ok(Progress::NeedsErase) => { /* keep edits in RAM and prepare when stopped */ }
+    Err(error) => return Err(error),
+}
+# Ok(()) }
+```
+
+A changed six-page payload normally takes sixteen successful steps. One
+program and one readback each cover the owner tag, six payload pages, and
+the final commit. A matching checksum triggers byte comparison first.
+After cancellation or failure during a write, remount with playback
+stopped. This resolves a power loss or cancellation between writing and
+verifying the commit. Dropping the save does no work.
+
+The short path waits up to 250 us for CPU1 to park. It still masks CPU0
+interrupts until the command finishes. A queued mix on CPU1 cannot service
+an overdue DMA refill on CPU0. Budget for preemption, the command, and the
+flash part's busy time. Qualify the workload on hardware before allowing
+live saves. Keep an explicit stopped-only fallback.
 
 The two cores each write one aligned word in shared on-chip SRAM. CPU0
 withdraws its request on timeout. CPU1 withdraws its acknowledgment and
@@ -999,8 +1055,9 @@ paths on the board. CPU0 first gives the worker `0x00200000`, a value some
 FM-1s have read from a zero word on CPU1. The worker acknowledges that it is
 still withholding checkpoints. **Busy check passed** and **SRAM park verified**
 exercise the production gate with flash still mapped, before and after CPU0
-sends the exact enable command. SAVE writes a variation of the original demo
-patch in slot 0, reads it back, and dispatches a fresh job. **Saved - CPU1
+sends the exact enable command. SAVE uses the incremental journal to write
+a variation of the original demo patch in slot 0, reads it back through
+the ordinary slot API, and dispatches a fresh job. **Saved - CPU1
 resumed** means that job completed. The diagnostic accepts an empty slot or
 an existing demo patch and never calls `reclaim`. All results appear on the LCD.
 `B`, `N` and `P` are hexadecimal boot, refusal and cooperative results.
