@@ -5,13 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.6 (2026-12-27)
 
 ### Added
 
-- Render RGB565 rows directly into alternating halves of SPI1's existing
-  DMA strip with `AsyncDisplay::write_rect_rows`. Each nonempty rectangle
-  uses one ST7789 window, including when it spans multiple transfers.
+- Add `AsyncDisplay::write_rect_rows` to render RGB565 pixels directly into
+  SPI1's DMA strip. Each nonempty rectangle uses one ST7789 window. Up to
+  1,920 pixels fit in one pixel transfer. Larger draws alternate between
+  the two halves of the strip.
 
 ## 0.3.5 (2026-12-27)
 
