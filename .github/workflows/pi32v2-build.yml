@@ -28,12 +28,12 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     env:
-      RUST_TAG: pi32v2-1.100.1-4
-      RUST_TOOLS_SHA256: 514203b0b363efea181db86848bfcbc35b6b9ed848d6ef3feb9424de910194bb
-      LLVM_TAG: pi32v2-23.1.8-5
-      LLVM_TOOLS_SHA256: 2263abc2e20d76c1050af14a5896f8b7d9e23c957fc85d4b1e3156a434d41567
+      RUST_TAG: pi32v2-1.101.0-1
+      RUST_TOOLS_SHA256: eca2aaec782b4efa91ec91145af8bae16474741a8cfbb8fca02f20ac08cde7f1
+      LLVM_TAG: pi32v2-23.1.8-6
+      LLVM_TOOLS_SHA256: 18573c12d80b9c94d69b5a977e6a1f971d8c79729eec958a7bf882fe6d35a983
       PI32V2_ISA: ${{ github.workspace }}/.ci/pi32v2-isa
-      RUSTUP_TOOLCHAIN: 1.100.1
+      RUSTUP_TOOLCHAIN: 1.101.0
     steps:
       - name: Check out the toolchain build scripts and target specification
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
@@ -47,7 +47,7 @@ jobs:
         if: github.repository != job.workflow_repository
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
         with:
-          repository: jvitkauskas/pi32v2-isa
+          repository: tidelands/pi32v2-isa
           ref: 701a76faf103d1889d9bdf67987b872899c27257
           path: .ci/pi32v2-isa
           persist-credentials: false
@@ -64,12 +64,12 @@ jobs:
           if [[ ! -f pi32v2-rust.tar.xz ]]; then
             asset="pi32v2-rust-${RUST_TAG#pi32v2-}-linux-x64.tar.xz"
             curl -fsSL --retry 3 -o pi32v2-rust.tar.xz \
-              "https://github.com/jvitkauskas/pi32v2-rust/releases/download/$RUST_TAG/$asset"
+              "https://github.com/tidelands/pi32v2-rust/releases/download/$RUST_TAG/$asset"
           fi
           if [[ ! -f pi32v2-llvm.tar.xz ]]; then
             asset="pi32v2-llvm-${LLVM_TAG#pi32v2-}-linux-x64.tar.xz"
             curl -fsSL --retry 3 -o pi32v2-llvm.tar.xz \
-              "https://github.com/jvitkauskas/pi32v2-llvm/releases/download/$LLVM_TAG/$asset"
+              "https://github.com/tidelands/pi32v2-llvm/releases/download/$LLVM_TAG/$asset"
           fi
           echo "$RUST_TOOLS_SHA256  pi32v2-rust.tar.xz" | sha256sum --check
           echo "$LLVM_TOOLS_SHA256  pi32v2-llvm.tar.xz" | sha256sum --check

@@ -11,11 +11,5 @@ pub mod asm;
 #[cfg(any(target_arch = "pi32v2", doc))]
 pub mod register;
 
-// Only the board build can assert COPEX support on older compilers. A Cargo
-// feature would let another dependency enable the instruction for every CPU.
-#[cfg(any(
-    not(target_arch = "pi32v2"),
-    target_feature = "copex",
-    pi32v2_legacy_copex
-))]
+#[cfg(any(not(target_arch = "pi32v2"), target_feature = "copex"))]
 pub mod copex;

@@ -99,11 +99,9 @@ times Rust and then packed arithmetic before comparing the outputs. A red
 of the AC791N (WL82). Each core has its own CORDIC unit. Tasks, interrupt
 handlers, and both cores can use the modes below without a lock.
 
-On pi32v2 the module uses `target_feature = "copex"` when the compiler
-reports it. The pinned pi32v2 Rust 1.100.1-4 predates this feature. The
-FM-1 benchmark passes `--cfg pi32v2_legacy_copex` in the target Rust flags
-because its CPU is `ac791n`. Only pass this flag for a CPU known to
-implement COPEX. Leave it out on `generic`. Host builds provide the same
+On pi32v2 the module requires `target_feature = "copex"`, which
+[pi32v2 Rust 1.101.0-1][rust-fork] or later enables for the CPUs `ac791n`
+and `r3`. The `generic` CPU does not have it. Host builds provide the same
 math API through `libm` for testing.
 
 ```rust
@@ -186,5 +184,6 @@ intentionally submit to this crate under the [MIT License][mit].
 [ci]: https://github.com/fm1-rust/fm1-rust/actions/workflows/pi32v2.yml
 [chat-image]: https://img.shields.io/badge/discord-join_chat-blue.svg
 [chat-link]: https://discord.gg/2yUMXqcHpk
+[rust-fork]: https://github.com/tidelands/pi32v2-rust/releases/tag/pi32v2-1.101.0-1
 [llvm]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
 [copex]: https://github.com/jvitkauskas/pi32v2-isa/blob/main/docs/COPEX.md
