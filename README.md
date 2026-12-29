@@ -68,6 +68,8 @@ return to USB download mode on a physical FM-1.
 | [`usb-role`](tools/usb-check/#usb-role-detection) | Swap a powered FAT32 stick and a computer without rebooting. Read the root directory or answer Firmware Hub identity queries over USB MIDI. |
 | [`usb-browser`](fm1-fat32/README.md#usb-browser) | Browse a FAT32 stick through a powered OTG adapter and view rekordbox ANLZ waveforms and beat grids. |
 | [`usb-diagnostic`](fm1-fat32/README.md#usb-diagnostic) | Compare 512-byte and 4 KiB reads, inspect USB errors, and switch to the browser with HOME. |
+| [`usb66-stress`](docs/usb-dma/usb66.md) | Compare data-only and whole-command IRQ reads, missed notifications and cancellation on expendable media. |
+| [`usb-queue-stress`](docs/usb-dma/usb66q.md) | Check one queued successor, withdrawal at packet boundaries and the next read on expendable media. |
 
 The blink, display and tone examples have been observed on an FM-1 running M-Bootloader
 `2.4-395E6CC`. Start with the [firmware build and flashing instructions](fm1/README.md#build-and-flash).

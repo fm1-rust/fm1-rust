@@ -58,9 +58,35 @@ jobs:
       # RX proofs from competing for memory. Keep the two-slot arrays
       # field-sensitive without expanding entire packet buffers.
       - run: >-
-          cargo kani -p fm1 --lib --features async-display,audio,bluetooth,firmware-update,cpu1-probe,usb-host,usb-log
+          cargo kani -p fm1 --lib --features async-display,audio,bluetooth,firmware-update,cpu1-probe,usb-host-command,usb-log
           -Z stubbing --output-format terse -j 1 -Z unstable-options
           --harness-timeout 180 --cbmc-args --max-field-sensitivity-array-size 4
+
+  kani-queue:
+    name: Kani - USB0 command queue
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # same runtime as v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: cargo +stable install --locked kani-verifier --version 0.68.0
+      - run: cargo kani setup
+      # Recheck the original packet obligations with the queue present.
+      # Keep board instrumentation out of the production configuration.
+      - run: >-
+          cargo kani -p fm1 --lib --features usb-host-queue
+          -Z stubbing --output-format terse -j 2 -Z unstable-options
+          --harness-timeout 460 --harness usb_host::controller::irq::
+          --cbmc-args --max-field-sensitivity-array-size 4
+      - run: |
+          for group in irq_q_ irq_fd_; do
+            cargo kani -p fm1 --lib --features usb-host-queue,usb-command-bench \
+              -Z stubbing --output-format terse -j 2 -Z unstable-options \
+              --harness-timeout 460 --harness "$group" \
+              --cbmc-args --max-field-sensitivity-array-size 4
+          done
 
   firmware:
     uses: ./.github/workflows/pi32v2-firmware.yml

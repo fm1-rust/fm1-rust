@@ -51,6 +51,8 @@ jobs:
       - run: cargo +stable test -p fm1-fat32 --no-default-features --locked
       - run: cargo +stable test -p fm1-fat32 --no-default-features --features m-card --locked
       - run: cargo +stable test -p fm1-fat32 --all-features --locked
+      - run: cargo +stable test -p fm1-fat32 --features usb66-bench,usb-queue --locked --example usb66-stress
+      - run: cargo +stable test -p fm1 --lib --features usb-host-queue,usb-embassy --locked -- irq_queued
       - run: cargo +stable fmt --manifest-path tools/usb-check/Cargo.toml -- --check
       - run: cargo +stable test --manifest-path tools/usb-check/Cargo.toml --locked
       - run: cargo +stable clippy --manifest-path tools/usb-check/Cargo.toml --all-targets --all-features --locked -- -Dwarnings

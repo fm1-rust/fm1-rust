@@ -20,6 +20,8 @@ case "$example" in
     cpu1-probe) set -- --features cpu1-probe ;;
     graphics) set -- --features embedded-graphics ;;
     tone) set -- --features audio ;;
+    usb-queue-stress) package=fm1-fat32; example=usb66-stress; set -- --features usb66-bench,usb-queue ;;
+    usb66-stress) package=fm1-fat32; set -- --features usb66-bench ;;
     usb-browser|usb-diagnostic) package=fm1-fat32; set -- ;;
     sd-card) package=fm1-fat32; set -- --no-default-features --features m-card ;;
     usb-audio) set -- --features audio,usb-audio-capture ;;
@@ -55,7 +57,7 @@ case "$example" in
         package=fm1-rticx
         set -- --features audio,async-usb,usb-log,usb-dma-probe ;;
     rticx-timing) package=fm1-rticx; set -- --features audio,async-usb,usb-log ;;
-    *) echo "usage: $0 [blink|button-lights|button-panel|cpu1-probe|stack-test|display|graphics|firmware-update|flash-store[-cpu1]|tone|mix-bench|resample-bench[-ram]|copex-bench|dot-bench|dsp-bench|sd-card|usb-audio|usb-instrument|usb-serial|usb-export|usb-browser|usb-diagnostic|usb-window|usb-log|rticx-battery|rticx-blink|rticx-lamp-cal|rticx-controls|rticx-cpu1-audio[-portable]|rticx-piano|rticx-tone|rticx-trs-midi|rticx-waveform|rticx-timing|rticx-dma-{midi,bulk,iso,stress}]" >&2; exit 2 ;;
+    *) echo "usage: $0 [blink|button-lights|button-panel|cpu1-probe|stack-test|display|graphics|firmware-update|flash-store[-cpu1]|tone|mix-bench|resample-bench[-ram]|copex-bench|dot-bench|dsp-bench|sd-card|usb-audio|usb-instrument|usb-serial|usb-export|usb-browser|usb-diagnostic|usb66-stress|usb-queue-stress|usb-window|usb-log|rticx-battery|rticx-blink|rticx-lamp-cal|rticx-controls|rticx-cpu1-audio[-portable]|rticx-piano|rticx-tone|rticx-trs-midi|rticx-waveform|rticx-timing|rticx-dma-{midi,bulk,iso,stress}]" >&2; exit 2 ;;
 esac
 : "${RUSTC:?set RUSTC to the patched pi32v2 rustc}"
 : "${PI32V2_BIN:?set PI32V2_BIN to the pi32v2 LLVM bin directory}"
@@ -80,6 +82,7 @@ case "$example" in
     firmware-update|flash-store*) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tfm1-storage.x -C link-arg=--emit-relocs" ;;
 esac
 case "$example" in
+    usb66-stress) RUSTFLAGS="$RUSTFLAGS -C link-arg=-T$root/../fm1-fat32/examples/usb66-stress/stack.x" ;;
     flash-store-cpu1|watchdog) RUSTFLAGS="$RUSTFLAGS -C llvm-args=-pi32v2-large-program=true" ;;
 esac
 cargo build --locked -p "$package" --manifest-path "$root/../Cargo.toml" --profile firmware --example "$example" \

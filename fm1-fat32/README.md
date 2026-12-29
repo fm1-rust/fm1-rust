@@ -206,6 +206,23 @@ start of a block when it was deselected while the driver waited for it.
 
 [m-card]: https://github.com/jvitkauskas/m-card
 
+## USB66 stress test
+
+Run `./fm1/scripts/build-example.sh usb66-stress` from the repository root
+for the read-only [whole-command IRQ bench](../docs/usb-dma/usb66.md).
+The experiment compares the same 4 KiB read with and without interrupt
+service of the command and status wrappers. Use only a qualified board
+and expendable media. The separate `usb-command` feature exposes
+`Drive::read_eight_irq` without the bench hooks.
+
+With `usb-queue`, use `Drive::read_queued_irq` for two eight-sector reads
+with one permanent cache page. The first result is delivered by the
+callback. Use `Drive::take_queued` to claim the successor once by exact
+LBA. Keep polling after withdrawing interest. Discard the attachment
+on a transport error or an abandoned operation.
+Run `./fm1/scripts/build-example.sh usb-queue-stress` for the read-only
+[queue and cancellation test](../docs/usb-dma/usb66q.md).
+
 ## USB diagnostic
 
 ```sh

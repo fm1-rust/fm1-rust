@@ -19,11 +19,14 @@ use crate::{
         TX_MAX, TXCSR, USB_ENABLE, detach,
     },
 };
+use core::cell::Cell;
 
 const DEVCTL: u8 = 15;
 const TX_TYPE: u8 = 24;
 const RX_TYPE: u8 = 26;
 
+#[cfg(feature = "usb-host-irq")]
+pub(super) mod irq;
 mod probe;
 
 fn rd(reg: u8) -> Result<u8, Error> {
@@ -41,47 +44,159 @@ fn wr(reg: u8, value: u8) -> Result<(), Error> {
 }
 
 // The 64-byte protocol limit does not establish a hardware write bound.
-// Keep the same 2 KiB RX budget as the device driver, in *separate* arenas
-// so no host packet touches a copied-mode MIDI buffer. Even a forgotten
-// future leaves USB pointing at permanent storage, never a caller's slice.
+// Each RX destination spans a whole aligned 2 KiB, including trailers.
+// Host and copied-mode MIDI storage remain disjoint. No endpoint ever
+// points at a caller's slice, even if a future is forgotten.
 #[repr(C, align(32))]
-struct Buffer<const N: usize>([u8; N]);
-static mut CONTROL: Buffer<2048> = Buffer([0; 2048]);
-static mut INPUT: Buffer<2048> = Buffer([0; 2048]);
-static mut OUTPUT: Buffer<68> = Buffer([0; 68]);
+struct Buffer<T>(T, #[cfg(feature = "usb-command-bench")] Cell<[u32; 8]>);
 
-fn receive(control: bool, dst: &mut [u8], count: usize) -> Result<(), Error> {
+impl<T> Buffer<T> {
+    const fn new(data: T) -> Self {
+        Self(
+            data,
+            #[cfg(feature = "usb-command-bench")]
+            Cell::new(CANARY),
+        )
+    }
+}
+
+#[cfg(feature = "usb-command-bench")]
+const CANARY: [u32; 8] = [
+    0x4d91_0823,
+    0xaf1b_c2d3,
+    0x615e_9b73,
+    0x8801_a0cd,
+    0xace9_454a,
+    0x70b1_d8e4,
+    0x2922_669c,
+    0x50fa_3b21,
+];
+
+#[cfg(feature = "usb-command-bench")]
+const _: () = {
+    assert!(core::mem::offset_of!(Buffer<Arena>, 1) == RX_BYTES);
+    assert!(core::mem::offset_of!(Buffer<Cell<[u8; STAGE_BYTES]>>, 1) == STAGE_BYTES);
+};
+
+// Check the guards outside each complete allocation. Polling also
+// guards the boundary between the permitted EP0 area and the second
+// half of CONTROL. No reference to a live DMA payload is required.
+// This diagnoses some violations. It cannot establish a hardware bound.
+#[cfg(feature = "usb-command-bench")]
+pub(super) fn guard_failure(polling: bool) -> Option<(&'static str, usize)> {
+    critical_section::with(|cs| {
+        let input = (&raw const INPUT)
+            .cast::<u8>()
+            .wrapping_add(RX_BYTES)
+            .cast::<u32>();
+        let control = CONTROL.borrow(cs).1.as_ptr().cast::<u32>().cast_const();
+        ssync();
+        if polling {
+            // The previous reset and the 2 KiB bound exclude device
+            // writes here. The poller never runs the IRQ stage.
+            let guard = CONTROL.borrow(cs).0.as_array_of_cells();
+            for (i, expected) in CANARY.into_iter().flat_map(u32::to_ne_bytes).enumerate() {
+                let offset = RX_BYTES.saturating_add(i);
+                if core::hint::black_box(&guard[offset]).get() != expected {
+                    return Some(("POLL EP0", offset));
+                }
+            }
+        }
+        for (name, start, size) in [
+            ("INPUT", input, RX_BYTES),
+            ("CONTROL", control, STAGE_BYTES),
+        ] {
+            for (i, expected) in CANARY.into_iter().enumerate() {
+                // SAFETY: The raw pointers derive from the complete INPUT
+                // static Buffer and the guard Cell in CONTROL. The offset
+                // assertions above locate the aligned first guard word.
+                // Each contains eight initialized u32s. CPU0 excludes ISR
+                // access, and the host DMA contract excludes all guards.
+                if unsafe { start.add(i).read_volatile() } != expected {
+                    return Some((name, size.saturating_add(i.saturating_mul(4))));
+                }
+            }
+        }
+        None
+    })
+}
+const RX_BYTES: usize = 2048;
+type Arena = [u8; RX_BYTES];
+#[cfg(not(feature = "usb-host-irq"))]
+static mut CONTROL: Buffer<Arena> = Buffer::new([0; RX_BYTES]);
+// Cell permits byte access without forming an exclusive reference to
+// a DMA allocation. The port claim and controller state own the transfer.
+// The critical section serializes CPU access only. Keep the alignment on
+// the payload and leave no borrow bookkeeping in the DMA footprint.
+// CPU-only staging in IRQ mode, one full eight-sector command. A polled
+// attachment publishes its first RX_BYTES as the EP0 destination.
+#[cfg(feature = "usb-host-irq")]
+const STAGE_BYTES: usize = 2 * RX_BYTES;
+#[cfg(feature = "usb-host-irq")]
+static CONTROL: critical_section::Mutex<Buffer<Cell<[u8; STAGE_BYTES]>>> =
+    critical_section::Mutex::new(Buffer::new(Cell::new([0; STAGE_BYTES])));
+static mut INPUT: Buffer<Arena> = Buffer::new([0; RX_BYTES]);
+static mut OUTPUT: Buffer<[u8; 68]> = Buffer::new([0; 68]);
+
+// Bind the entire attachment to one address map before releasing SIE
+// reset. The ordinary host keeps distinct EP0 and bulk destinations. In
+// IRQ mode only INPUT is ever published for RX, including control RX.
+// Only the pipe that took the Controller may issue a transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Rx {
+    Control,
+    Input,
+}
+
+impl Rx {
+    fn ptr(self) -> *mut Arena {
+        match self {
+            Self::Input => (&raw mut INPUT).cast(),
+            #[cfg(not(feature = "usb-host-irq"))]
+            Self::Control => (&raw mut CONTROL).cast(),
+            #[cfg(feature = "usb-host-irq")]
+            Self::Control => critical_section::with(|cs| CONTROL.borrow(cs).0.as_ptr().cast()),
+        }
+    }
+}
+
+fn receive(arena: Rx, dst: &mut [u8], count: usize) -> Result<(), Error> {
+    receive_bytes(arena, Cell::from_mut(dst).as_slice_of_cells(), count)
+}
+
+fn receive_bytes(arena: Rx, dst: &[Cell<u8>], count: usize) -> Result<(), Error> {
     if count > MAX_PACKET || count > dst.len() {
         return Err(Error::Protocol);
     }
-    let src = if control {
-        &raw const CONTROL
-    } else {
-        &raw const INPUT
-    };
+    let src = arena.ptr();
     ssync();
-    for (i, byte) in dst[..count].iter_mut().enumerate() {
+    for (i, byte) in dst[..count].iter().enumerate() {
         // SAFETY: the caller observed RxPktRdy. Under the port's DMA contract
         // SSYNC hands these initialized bytes to CPU0 until packet release.
-        // Both permanent arrays start at offset zero and hold >= MAX_PACKET.
-        *byte = unsafe { src.cast::<u8>().add(i).read_volatile() };
+        // Both permanent arrays are initialized and hold RX_BYTES. Here
+        // i < count <= MAX_PACKET. For IRQ reads the destination is CPU-only
+        // CONTROL, private status storage or an exclusive cache loan.
+        // None is mapped to USB0 during this attachment.
+        byte.set(unsafe { src.cast::<u8>().add(i).read_volatile() });
     }
     Ok(())
 }
 
-fn transmit(control: bool, src: &[u8]) -> Result<(), Error> {
+fn transmit(ep0: Option<Rx>, src: &[u8]) -> Result<(), Error> {
     if src.len() > MAX_PACKET {
         return Err(Error::Protocol);
     }
-    let (dst, addr, count) = if control {
-        ((&raw mut CONTROL).cast::<u8>(), EP0_ADR, EP0_CNT)
+    let (dst, addr, count) = if let Some(arena) = ep0 {
+        (arena.ptr().cast::<u8>(), EP0_ADR, EP0_CNT)
     } else {
         ((&raw mut OUTPUT).cast::<u8>(), EP1_TX, EP1_CNT)
     };
     for (i, byte) in src.iter().enumerate() {
         // SAFETY: the exclusive port owner has no outstanding packet. Each
-        // static starts with at least MAX_PACKET bytes. No CPU references to
-        // these arenas are live when CSYNC publishes the packet to USB.
+        // pointer comes from the first byte of a permanent array or the
+        // corresponding Cell. i < src.len() <= MAX_PACKET fits each one.
+        // In IRQ mode EP0 uses INPUT after the preceding packet retired.
+        // No CPU payload borrow survives publication to USB.
         unsafe { dst.add(i).write_volatile(*byte) };
     }
     csync();
@@ -168,6 +283,7 @@ fn retry(left: &mut u8) -> Result<Progress, Error> {
 
 #[derive(Debug)]
 pub(super) struct Controller {
+    ep0: Rx,
     address: u8,
     pub(super) packet_retries: u32,
     pub(super) packet_ticks: u32,
@@ -179,29 +295,80 @@ pub(super) struct Controller {
 
 impl Drop for Controller {
     fn drop(&mut self) {
+        #[cfg(feature = "usb-host-irq")]
+        let _retired = self.busy.then(irq::stop);
         detach();
         csync();
     }
 }
 
 impl Controller {
-    pub(super) async fn attach() -> Result<Self, Error> {
-        // Construct the drop guard before the first await. The PHY requires
-        // at least 20 ms on either side of switching to the host role.
-        let host = Self {
+    fn new(#[cfg(feature = "usb-host-irq")] interrupt: bool) -> Self {
+        Self {
+            #[cfg(feature = "usb-host-irq")]
+            ep0: if interrupt { Rx::Input } else { Rx::Control },
+            #[cfg(not(feature = "usb-host-irq"))]
+            ep0: Rx::Control,
             address: 0,
             packet_retries: 0,
             packet_ticks: Timers::CRYSTAL_HZ / 2,
             bulk_in_probe: None,
             busy: false,
-        };
+        }
+    }
+
+    #[cfg(feature = "usb-command-bench")]
+    pub(super) async fn probe_device_header(&mut self) -> Result<[u8; 8], Error> {
+        if self.address == 0 {
+            return Err(Error::NotReady);
+        }
+        // A full-speed device can always supply the first eight bytes
+        // in one packet. Exercise SETUP, control IN and status OUT.
+        let mut buf = [0; 8];
+        self.packet_ticks = Timers::CRYSTAL_HZ / 2;
+        let n = self
+            .control(self.address, [0x80, 6, 0, 1, 0, 0, 8, 0], 8, &mut buf)
+            .await?;
+        if n != buf.len() {
+            return Err(Error::Protocol);
+        }
+        Ok(buf)
+    }
+
+    fn bind_rx(&self) {
+        #[cfg(feature = "usb-command-bench")]
+        if self.ep0 == Rx::Control {
+            // Polling attachment only, under reset before publication.
+            // IRQ mode must be free to use this entire half for data.
+            critical_section::with(|cs| {
+                let stage = CONTROL.borrow(cs).0.as_array_of_cells();
+                for (dst, byte) in stage[RX_BYTES..]
+                    .iter()
+                    .zip(CANARY.into_iter().flat_map(u32::to_ne_bytes))
+                {
+                    dst.set(byte);
+                }
+            });
+        }
+        write(EP0_ADR, bus_address(self.ep0.ptr()));
+        for addr in RX_ADDRESSES {
+            write(addr, bus_address(Rx::Input.ptr()));
+        }
+    }
+
+    pub(super) async fn attach(
+        #[cfg(feature = "usb-host-irq")] interrupt: bool,
+    ) -> Result<Self, Error> {
+        // Construct the drop guard before the first await. The PHY requires
+        // at least 20 ms on either side of switching to the host role.
+        let host = Self::new(
+            #[cfg(feature = "usb-host-irq")]
+            interrupt,
+        );
         detach();
         delay_ms(25).await;
         clear(CLOCK, 3); // 48 MHz PLL
-        write(EP0_ADR, bus_address(&raw const CONTROL));
-        for addr in RX_ADDRESSES {
-            write(addr, bus_address(&raw const INPUT));
-        }
+        host.bind_rx();
         write(CON0, 0);
         write(CON1, 0);
         write(IO, 0);
@@ -275,6 +442,10 @@ impl Controller {
     async fn packet(&mut self, packet: Packet) -> Result<(), Error> {
         let (reg, command) = packet.command();
         self.busy = true;
+        #[cfg(feature = "usb-command-bench")]
+        if matches!(packet, Packet::BulkOut) && self.ep0 == Rx::Input {
+            irq::bench_tx();
+        }
         wr(reg, command)?;
         let start = cycles();
         let mut retries = 15;
@@ -345,7 +516,7 @@ impl Controller {
             return Err(Error::Protocol);
         }
         self.select(address, 0)?;
-        transmit(true, &setup)?;
+        transmit(Some(self.ep0), &setup)?;
         self.packet(Packet::Setup).await?;
         if data.is_empty() {
             self.packet(Packet::StatusIn).await?;
@@ -361,7 +532,7 @@ impl Controller {
         while !left.is_empty() {
             self.packet(Packet::ControlIn).await?;
             let count = rd(COUNT)?;
-            let result = receive(true, left, usize::from(count));
+            let result = receive(self.ep0, left, usize::from(count));
             wr(CSR0, 0)?;
             result?;
             if count > packet_size {
@@ -374,7 +545,7 @@ impl Controller {
         }
         // EP0 shares its count register with SETUP. The OUT status stage
         // is a zero-length packet even after an eight-byte SETUP.
-        transmit(true, &[])?;
+        transmit(Some(self.ep0), &[])?;
         self.packet(Packet::StatusOut).await?;
         Ok(length.wrapping_sub(left.len()))
     }
@@ -384,7 +555,7 @@ impl Controller {
         self.select(address, 1)?;
         // The AC79 SDK programs MAXP to 0xff, even at full speed. The
         // bidirectional local endpoint uses independent remote pipe numbers.
-        write(EP1_RX, bus_address(&raw const INPUT));
+        write(EP1_RX, bus_address(Rx::Input.ptr()));
         wr(RX_MAX, 0xff)?;
         wr(RXCSR, 0x90)?; // clear data toggle and flush FIFO
         wr(RXCSR + 1, 0)?;
@@ -412,14 +583,26 @@ impl Controller {
         completed: &mut u32,
     ) -> Result<usize, Error> {
         self.select(self.address, 1)?;
+        #[cfg(feature = "usb-host-irq")]
+        if self.ep0 == Rx::Input && self.bulk_in_probe.is_none() && data.len() > MAX_PACKET {
+            return self.interrupt_in(data, completed).await;
+        }
         let length = data.len();
+        #[cfg(feature = "usb-command-bench")]
+        if length == 13 && self.ep0 == Rx::Input {
+            irq::bench_status_request();
+        }
         let mut left = data;
         while !left.is_empty() {
             self.packet(Packet::BulkIn).await?;
             let count = u16::from_le_bytes([rd(COUNT)?, rd(COUNT + 1)?]);
-            let result = receive(false, left, usize::from(count));
+            let result = receive(Rx::Input, left, usize::from(count));
             wr(RXCSR, 0x10)?; // release *after* copying the completed packet
             result?;
+            #[cfg(feature = "usb-command-bench")]
+            if length == 13 && count == 13 && self.ep0 == Rx::Input {
+                irq::bench_csw();
+            }
             *completed = completed.saturating_add(u32::from(count));
             left = &mut left[usize::from(count)..];
             if usize::from(count) < MAX_PACKET {
@@ -438,7 +621,7 @@ impl Controller {
                 yield_once().await;
             }
             for chunk in sector.chunks(MAX_PACKET) {
-                transmit(false, chunk)?;
+                transmit(None, chunk)?;
                 self.packet(Packet::BulkOut).await?;
                 // A timeout can leave the last packet's fate unknown.
                 // Count only packets the controller actually retired.
@@ -465,6 +648,7 @@ mod tests {
         usb_device::start();
         write(CON0, 1 << 16); // The stick remains attached.
         let mut io = Controller {
+            ep0: Rx::Control,
             address: 1,
             packet_retries: 0,
             packet_ticks: Timers::CRYSTAL_HZ / 2,
@@ -558,9 +742,12 @@ mod tests {
     #[test]
     fn oversized_packets_are_rejected_before_any_copy() {
         let mut slot = [0xa5; 65];
-        assert_eq!(receive(false, &mut slot, 65), Err(Error::Protocol));
-        assert_eq!(receive(true, &mut slot[..8], 9), Err(Error::Protocol));
-        assert_eq!(transmit(false, &slot), Err(Error::Protocol));
+        assert_eq!(receive(Rx::Input, &mut slot, 65), Err(Error::Protocol));
+        assert_eq!(
+            receive(Rx::Control, &mut slot[..8], 9),
+            Err(Error::Protocol)
+        );
+        assert_eq!(transmit(None, &slot), Err(Error::Protocol));
         assert_eq!(slot, [0xa5; 65]);
     }
 }

@@ -34,6 +34,8 @@ for example in "$package"/examples/*.rs; do
 done
 
 if [[ $package == fm1-fat32 ]]; then
+    # The example loop exercises the command-only mode. Build the queue too.
+    ./fm1/scripts/build-example.sh usb-queue-stress
     FM1_OUT="${FM1_OUT:-$PWD/target/firmware}" ./tools/usb-check/build.sh
     FM1_OUT="${FM1_OUT:-$PWD/target/firmware}" ./tools/usb-check/build.sh --role
 fi
