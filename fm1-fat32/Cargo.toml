@@ -1,7 +1,7 @@
 [package]
 name = "fm1-fat32"
 description = "Async FAT32 volumes on the M-VAVE FM-1"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT"

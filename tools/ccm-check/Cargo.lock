@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "embedded-graphics",
  "embedded-hal",

@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "fm1"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "crc",
  "embassy-usb",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "fm1-fat32"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "embassy-time",
  "embassy-usb",
