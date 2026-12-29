@@ -11,12 +11,17 @@ interrupt runtime.
 
 ```toml
 [dependencies]
-pi32v2 = "0.3.1"
+pi32v2 = "0.3.2"
 ```
 
-Host builds use portable Rust for integer DSP and `libm` for math. On the
-AC791N, enable the native DSP instructions and COPEX separately as described
-below. The FM-1 benchmark commands run from the [workspace root][workspace].
+Host builds require Rust 1.95 or later and use portable Rust for integer
+DSP and `libm` for math. The FM-1 benchmark commands run from the
+[workspace root][workspace].
+
+Starting with 0.3.2, use [pi32v2 Rust 1.101.0-1][rust-fork] or later for
+COPEX on the AC791N. Remove `--cfg pi32v2_legacy_copex` from your build.
+The compiler reports `target_feature = "copex"` for this CPU. Keep
+`--cfg pi32v2_dsp` if you use the native integer DSP instructions.
 
 ## CPU instructions and registers
 
