@@ -440,13 +440,13 @@ Use expendable media for hardware qualification.
 Read the safety contract on `UsbPort::into_storage_host` before enabling
 the host. A 64-byte USB packet limit alone cannot establish DMA bounds.
 The port owner must qualify the board and attached devices, including reset
-and disconnect behavior. The driver uses separate permanent buffers for
-control and bulk DMA. EP0 shares one buffer for both directions. Its TX
+and disconnect behavior. The polling host uses separate permanent buffers
+for control and bulk DMA. EP0 shares one buffer for both directions. Its TX
 reads must retire before the next RX or CPU reuse, even across a reset.
 No peripheral receives a pointer into a caller's slice.
 
-Leave USB0 interrupts masked, keep TIMER4 running, and schedule the polled
-host below time-critical tasks. Obtain a new `host.embassy_port()` and
+For polling, leave USB0 interrupts masked, keep TIMER4 running, and run
+the host below time-critical tasks. Obtain a new `host.embassy_port()` and
 `fm1_fat32::usb::BusState` for each attempt. Discard the mount and all
 cursors on removal, transfer failure, or cancellation. A cached read alone
 cannot detect removal. Use `Port::disconnected` between operations.
@@ -456,6 +456,108 @@ The default bulk deadline is 500 ms per packet. Both examples opt in to
 total. The [browser](../fm1-fat32/README.md#usb-browser) remounts after an
 I/O error. The [diagnostic](../fm1-fat32/README.md#usb-diagnostic) keeps
 the failed transfer details on screen until PLAY.
+
+#### Experimental interrupt-driven bulk IN
+
+Enable `usb-host-irq` and opt in with the unsafe
+`UsbPort::into_interrupt_storage_host` constructor. The original constructor
+keeps polling. Use a qualified board, a powered drive and a disposable
+test image. This path still needs physical qualification.
+
+- Reset any retained USB0 loader enables before enabling the vector.
+  Bind CPU0 USB0 (IRQ 9) only to `fm1::usb_host::on_usb0_interrupt`.
+  Do not chain the USB MIDI handler. Keep other USB sources masked.
+- Provide a CPU0 critical section that restores the prior interrupt mask.
+  Keep TIMER4 running. Call `fm1::usb_host::on_usb0_tick` from an independent
+  CPU0 timer every 1–10 ms. Use a real interrupt-safe task waker that pends
+  dispatch. Do not poll the reader from either interrupt.
+- Use `host.with_port_async(async |port| { ... })` for one connection or
+  `host.with_port(|port| { ... })` with a synchronous executor. Inside the
+  callback, use the borrowed port directly for enumeration. A new scope
+  needs new bus state. Keep the extended late-packet probe on the polled
+  host. EP0, OUT and one-packet IN requests still poll.
+- Check `port.bulk_in_stats()` for IRQ and timer-assisted packets. A falling
+  reserve with many assists warrants checking the vector, CPU0 interrupt
+  latency and SIE enables. Ordinary drive waits can also delay packets.
+- If coalescing self-wakes with a local waker, check `port.bulk_in_armed()`
+  after a pending poll. While armed, repoll with the real task waker
+  before yielding. Otherwise continue locally within a fixed budget and
+  explicitly wake the task on exhaustion. The snapshot can go stale.
+
+The schedule follows the AC79 SDK's
+[host dispatch](https://github.com/HQWYFHJQ/fw-AC79_AIoT_SDK/blob/0617f4cc09685332aaf1104893718291c54ee5bb/apps/common/usb/usb_host_config.c)
+and [bulk callback](https://github.com/HQWYFHJQ/fw-AC79_AIoT_SDK/blob/0617f4cc09685332aaf1104893718291c54ee5bb/apps/common/usb/host/usb_bulk_transfer.c).
+One command remains outstanding. The interrupt can consume and rearm one
+packet per invocation, up to 64 packets per 4 KiB batch. The BSP retains
+INDEX=1 throughout. The handler requires the EP1 cause and a fresh clean
+RxPktRdy. The watchdog can check the same CSR independently after 8 ms.
+A retry preserves the original 500 ms packet deadline. A silent transfer
+therefore ends at the first watchdog check after expiry, assuming both
+clocks advance. Only the task can start a further batch.
+
+The [hardware run and ownership model](../docs/usb-dma/fm1-usb-irq8-soundness.md)
+describe the evidence for shared DMA and the remaining assumptions.
+INPUT is 2 KiB. CONTROL is 4 KiB in IRQ builds, and polling uses its first
+2 KiB. Both arrays have fixed roles for the entire attachment.
+
+For an explicit eight-sector READ(10), `usb-host-command` optionally
+extends the loan to both wrappers. The
+[whole-command experiment](../docs/usb-dma/usb66.md) follows
+[substatica’s FLUTTER on the FM-1](https://github.com/substatica/flutter-fm1/blob/27bcdef17658a3ef5937696aa4f95e86138a74bf/docs/DESIGN.md#L266-L283).
+USB0 can retire all 66 packets. The task submits the CBW, validates the
+CSW and copies staging to the caller. Use the same waker handoff during
+all three phases. Other transfers retain the schedule above.
+
+With [`usb-host-queue`](../docs/usb-dma/usb66q.md) the task can also lend
+an exclusive permanent cache page and specify one successor. USB0 checks
+each status before advancing. A withdrawn operation keeps its controller
+until the last submitted command retires. Use the capacity-checked
+`fm1-fat32` wrapper and keep polling the owner through withdrawal.
+
+| Attachment | INPUT | CONTROL |
+| --- | --- | --- |
+| Polling | EP1 RX | EP0 RX and TX |
+| IRQ | EP1 RX and EP0 RX/TX in turn | CPU-only packet staging |
+
+EP1 TX keeps its 68-byte allocation in both modes. MIDI storage is separate.
+Every RX, including a rejected packet and its trailer, retains the entire
+2 KiB budget. IRQ setup programs the shared address under reset. SETUP and
+status OUT use that same address. No mid-transfer remapping is needed.
+
+The active pipe removes the controller from the port. Even a completed
+batch excludes EP0 until the reader takes it. A clean ready bit, a valid
+count and SSYNC authorize copying up to 64 bytes to CONTROL. Release
+precedes accounting and rearm. Only the task copies a retired prefix to
+the caller. A 4 KiB READ(10) uses one batch of 64 packets, so the data phase
+needs no task intervention. The task drains one packet per critical section.
+A cancelled or failed drive read invalidates the destination as a whole.
+
+This mode requires hardware qualification of the shared address. Verify
+EP0 and EP1 retirement across control, bulk, stall recovery and reset,
+including a previous polling or MIDI session. Verify that no idle endpoint
+accesses the shared address. Also check that reissue invalidates old ready
+bits. A software barrier alone cannot establish those properties.
+Ambiguous failures close the interrupt gate and force detach before reuse.
+
+Cancellation revokes interrupt access and detaches. A forgotten future
+can skip cleanup. Forgetting the scope leaves its owner's loan outstanding.
+Forgetting a bulk IN future leaves the read marker outstanding even when
+the hardware finishes. The next borrow, role change or release of that
+host detaches and panics. Forgetting the entire owner retains the exclusive
+claim. The independent timer can retire an IRQ batch even if the application
+never returns. It does not service forgotten polled operations. A timeout
+or disconnect alone is recoverable.
+
+Run the register replays with
+`cargo test --locked -p fm1 --lib --features usb-host-irq,usb-embassy usb_host`.
+The host fixture supplies the device events and can overwrite all 2 KiB
+on every 64-byte packet. The Kani harnesses check the programmed addresses,
+a serialized service step, revocation, batch bounds and the loan guards.
+Neither establishes a silicon timing bound. Before enabling playback, compare
+known sector contents with polling, inject cancellation at packet boundaries,
+and check unplug, replacement and role changes. Measure worst-case CPU0
+interrupt masking, audio jitter and stack use. The locked regions include
+up to six timed SIE transactions on the packet path or a 64-byte task copy.
 
 ### TRS MIDI input
 
@@ -710,7 +812,7 @@ Run the same bounded checks as CI from the workspace root on Linux.
 ```sh
 cargo +stable install --locked kani-verifier --version 0.68.0
 cargo kani setup
-cargo kani -p fm1 --lib --features async-display,audio,bluetooth,firmware-update,cpu1-probe,usb-host,usb-log \
+cargo kani -p fm1 --lib --features async-display,audio,bluetooth,firmware-update,cpu1-probe,usb-host-irq,usb-log \
     -Z stubbing --output-format terse -j 1 -Z unstable-options \
     --harness-timeout 180 --cbmc-args --max-field-sensitivity-array-size 4
 ```

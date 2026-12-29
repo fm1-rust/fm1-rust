@@ -4,7 +4,7 @@
 //!
 //! Claim the idle port with [`Board::take_usb`]. Device and host mode share
 //! the pads, DMA address registers, and indexed serial interface engine (SIE).
-//! Only the selected driver's CPU0 task may access them.
+//! Only the selected driver's CPU0 task and its bound handler may access them.
 
 use crate::{
     Board, Token,
@@ -26,6 +26,13 @@ pub struct UsbPort(Token);
 
 static CLAIMED: AtomicBool = AtomicBool::new(false);
 
+// Single-owner Kani fixture. Model the claim after board startup.
+#[cfg(all(kani, feature = "usb-command-bench"))]
+pub(crate) fn fd_claim() -> UsbPort {
+    assert!(!CLAIMED.swap(true, Ordering::Acquire));
+    UsbPort(Token::new())
+}
+
 impl Board {
     /// Acquire the USB0 port before moving other board fields into tasks.
     /// Returns `None` while an existing port or driver owns the controller.
@@ -42,7 +49,7 @@ impl Drop for UsbPort {
     }
 }
 
-/// First field of a detector or host. Fields drop in declaration order,
+/// Drop guard before the port field of a detector or host. Fields drop in declaration order,
 /// so both cancellation and moving the port out stop USB0 before another
 /// owner can use it. DMA retirement still requires the driver's contract.
 #[cfg(feature = "usb-host")]
@@ -107,6 +114,10 @@ fn transaction(command: u32) -> Option<u8> {
     write(CON1, command);
     csync();
     let start = cycles();
+    // Backstop the ISR if the crystal timer is stopped accidentally. At
+    // 24 MHz a live TIMER4 normally expires long before this poll limit.
+    #[cfg(feature = "usb-host-irq")]
+    let mut polls = 4096u16;
     loop {
         // The audio ISR can preempt a poll for longer than the timeout. Read DONE
         // after sampling the deadline so a completed transfer always wins.
@@ -117,6 +128,10 @@ fn transaction(command: u32) -> Option<u8> {
         }
         if expired {
             return None;
+        }
+        #[cfg(feature = "usb-host-irq")]
+        {
+            polls = polls.checked_sub(1)?;
         }
     }
 }

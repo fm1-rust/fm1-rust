@@ -28,6 +28,13 @@ use embassy_usb_driver::{
 
 use super::{Controller, Diagnostics, Error, StorageHost, Timers, delay_ms};
 
+#[cfg(feature = "usb-host-queue")]
+pub(super) fn reserve_tags(lba: u32, next: u32, tag: u32) -> Result<u32, Error> {
+    lba.checked_add(7).ok_or(Error::OutOfBounds)?;
+    next.checked_add(7).ok_or(Error::OutOfBounds)?;
+    tag.checked_add(2).ok_or(Error::NotReady)
+}
+
 /// What happened after a bulk IN packet was still pending at 500 ms.
 /// The frame counter is local to USB0 and cannot establish whether a
 /// device actually received any tokens.
@@ -46,15 +53,98 @@ pub struct BulkInProbe {
 #[derive(Debug)]
 pub struct Port<'h> {
     _host: &'h mut StorageHost,
+    #[cfg(feature = "usb-host-irq")]
+    interrupt: Option<&'h mut super::irq::Owner>,
     io: RefCell<Option<Controller>>,
     started: Cell<bool>,
     generation: Cell<u32>,
     slots: Cell<u8>,
+    // Nonzero only while the corresponding live pipe has programmed EP1.
+    #[cfg(feature = "usb-host-command")]
+    pair: [Cell<u8>; 2],
+    #[cfg(feature = "usb-host-command")]
+    next_tag: Cell<u32>,
+    #[cfg(feature = "usb-host-queue")]
+    cached: Cell<Option<u32>>,
     trace: Cell<Diagnostics>,
+    // A timeout consumes the controller. Preserve only the by-value
+    // request, even if the enumerator then retries on the dead pipe.
+    #[cfg(feature = "usb-command-bench")]
+    ep0_timeout: Cell<Option<(u8, [u8; 8])>>,
     error: Cell<Option<Error>>,
     opcode: Cell<Option<u8>>,
     #[cfg(feature = "usb-host-write")]
     outgoing: Cell<Outgoing>,
+}
+
+/// IRQ-driven host. The BSP owns the port guard and lends only a shared
+/// reference to the callback. A forgotten scope or bulk IN request is a
+/// programming error. Reborrowing, changing roles or dropping this host
+/// after abandonment detaches USB0 and panics. Ordinary cancellation is
+/// supported. On firmware the panic handler must be terminal.
+///
+/// ```compile_fail
+/// fn escape(h: &mut fm1::usb_host::InterruptStorageHost) {
+///     let leaked = h.with_port(|bus| bus);
+///     let _ = leaked.diagnostics();
+/// }
+/// ```
+#[cfg(feature = "usb-host-irq")]
+#[derive(Debug)]
+pub struct InterruptStorageHost {
+    // Revoke the ISR before StorageHost detaches and gives up the claim.
+    owner: super::irq::Owner,
+    host: StorageHost,
+}
+
+#[cfg(feature = "usb-host-irq")]
+impl InterruptStorageHost {
+    pub(super) fn new(port: crate::usb::UsbPort) -> Self {
+        Self {
+            owner: super::irq::Owner::default(),
+            host: StorageHost {
+                _detach: crate::usb::Detach,
+                port,
+            },
+        }
+    }
+
+    fn lend(&mut self) -> Port<'_> {
+        self.owner.enter();
+        let mut port = self.host.embassy_port();
+        port.interrupt = Some(&mut self.owner);
+        port
+    }
+
+    /// Run a synchronous scope, e.g. a blocking executor. The caller
+    /// cannot return the bus or a future that borrows it.
+    ///
+    /// # Panics
+    /// Detaches and panics on a previously abandoned loan or IRQ batch.
+    pub fn with_port<R>(&mut self, run: impl FnOnce(&Port<'_>) -> R) -> R {
+        run(&self.lend())
+    }
+
+    /// Run one asynchronous connection. Dropping this future cancels the
+    /// loan. Forgetting it can skip cleanup. The watchdog still services
+    /// the current IRQ batch and the owner checks the loan before reuse.
+    ///
+    /// # Panics
+    /// Detaches and panics on a previously abandoned loan or IRQ batch.
+    pub async fn with_port_async<R>(&mut self, run: impl AsyncFnOnce(&Port<'_>) -> R) -> R {
+        run(&self.lend()).await
+    }
+
+    /// Return USB0 after detaching. The original DMA contract still applies.
+    ///
+    /// # Panics
+    /// Detaches and panics on an abandoned loan or IRQ batch.
+    #[must_use]
+    pub fn into_port(self) -> crate::usb::UsbPort {
+        self.owner.check_idle();
+        drop(self.owner);
+        self.host.into_port()
+    }
 }
 
 impl StorageHost {
@@ -62,11 +152,21 @@ impl StorageHost {
     pub fn embassy_port(&mut self) -> Port<'_> {
         Port {
             _host: self,
+            #[cfg(feature = "usb-host-irq")]
+            interrupt: None,
             io: RefCell::new(None),
             started: Cell::new(false),
             generation: Cell::new(0),
             slots: Cell::new(0),
+            #[cfg(feature = "usb-host-command")]
+            pair: [Cell::new(0), Cell::new(0)],
+            #[cfg(feature = "usb-host-command")]
+            next_tag: Cell::new(0x8000_0000),
+            #[cfg(feature = "usb-host-queue")]
+            cached: Cell::new(None),
             trace: Cell::default(),
+            #[cfg(feature = "usb-command-bench")]
+            ep0_timeout: Cell::new(None),
             error: Cell::new(None),
             opcode: Cell::new(None),
             #[cfg(feature = "usb-host-write")]
@@ -79,6 +179,8 @@ impl Drop for Port<'_> {
     fn drop(&mut self) {
         // A forgotten future can still own the controller itself. Stop DMA
         // before the borrow of StorageHost ends even in that case.
+        #[cfg(feature = "usb-host-irq")]
+        let _retired = self.interrupt.as_mut().and_then(|owner| owner.leave());
         if self.io.get_mut().is_none() {
             crate::usb::detach();
             crate::registers::csync();
@@ -87,6 +189,15 @@ impl Drop for Port<'_> {
 }
 
 impl Port<'_> {
+    #[cfg(any(
+        all(test, feature = "usb-host-irq", feature = "usb-embassy"),
+        all(kani, feature = "usb-command-bench")
+    ))]
+    pub(super) fn test_attach(&self, controller: Controller) {
+        self.started.set(true);
+        self.io.replace(Some(controller));
+    }
+
     /// Permit one WRITE(10) for this exact run of 512-byte LUN 0 sectors.
     /// Issue the command immediately. Discard the port on cancellation,
     /// failure, or a media change. Check the run against device capacity
@@ -125,6 +236,266 @@ impl Port<'_> {
         self.trace.get()
     }
 
+    /// Address and SETUP bytes of the first Embassy control packet
+    /// timeout on this connection. Excludes direct bench header probes.
+    /// This records software intent. It cannot establish receipt on the wire.
+    #[cfg(feature = "usb-command-bench")]
+    pub fn probe_control_timeout(&self) -> Option<(u8, [u8; 8])> {
+        self.ep0_timeout.get()
+    }
+
+    /// Multi-packet IN service counts since borrowing this port.
+    /// Returns `None` for the default polled host.
+    #[cfg(feature = "usb-host-irq")]
+    #[must_use]
+    pub fn bulk_in_stats(&self) -> Option<super::BulkInStats> {
+        self.interrupt.as_ref().map(|owner| owner.stats())
+    }
+
+    /// Snapshot of whether USB0 owns a multi-packet IN batch. Always
+    /// `false` for the polled host. This is a scheduling hint only.
+    ///
+    /// A local polling loop that sees `true` must poll the read again
+    /// with the task's real waker before sleeping. That poll registers
+    /// the waiter or observes completion, even if the batch finished
+    /// between the check and the poll. On `false`, continue polling or
+    /// arrange another poll. Neither value authorizes buffer reuse.
+    #[cfg(feature = "usb-host-irq")]
+    #[must_use]
+    pub fn bulk_in_armed(&self) -> bool {
+        self.interrupt.is_some() && super::irq::armed()
+    }
+
+    #[cfg(feature = "usb-host-command")]
+    fn clear_pair(&self, slot: Slot) {
+        if slot != Slot::Output {
+            self.pair[0].set(0);
+        }
+        if slot != Slot::Input {
+            self.pair[1].set(0);
+        }
+    }
+
+    /// Snapshot the last explicit eight-sector command in this attachment.
+    /// A snapshot never authorizes copying, issuing a token or reusing DMA.
+    #[cfg(feature = "usb-host-command")]
+    #[must_use]
+    pub fn command_sample(&self) -> Option<super::CommandSample> {
+        self.interrupt.as_ref()?;
+        super::irq::sample()
+    }
+
+    // Invalidate even for an ordinary Embassy pipe. This is the only
+    // way to obtain the controller from this attachment.
+    fn take_io(&self) -> Option<Controller> {
+        #[cfg(feature = "usb-host-queue")]
+        self.cached.set(None);
+        self.io.take()
+    }
+
+    #[cfg(feature = "usb-host-command")]
+    fn command_port(&self) -> Result<(&super::irq::Owner, u8), Error> {
+        let owner = self.interrupt.as_ref().ok_or(Error::NotReady)?;
+        let address = self.pair[0].get();
+        if address == 0 || self.pair[1].get() != address || self.trace.get().bulk_in_probe.is_some()
+        {
+            return Err(Error::NotReady);
+        }
+        #[cfg(feature = "usb-host-write")]
+        if self.outgoing.get() != Outgoing::ReadOnly {
+            return Err(Error::NotReady);
+        }
+        Ok((owner, address))
+    }
+
+    /// Issue two exact READ(10)s on one controller loan. The IRQ may
+    /// start the second after validating the first, before any task poll.
+    /// Invalidate the victim before calling. The callback runs on the task
+    /// after the first success and outside the pump lock. It may run even
+    /// if the second command later fails. Keep polling through withdrawal.
+    ///
+    /// # Errors
+    /// Requires a configured, idle IRQ attachment and two representable
+    /// ranges. Use the capacity-checked Drive wrapper. Discard the
+    /// connection after an error or dropping the enclosing operation.
+    #[cfg(feature = "usb-host-queue")]
+    pub async fn read_queued_irq(
+        &self,
+        lba: u32,
+        next: u32,
+        page: &mut super::CachePage,
+        deliver: impl FnOnce(&[[u8; 512]; 8]),
+    ) -> Result<super::PairResult, Error> {
+        let (owner, address) = self.command_port()?;
+        let tag = self.next_tag.get();
+        let after = reserve_tags(lba, next, tag)?;
+        let mut io = self.take_io().ok_or(Error::NotReady)?;
+        let _loan = owner.read();
+        self.next_tag.set(after);
+        self.opcode.set(Some(0x28));
+        let mut trace = self.trace.get();
+        trace.phase = "PAIR";
+        trace.data_bytes = 0;
+        self.trace.set(trace);
+        let result = io.pair8(address, lba, tag, next, page, deliver).await;
+        trace.packet_retries = io.packet_retries;
+        if let Ok(report) = result {
+            trace.phase = "CSW";
+            trace.data_bytes = if report.issued { 8192 } else { 4096 };
+            self.io.replace(Some(io));
+            if report.cached {
+                self.cached.set(Some(next));
+            }
+        }
+        self.trace.set(trace);
+        self.error.set(result.err());
+        result
+    }
+
+    /// Withdraw uncommitted results of this port's live pair. An unissued
+    /// successor is suppressed. Issued commands still run through status.
+    /// A committed first callback cannot be undone. Never drop the reader
+    /// future to signal withdrawal. Returns true once on a live change.
+    #[cfg(feature = "usb-host-queue")]
+    pub fn discard_queued(&self) -> bool {
+        self.interrupt.is_some() && (self.cached.take().is_some() || super::irq::discard())
+    }
+
+    /// Consume the validated successor on an exact physical match.
+    /// Any intervening controller loan or change of attachment cancels
+    /// the key. A failed lookup leaves the destination untouched.
+    #[cfg(feature = "usb-host-queue")]
+    pub fn take_queued(&self, lba: u32, dst: &mut [[u8; 512]; 8]) -> bool {
+        self.cached.get() == Some(lba)
+            && self.io.borrow().is_some()
+            && self.command_port().is_ok()
+            && self.cached.take() == Some(lba)
+            && super::irq::take_cached(dst)
+    }
+
+    /// Read exactly eight 512-byte sectors of LUN zero over a configured
+    /// IRQ port. Prefer fm1-fat32's capacity-checked Drive wrapper. Issue
+    /// only at a clean BOT boundary with the two live Embassy bulk pipes.
+    /// Discard the attachment after cancellation or a transport error.
+    ///
+    /// # Errors
+    /// Rejects unconfigured, mismatched or occupied pipes and LBA overflow.
+    /// Requires a matching passed CSW, zero residue and 4096 data bytes.
+    #[cfg(feature = "usb-host-command")]
+    pub async fn read_eight_irq(&self, lba: u32, dst: &mut [[u8; 512]; 8]) -> Result<(), Error> {
+        self.execute_eight(lba, dst).await
+    }
+
+    /// Bench only. Complete and validate one READ even if the caller
+    /// reclaims the destination. Ok reports a valid command completion.
+    /// The target is single-use. Keep polling even after withdrawal.
+    ///
+    /// # Errors
+    /// Returns NotReady before submission for a missing or used target.
+    /// All transport errors remain fatal, including after withdrawal.
+    #[cfg(feature = "usb-command-bench")]
+    pub async fn probe_finish_eight(
+        &self,
+        lba: u32,
+        target: &super::ProbeTarget<'_>,
+    ) -> Result<(), Error> {
+        if !target.claim() {
+            return Err(Error::NotReady);
+        }
+        self.execute_eight(lba, target).await
+    }
+
+    #[cfg(feature = "usb-host-command")]
+    async fn execute_eight<'a>(
+        &self,
+        lba: u32,
+        dst: impl super::ReadDestination<'a>,
+    ) -> Result<(), Error> {
+        let (owner, address) = self.command_port()?;
+        lba.checked_add(7).ok_or(Error::OutOfBounds)?;
+        let tag = self.next_tag.get();
+        let next = tag.checked_add(1).ok_or(Error::NotReady)?;
+        let mut io = self.take_io().ok_or(Error::NotReady)?;
+        let _loan = owner.read();
+        self.next_tag.set(next);
+        self.opcode.set(Some(0x28));
+        let mut trace = self.trace.get();
+        trace.phase = "READ8";
+        trace.data_bytes = 0;
+        self.trace.set(trace);
+        let result = io.command8(address, lba, tag, dst).await;
+        trace.packet_retries = io.packet_retries;
+        if result.is_ok() {
+            trace.data_bytes = 4096;
+            trace.phase = "CSW";
+        }
+        self.trace.set(trace);
+        self.error.set(result.err());
+        if result.is_ok() {
+            self.io.replace(Some(io));
+        }
+        // On error the local Controller detaches. Never retry a prefix.
+        result
+    }
+
+    /// Read-only bench. Returns a guard mismatch outside the DMA footprint.
+    #[cfg(feature = "usb-command-bench")]
+    #[must_use]
+    pub fn probe_guard_failure(&self) -> Option<(&'static str, usize)> {
+        super::controller::guard_failure(self.interrupt.is_none())
+    }
+
+    /// Read the first eight bytes of the root device descriptor after
+    /// opening the disk. The bench issues this only between SCSI commands.
+    /// This does not allocate a second control pipe or reset a data toggle.
+    ///
+    /// # Errors
+    /// Returns an error if the controller is busy, no bulk pipe has been
+    /// configured, or the request fails. Discard that connection on error.
+    #[cfg(feature = "usb-command-bench")]
+    pub async fn probe_device_header(&self) -> Result<[u8; 8], Error> {
+        let mut io = self.take_io().ok_or(Error::NotReady)?;
+        #[cfg(feature = "usb-host-write")]
+        self.outgoing.set(Outgoing::ReadOnly);
+        let mut trace = self.trace.get();
+        trace.phase = "EP0";
+        self.trace.set(trace);
+        let result = io.probe_device_header().await;
+        self.finish(io, result)
+            .map_err(|_| self.last_error().unwrap_or(Error::Transfer))
+    }
+
+    /// Standalone bench only. Withhold one USB0 notification on the next
+    /// eight-sector command. Index 0 selects the CBW, 1..=64 data and 65
+    /// the CSW. TIMER5 must still observe real completion before retirement.
+    ///
+    /// # Errors
+    /// Returns NotReady for an invalid index, polled host or active loan.
+    #[cfg(feature = "usb-command-bench")]
+    pub fn probe_force_tick(&self, index: u8) -> Result<(), Error> {
+        if self.interrupt.is_none() || self.io.borrow().is_none() {
+            return Err(Error::NotReady);
+        }
+        super::irq::force_tick(index)
+    }
+
+    /// Take and clear the standalone bench timing counts. Use between
+    /// commands on the IRQ attachment. No effect on transfer state.
+    #[cfg(feature = "usb-command-bench")]
+    #[must_use]
+    pub fn probe_take_timings(&self) -> super::BenchTiming {
+        super::irq::take_timing()
+    }
+
+    /// Last two statuses and the CBW between them on the standalone bench.
+    /// Returns (number of observed status releases, gap ticks, wrapper assists) for a pair
+    /// submitted consecutively on this port. Ignore after any transfer error.
+    #[cfg(feature = "usb-command-bench")]
+    #[must_use]
+    pub fn probe_gap(&self) -> (u32, u32, u32) {
+        super::irq::gap()
+    }
+
     /// Retain the specific cause behind Embassy's generic pipe error.
     #[must_use]
     pub fn last_error(&self) -> Option<Error> {
@@ -147,7 +518,7 @@ impl Port<'_> {
                 Some(_) => {}
             }
         }
-        self.io.take();
+        self.take_io();
         self.error.set(Some(Error::Disconnected));
         true
     }
@@ -160,6 +531,8 @@ impl Port<'_> {
                 .ok_or(Error::NotReady)?,
         );
         self.slots.set(0);
+        #[cfg(feature = "usb-host-command")]
+        self.clear_pair(Slot::Control);
         self.opcode.set(None);
         #[cfg(feature = "usb-host-write")]
         self.outgoing.set(Outgoing::ReadOnly);
@@ -168,6 +541,31 @@ impl Port<'_> {
         self.error.set(None);
         self.io.replace(Some(io));
         Ok(())
+    }
+
+    // Start with the assigned EP0 pipe and its controller on loan.
+    #[cfg(all(kani, feature = "usb-command-bench"))]
+    pub(super) fn model_expiry(
+        &self,
+        io: Controller,
+        r: Result<(), Error>,
+    ) -> Result<(), PipeError> {
+        self.started.set(true);
+        let pipe = Pipe {
+            port: self,
+            slot: Slot::Control,
+            address: 0,
+            endpoint: 0,
+            size: 8,
+            generation: self.generation.get(),
+            timeout: TimeoutConfig::default(),
+            initialize: false,
+        };
+        assert!(self.io.borrow().is_none());
+        let answer = self.finish(io, r);
+        assert!(self.io.borrow().is_none());
+        assert!(matches!(pipe.take(Slot::Control), Err(PipeError::Canceled)));
+        answer
     }
 
     fn finish<T>(&self, io: Controller, result: Result<T, Error>) -> Result<T, PipeError> {
@@ -209,7 +607,12 @@ impl<'d, 'h: 'd> UsbHostController<'d> for Root<'d, 'h> {
                 }
             }
         }
-        let result = match Controller::attach().await {
+        let result = match Controller::attach(
+            #[cfg(feature = "usb-host-irq")]
+            port.interrupt.is_some(),
+        )
+        .await
+        {
             Ok(io) => port.reset(io).await,
             Err(error) => Err(error),
         };
@@ -223,7 +626,7 @@ impl<'d, 'h: 'd> UsbHostController<'d> for Root<'d, 'h> {
     }
 
     async fn bus_reset(&mut self) {
-        if let Some(io) = self.0.io.take()
+        if let Some(io) = self.0.take_io()
             && let Err(error) = self.0.reset(io).await
         {
             self.0.error.set(Some(error));
@@ -320,6 +723,10 @@ impl<'d, 'h: 'd> UsbHostAllocator<'d> for &'d Port<'h> {
 impl Drop for Pipe<'_, '_> {
     fn drop(&mut self) {
         if self.generation == self.port.generation.get() {
+            #[cfg(feature = "usb-host-command")]
+            if self.slot != Slot::Control {
+                self.port.clear_pair(self.slot);
+            }
             self.port
                 .slots
                 .set(self.port.slots.get() & !(self.slot as u8));
@@ -342,7 +749,7 @@ impl Pipe<'_, '_> {
         if self.generation != self.port.generation.get() || self.slot != slot {
             return Err(PipeError::Canceled);
         }
-        let io = self.port.io.take().ok_or(PipeError::Canceled)?;
+        let io = self.port.take_io().ok_or(PipeError::Canceled)?;
         self.port.error.set(None);
         Ok(io)
     }
@@ -376,6 +783,12 @@ impl Pipe<'_, '_> {
                     Err(Error::Protocol)
                 }
             });
+        #[cfg(feature = "usb-command-bench")]
+        if matches!(result, Err(Error::PacketTimeout { .. }))
+            && self.port.ep0_timeout.get().is_none()
+        {
+            self.port.ep0_timeout.set(Some((self.address, *setup)));
+        }
         self.port.finish(io, result)
     }
 
@@ -394,6 +807,8 @@ impl Pipe<'_, '_> {
             if let Err(error) = result {
                 return self.port.finish(io, Err(error));
             }
+            #[cfg(feature = "usb-host-command")]
+            self.port.pair[usize::from(slot == Slot::Output)].set(self.address);
             self.initialize = false;
         }
         Ok(io)
@@ -543,6 +958,8 @@ impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Pipe<'_, '_> {
             _ => "DATA",
         };
         let mut io = self.bulk(Slot::Input, trace)?;
+        #[cfg(feature = "usb-host-irq")]
+        let _read = self.port.interrupt.as_ref().map(|owner| owner.read());
         let mut completed = 0;
         let result = io.bulk_in(buf, &mut completed).await;
         if !status && !sense {
@@ -558,6 +975,10 @@ impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Pipe<'_, '_> {
     }
 
     fn reset_data_toggle(&mut self) {
+        #[cfg(feature = "usb-host-command")]
+        if self.generation == self.port.generation.get() && self.slot != Slot::Control {
+            self.port.clear_pair(self.slot);
+        }
         self.initialize = true;
     }
 }
@@ -743,5 +1164,21 @@ mod tests {
         assert_eq!(read(usb::IO), 0x0c);
         drop(idle);
         assert!(board.take_usb().is_some());
+    }
+}
+
+#[cfg(all(kani, feature = "usb-host-queue", feature = "usb-command-bench"))]
+impl Port<'_> {
+    // Install an independently generated cache key on a configured model
+    // port. Legal key creation is checked separately on the pair future.
+    pub(super) fn model_cached(&self, io: Controller, key: u32, intervene: bool, configured: bool) {
+        self.test_attach(io);
+        self.pair[0].set(1);
+        self.pair[1].set(if configured { 1 } else { 2 });
+        self.cached.set(Some(key));
+        if intervene {
+            let io = self.take_io().expect("model controller");
+            self.io.replace(Some(io));
+        }
     }
 }

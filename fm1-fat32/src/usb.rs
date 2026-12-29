@@ -219,6 +219,82 @@ impl Drive<'_, '_, '_> {
         report
     }
 
+    /// Submit one complete READ(10) through USB0. Enumeration and other
+    /// sizes use Embassy. Keep this drive and its two configured pipes
+    /// borrowed until status has been checked.
+    ///
+    /// # Errors
+    /// Requires an interrupt attachment and eight in-range sectors. As
+    /// with read, discard the drive on cancellation or transport failure.
+    #[cfg(feature = "usb-command")]
+    pub async fn read_eight_irq(
+        &mut self,
+        lba: u32,
+        dst: &mut [[u8; BLOCK_SIZE]; 8],
+    ) -> Result<(), Error> {
+        if !self.ready {
+            return Err(Error::NotReady);
+        }
+        check_range(self.blocks, lba, dst.len())?;
+        self.ready = false;
+        self.port.read_eight_irq(lba, dst).await?;
+        self.ready = true;
+        Ok(())
+    }
+
+    /// Read an eight-sector cache page and issue one successor from
+    /// the completion handler. Only the first successful callback may
+    /// publish the victim. Keep polling through logical cancellation.
+    ///
+    /// # Errors
+    /// Both ranges must fit before either is submitted. On any transport
+    /// error or abandoned operation, discard the drive and the connection.
+    #[cfg(feature = "usb-queue")]
+    pub async fn read_queued_irq(
+        &mut self,
+        lba: u32,
+        next: u32,
+        page: &mut fm1::usb_host::CachePage,
+        deliver: impl FnOnce(&[[u8; BLOCK_SIZE]; 8]),
+    ) -> Result<fm1::usb_host::PairResult, Error> {
+        if !self.ready {
+            return Err(Error::NotReady);
+        }
+        check_range(self.blocks, lba, 8)?;
+        check_range(self.blocks, next, 8)?;
+        self.ready = false;
+        let report = self.port.read_queued_irq(lba, next, page, deliver).await?;
+        self.ready = true;
+        Ok(report)
+    }
+
+    /// Promote a checked, matching, single-use successor into a victim.
+    #[cfg(feature = "usb-queue")]
+    pub fn take_queued(&self, lba: u32, dst: &mut [[u8; BLOCK_SIZE]; 8]) -> bool {
+        self.ready && check_range(self.blocks, lba, 8).is_ok() && self.port.take_queued(lba, dst)
+    }
+
+    /// Bench-only command with a revocable task destination. Withdrawal
+    /// cancels publication. The driver must still complete the operation.
+    ///
+    /// # Errors
+    /// Discard the connection on any error or an abandoned operation.
+    #[cfg(feature = "usb66-bench")]
+    pub async fn probe_finish_eight(
+        &mut self,
+        lba: u32,
+        target: &fm1::usb_host::ProbeTarget<'_>,
+    ) -> Result<(), Error> {
+        if !self.ready {
+            return Err(Error::NotReady);
+        }
+        check_range(self.blocks, lba, 8)?;
+        self.ready = false;
+        self.port.probe_finish_eight(lba, target).await?;
+        self.ready = true;
+        Ok(())
+    }
+
     /// Read consecutive sectors starting at the zero-based logical block `lba`.
     ///
     /// # Errors

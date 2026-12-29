@@ -7,13 +7,19 @@ use crate::usb::{COUNT, CSR0, INDEX, RXCSR, TXCSR};
 #[derive(Default)]
 pub(super) struct Sie {
     regs: [u8; 16],
-    indexed: [[u8; 24]; 5],
+    indexed: [[u8; 28]; 5],
     payload: Option<([u8; 68], bool)>,
     timeout: bool,
+    #[cfg(feature = "usb-host-irq")]
+    fail: Option<u32>,
 }
 
 impl Sie {
     pub(super) fn command(&mut self, command: u32) -> u32 {
+        #[cfg(feature = "usb-host-irq")]
+        if self.fail == Some(command) {
+            self.timeout = true;
+        }
         if self.timeout {
             return 0;
         }
@@ -82,4 +88,9 @@ pub(crate) fn out(index: usize, bytes: &[u8], valid: bool) {
 pub(crate) fn packet(n: usize) -> ([u8; 68], bool) {
     assert!(n <= 64);
     with(|s| s.payload.take().expect("packet consumed once"))
+}
+
+#[cfg(feature = "usb-host-irq")]
+pub(crate) fn fail_write(reg: u8, value: u8) {
+    with(|s| s.fail = Some(u32::from(reg) << 8 | u32::from(value)));
 }

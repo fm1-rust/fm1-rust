@@ -184,6 +184,13 @@ jobs:
           test_board::completion_before_resuming_after_preemption_wins
           test_board::selector_ test_board::display_pins_leave test_board::blink_and_display_use_the_board_api
 
+      - name: Exercise intentionally forgotten USB0 futures under Miri
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance -Zmiri-ignore-leaks
+        run: >-
+          cargo miri test --locked --all-features -p fm1 --lib --
+          --ignored forgotten_request_or_outer_scope
+
   careful:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
