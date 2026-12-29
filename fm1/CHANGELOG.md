@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.7 (2026-12-29)
+
+### Added
+
+- Add opt-in USB0 mass storage reads with interrupt-driven bulk IN,
+  whole-command eight-sector READ(10) and one queued successor. Keep
+  DMA in the controller arena. A queued read borrows one permanent
+  cache page and reuses the existing stage.
+- Allow the reader to withdraw interest and finish an issued read
+  through status validation before reusing a healthy attachment.
+  A transport failure still ends the attachment.
+
 ## 0.3.6 (2026-12-27)
 
 ### Added

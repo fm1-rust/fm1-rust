@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.1 (2026-12-29)
+
+### Added
+
+- Expose whole-command reads and one queued successor on the USB
+  adapter with the optional `usb-command` and `usb-queue` features.
+- Add the read-only USB66 and USB66Q hardware stress example.
+
 ## 0.3.0 (2026-12-23)
 
 ### Added
