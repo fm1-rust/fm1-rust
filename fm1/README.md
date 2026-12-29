@@ -1390,13 +1390,13 @@ when the crate or its build inputs change. Download the `fm1-firmware` artifact
 from a successful run for the flashable `.fwsc` packages. CI verifies the
 upstream compiler and LLVM archives against their pinned SHA-256 digests.
 
-Firmware builds use Cargo 1.100.1 and the following toolchain on x86-64 Linux.
+Firmware builds use Cargo 1.101.0 and the following toolchain on x86-64 Linux.
 Host tests use stable Rust.
 
 | Tool | Tested revision |
 | --- | --- |
-| [Patched Rust compiler][rust-fork] with Rust library sources | `pi32v2-1.100.1-4` |
-| [pi32v2 LLVM tools][llvm-tools], including compiler-rt | `pi32v2-23.1.8-5` |
+| [Patched Rust compiler][rust-fork] with Rust library sources | `pi32v2-1.101.0-1` |
+| [pi32v2 LLVM tools][llvm-tools], including compiler-rt | `pi32v2-23.1.8-6` |
 
 All BSP features and examples use Rust and assembly. Clang assembles the
 startup code, the [assembly shim](runtime/shim.S), and the diagnostic
@@ -1813,8 +1813,8 @@ intentionally submit to this crate under the [MIT License][mit].
 [blink-origin]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink-rust
 [c-blink]: https://github.com/jvitkauskas/pi32v2-isa/tree/701a76faf103d1889d9bdf67987b872899c27257/examples/fm1-blink
 [blink-example]: https://github.com/fm1-rust/fm1-rust/blob/fm1/v0.3.6/fm1/examples/blink.rs
-[rust-fork]: https://github.com/jvitkauskas/pi32v2-rust/releases/tag/pi32v2-1.100.1-4
-[llvm-tools]: https://github.com/jvitkauskas/pi32v2-llvm/releases/tag/pi32v2-23.1.8-5
+[rust-fork]: https://github.com/tidelands/pi32v2-rust/releases/tag/pi32v2-1.101.0-1
+[llvm-tools]: https://github.com/tidelands/pi32v2-llvm/releases/tag/pi32v2-23.1.8-6
 [audio-clock]: https://github.com/fm1-rust/fm1-rust/blob/main/docs/audio-clock/README.md
 [flasher]: https://github.com/jvitkauskas/m-flasher/blob/main/docs/usage.md
 [felucca]: https://github.com/hugelton/felucca-bsp/tree/2a5af3dfc8bccb92e37d48a3e7e0bf9a5827e51f/boards/fm1

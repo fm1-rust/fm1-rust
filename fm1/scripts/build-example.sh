@@ -73,8 +73,6 @@ export CARGO_TARGET_PI32V2_NONE_LINKER="$root/scripts/pi32v2-ld.sh"
 # Keep CI's target checks separate from the host packager's flags.
 export RUSTFLAGS="${PI32V2_RUSTFLAGS:-${CARGO_BUILD_RUSTFLAGS:-} -Dlinker-messages} -C link-arg=-Tfm1.ld"
 case "$example" in
-    # pi32v2 Rust 1.100.1-4 predates target_feature="copex". The FM-1 target selects ac791n.
-    copex-bench) RUSTFLAGS="$RUSTFLAGS --cfg pi32v2_legacy_copex" ;;
     # The AC791N has the signed DSP instructions used by these examples.
     dot-bench|dsp-bench|resample-bench) RUSTFLAGS="$RUSTFLAGS --cfg pi32v2_dsp" ;;
     stack-test) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Tstack-test.x -C llvm-args=-pi32v2-large-program=true" ;;
