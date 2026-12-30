@@ -3,6 +3,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod buttons;
+pub mod layers;
 mod led_pwm;
 mod tap_hold;
 

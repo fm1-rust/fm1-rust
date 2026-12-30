@@ -534,6 +534,27 @@ impl FunctionButtons {
         }
     }
 
+    // Sample even hidden buttons. A modifier can make another control
+    // available during this sweep. Only a fresh press flips a toggle.
+    pub(crate) fn sample(&mut self, read: impl Fn(Button) -> (bool, bool, bool)) {
+        for id in FunctionButtonId::ALL {
+            let (pressed, down, released) = read(Button::from(id));
+            let button = self.slot_mut(id);
+            button.input = if pressed {
+                if let Mode::Toggle(on) = &mut button.mode {
+                    *on = !*on;
+                }
+                Input::Pressed
+            } else if released {
+                Input::Released
+            } else if down {
+                Input::Held
+            } else {
+                Input::Up
+            };
+        }
+    }
+
     fn slot_mut(&mut self, id: FunctionButtonId) -> &mut FunctionButton {
         match id {
             FunctionButtonId::Play => &mut self.play.button,
@@ -582,25 +603,7 @@ impl ButtonGroup for FunctionButtons {
     }
 
     fn update(&mut self, scan: &Scan) {
-        // Sample even hidden buttons. A modifier can make another control
-        // available during this sweep. Holding it from a previous sweep
-        // must not be mistaken for a new press.
-        for id in FunctionButtonId::ALL {
-            let key = Button::from(id);
-            let button = self.slot_mut(id);
-            button.input = if scan.pressed(key) {
-                if let Mode::Toggle(on) = &mut button.mode {
-                    *on = !*on;
-                }
-                Input::Pressed
-            } else if scan.released(key) {
-                Input::Released
-            } else if scan.is_down(key) {
-                Input::Held
-            } else {
-                Input::Up
-            };
-        }
+        self.sample(|key| (scan.pressed(key), scan.is_down(key), scan.released(key)));
     }
 
     fn chord_pressed(&self, a: Self::Id, b: Self::Id) -> bool {
