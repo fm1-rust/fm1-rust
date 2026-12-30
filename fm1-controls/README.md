@@ -34,6 +34,92 @@ sweeps from an empty queue at the standard scan rate. Hold HOME to compare
 clockwise and counterclockwise detents on each knob with the number
 discarded when the queue filled.
 
+## Borrow just the controls a view needs
+
+Opening a visualizer can leave the player free to choose patterns,
+change channels, select presets, and turn all four knobs. When the
+player enters visualizer EDIT, borrow K1 to K4 and ALGORITHM. SELECT
+and PRESETS still reach the instrument.
+
+Build a `layers::Layout` from the instrument up. Each view adds its
+own claims. Leaving a control alone preserves the previous binding.
+The last explicit claim wins. Use `block` when a control must do
+nothing, such as OCT- on the first page of a file picker.
+
+```rust
+use fm1_controls::{Button, Encoder, PianoKey, Scan, buttons::FunctionButtonId as Id};
+use fm1_controls::layers::{Layout, Router};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View { Instrument, Visualizer, Tuning }
+use View::*;
+
+let instrument = Layout::new(Instrument);
+let mut visual = instrument;
+visual.capture_all(Visualizer, [Id::Home, Id::Fx, Id::Edit]);
+let mut edit = visual;
+edit.capture_all(Tuning, Encoder::KNOBS);
+edit.capture(Tuning, Encoder::Algorithm);
+
+assert_eq!(visual.owner(Encoder::Knob1), Some(Instrument));
+assert_eq!(edit.owner(Encoder::Knob1), Some(Tuning));
+assert_eq!(edit.owner(Encoder::Presets), Some(Instrument));
+
+// Keep one router for the life of the panel. A simultaneous note
+// and EDIT press can go to two different handlers.
+let mut router = Router::new();
+let note = PianoKey::WHITE[3];
+let keys = [note.into(), Button::Edit.into()];
+let press = Scan::from_switches(&[], &keys);
+let sweep = router.route(&visual, &press);
+assert!(sweep.layer(Visualizer).pressed(Button::Edit));
+assert!(sweep.layer(Instrument).pressed(note));
+
+// Apply the new layout on the next sweep. The note keeps sounding.
+let hold = Scan::from_switches(&keys, &keys);
+let sweep = router.route(&edit, &hold);
+let player = sweep.layer(Instrument);
+assert!(player.is_down(note) && !player.pressed(note));
+let parameters = sweep.layer(Tuning).knob_deltas();
+let presets = player.encoder_delta(Encoder::Presets);
+```
+
+Nested views work the same way. A DJ's FX panel can capture the whole
+keyboard, then let a four-step Slicer edit just the first four white
+keys. The rest stay with FX, so they cannot accidentally scrub a deck.
+
+```rust
+use fm1_controls::{Button, PianoKey, layers::Layout};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum View { Decks, Fx, Slicer }
+use View::*;
+
+let mut layout = Layout::new(Decks);
+layout.capture_all(Fx, PianoKey::all());
+layout.capture_all(Slicer, PianoKey::WHITE.into_iter().take(4));
+assert_eq!(layout.owner(PianoKey::WHITE[3]), Some(Slicer));
+assert_eq!(layout.owner(PianoKey::WHITE[4]), Some(Fx));
+assert_eq!(layout.owner(Button::Play), Some(Decks));
+```
+
+Route each scan once. Use stable layer identities and restore the parent
+layout when an overlay closes. A switch that changes owners while held
+reports `cancelled` once to its old owner. Stop any sustained note or
+scrub on either `released` or `cancelled`. Only a release can finish a
+tap. Handle cancellations even for a view that just closed. A fresh
+press is required before the new owner can use that switch.
+
+For queued input, `route_queued` cancels outstanding presses across a
+gap. Handle cancellations before fresh presses in the same sweep.
+Use `Input::gesture` with a separate `TapHold` per layer and switch.
+Keep board-wide recovery checks on the original scan.
+
+Each layer can keep its own `FunctionButtons`. Call `Input::update_buttons`
+once per layer instead of sending the raw scan to each page. Combine
+their animations with `Layout::feedback`, then call `ButtonLights::apply`
+once on the result. Use `Layout::owner` to pick the source for the
+piano and octave lamps. Blocking a control makes it dark.
+
 ## Light every available button
 
 Use `buttons::FunctionButtons` for the twelve buttons to the right of the
