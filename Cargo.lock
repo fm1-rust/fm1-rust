@@ -1989,9 +1989,9 @@ dependencies = [
 
 [[package]]
 name = "wavegraph-rbox"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76c29ae9abdd77d1f8578b389fc007fe822a2fc87b23b4c008ef8fa5331ed88c"
+checksum = "4c3444f83c298f5c621b9e58bb0f06e1ded13df1043b5a64ca42dac787dae79f"
 
 [[package]]
 name = "web-sys"
